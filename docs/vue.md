@@ -158,18 +158,25 @@ Or install the whole plugin: `import VWordPlugin from '@voffice/vword'; app.use(
 The same pattern applies to `VExcel` (`@voffice/vexcel`) and `VPptx` (`@voffice/vpptx`). Only
 `vue` is a peer dependency; the shared core is bundled into each library.
 
+Each package also exports its engines headlessly (no Vue, no DOM) under `./engine` — e.g.
+`import { readDocx, writeDocx } from '@voffice/vword/engine'` — for server-side or test use.
+
 Give the component a sized container (it fills `height: 100%`). Several components can share a
 page — each keeps its own state and scopes its keyboard handling to its own root.
 
 ## Tests
 
 ```bash
-node --test voffice-shared/test/      # core engines + online connectors (against the built lib)
+npm run build                        # the tests import the built libraries
+node --test voffice-shared/test/*.test.mjs   # core engines + online connectors
+node --test tests/vue/engines.test.mjs       # headless app engines (via @voffice/*/engine)
 npm run typecheck                     # vue-tsc across the workspace
 ```
 
 The online tests run the connectors against a local mock server; the S3 Signature V4 output is
-cross-checked against an independent `node:crypto` implementation.
+cross-checked against an independent `node:crypto` implementation. The engine tests import each
+app's headless `./engine` subpath export (no DOM): formula precedence/recalc, number formats,
+XLSX/CSV/DOCX/PPTX round trips, and preservation of untouched parts.
 
 ## Relationship to the original apps
 
