@@ -93,6 +93,108 @@ test('csv parse and write', () => {
   assert.ok(out.includes('"pear, x"'))
 })
 
+/* ---------- VExcel conditional formatting ---------- */
+test('cf: cellIs rules + dxf round trip, priority order', async () => {
+  const wb = X.newWorkbook()
+  const s = wb.sheets[0]
+  s.cells.set('A1', { v: 5, t: 'n' }); s.cells.set('A2', { v: 15, t: 'n' }); s.cells.set('A3', { v: 25, t: 'n' })
+  wb.dxfs.push({ style: { fill: '#ffc7ce', font: { color: '#9c0006' } } }, { style: { fill: '#c6efce', font: { color: '#006100' } } })
+  s.cf.push(
+    { type: 'cellIs', operator: 'greaterThan', formulas: ['10'], dxfId: 0, priority: 1, ranges: [{ r1: 0, c1: 0, r2: 2, c2: 0 }] },
+    { type: 'cellIs', operator: 'between', formulas: ['20', '30'], dxfId: 1, priority: 2, ranges: [{ r1: 2, c1: 0, r2: 2, c2: 0 }] },
+  )
+  const ctx = X.prepareCf(s, wb)
+  assert.equal(X.cfOverlay(ctx, 0, 0), undefined)
+  assert.equal(X.cfOverlay(ctx, 1, 0).fill, '#ffc7ce')
+  assert.equal(X.cfOverlay(ctx, 2, 0).fill, '#ffc7ce') // higher priority (1) wins over between (2)
+  const blob = await X.writeXlsx(wb)
+  const res = await X.readXlsx(new Uint8Array(await blob.arrayBuffer()))
+  const rs = res.wb.sheets[0]
+  assert.equal(rs.cf.length, 2)
+  assert.equal(rs.cf[0].operator, 'greaterThan')
+  assert.deepEqual(rs.cf[1].formulas, ['20', '30'])
+  assert.equal(res.wb.dxfs.length, 2)
+  assert.equal(res.wb.dxfs[0].style.fill, '#ffc7ce')
+  assert.equal(res.wb.dxfs[0].style.font.color, '#9c0006')
+  const ctx2 = X.prepareCf(rs, res.wb)
+  assert.equal(X.cfOverlay(ctx2, 1, 0).fill, '#ffc7ce')
+  assert.equal(X.cfOverlay(ctx2, 1, 0).color, '#9c0006')
+  assert.equal(X.cfOverlay(ctx2, 2, 0).fill, '#ffc7ce')
+})
+
+test('cf: duplicateValues (case-insensitive) and containsText', () => {
+  const wb = X.newWorkbook()
+  const s = wb.sheets[0]
+  s.cells.set('B1', { v: 'apple', t: 's' }); s.cells.set('B2', { v: 'Apple', t: 's' })
+  s.cells.set('B3', { v: 'pear', t: 's' }); s.cells.set('B4', { v: 'apple pie', t: 's' })
+  wb.dxfs.push({ style: { fill: '#ffeb9c' } })
+  s.cf.push(
+    { type: 'duplicateValues', dxfId: 0, priority: 2, ranges: [{ r1: 0, c1: 1, r2: 3, c2: 1 }] },
+    { type: 'containsText', operator: 'containsText', text: 'app', dxfId: 0, priority: 1, ranges: [{ r1: 0, c1: 1, r2: 3, c2: 1 }] },
+  )
+  const ctx = X.prepareCf(s, wb)
+  assert.equal(X.cfOverlay(ctx, 0, 1).fill, '#ffeb9c') // apple: contains + duplicate
+  assert.equal(X.cfOverlay(ctx, 1, 1).fill, '#ffeb9c') // Apple: duplicate of apple
+  assert.equal(X.cfOverlay(ctx, 2, 1), undefined)      // pear: neither
+  assert.equal(X.cfOverlay(ctx, 3, 1).fill, '#ffeb9c') // apple pie: contains, not duplicate
+  const uniq = { type: 'uniqueValues', dxfId: 0, priority: 1, ranges: [{ r1: 0, c1: 1, r2: 3, c2: 1 }] }
+  s.cf = [uniq]
+  const ctx2 = X.prepareCf(s, wb)
+  assert.equal(X.cfOverlay(ctx2, 0, 1), undefined)
+  assert.equal(X.cfOverlay(ctx2, 2, 1).fill, '#ffeb9c')
+  assert.equal(X.cfOverlay(ctx2, 3, 1).fill, '#ffeb9c')
+})
+
+test('cf: expression translates relative refs, keeps $ refs fixed', () => {
+  const wb = X.newWorkbook()
+  const s = wb.sheets[0]
+  s.cells.set('C1', { v: 1, t: 'n' }); s.cells.set('C2', { v: 2, t: 'n' }); s.cells.set('C3', { v: 3, t: 'n' })
+  wb.dxfs.push({ style: { font: { bold: true } } })
+  s.cf.push({ type: 'expression', formulas: ['C1>2'], dxfId: 0, priority: 1, ranges: [{ r1: 0, c1: 2, r2: 2, c2: 2 }] })
+  const ctx = X.prepareCf(s, wb)
+  assert.equal(X.cfOverlay(ctx, 0, 2), undefined)
+  assert.equal(X.cfOverlay(ctx, 1, 2), undefined)
+  assert.equal(X.cfOverlay(ctx, 2, 2).bold, true)
+  s.cf[0].formulas = ['$C$1>0']
+  const ctx2 = X.prepareCf(s, wb)
+  assert.equal(X.cfOverlay(ctx2, 0, 2).bold, true)
+  assert.equal(X.cfOverlay(ctx2, 2, 2).bold, true)
+})
+
+test('cf: top10 and aboveAverage', () => {
+  const wb = X.newWorkbook()
+  const s = wb.sheets[0]
+  for (let i = 1; i <= 10; i++) s.cells.set('D' + i, { v: i, t: 'n' })
+  wb.dxfs.push({ style: { fill: '#c6efce' } })
+  s.cf.push({ type: 'top10', rank: 3, dxfId: 0, priority: 1, ranges: [{ r1: 0, c1: 3, r2: 9, c2: 3 }] })
+  const ctx = X.prepareCf(s, wb)
+  assert.equal(X.cfOverlay(ctx, 6, 3), undefined) // 7
+  assert.equal(X.cfOverlay(ctx, 7, 3).fill, '#c6efce') // 8
+  assert.equal(X.cfOverlay(ctx, 9, 3).fill, '#c6efce') // 10
+  s.cf = [{ type: 'aboveAverage', dxfId: 0, priority: 1, ranges: [{ r1: 0, c1: 3, r2: 9, c2: 3 }] }]
+  const ctx2 = X.prepareCf(s, wb)
+  assert.equal(X.cfOverlay(ctx2, 4, 3), undefined) // 5 < mean 5.5
+  assert.equal(X.cfOverlay(ctx2, 5, 3).fill, '#c6efce') // 6
+})
+
+test('cf: unsupported rule types survive a round trip verbatim', async () => {
+  const wb = X.newWorkbook()
+  const s = wb.sheets[0]
+  s.cells.set('E1', { v: 1, t: 'n' }); s.cells.set('E2', { v: 2, t: 'n' })
+  const raw = '<cfRule type="colorScale" priority="5"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFF8696B"/><color rgb="FF63BE7B"/></colorScale></cfRule>'
+  s.cf.push({ type: 'colorScale', priority: 5, ranges: [{ r1: 0, c1: 4, r2: 1, c2: 4 }], raw })
+  const blob = await X.writeXlsx(wb)
+  const res = await X.readXlsx(new Uint8Array(await blob.arrayBuffer()))
+  const rs = res.wb.sheets[0]
+  assert.equal(rs.cf.length, 1)
+  assert.equal(rs.cf[0].type, 'colorScale')
+  // the saved sheet part carries the rule verbatim (no redundant namespace bindings)
+  const sheetText = new TextDecoder().decode(res.pkg.bytes('xl/worksheets/sheet1.xml'))
+  assert.ok(sheetText.includes(raw))
+  const ctx = X.prepareCf(rs, res.wb)
+  assert.equal(X.cfOverlay(ctx, 0, 4), undefined) // kept, not drawn
+})
+
 /* ---------- VWord DOCX round trip ---------- */
 test('docx round trip: text, bold, table', async () => {
   const doc = W.newDoc()

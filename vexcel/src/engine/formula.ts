@@ -14,8 +14,8 @@ export const NA = () => new Err('#N/A')
 export const NUM = () => new Err('#NUM!')
 
 export type Val = number | string | boolean | Err | Val[]
-export interface RefNode { r: number; c: number; sheet?: string }
-export interface RangeNode { r1: number; c1: number; r2: number; c2: number; sheet?: string }
+export interface RefNode { r: number; c: number; sheet?: string; absR?: boolean; absC?: boolean }
+export interface RangeNode { r1: number; c1: number; r2: number; c2: number; sheet?: string; absR1?: boolean; absC1?: boolean; absR2?: boolean; absC2?: boolean }
 
 export type Node =
   | { k: 'num'; v: number }
@@ -76,7 +76,10 @@ function parseIdent(v: string): Node | null {
   if (bang >= 0) { sheet = v.slice(0, bang).replace(/^'(.*)'$/, '$1'); body = v.slice(bang + 1) }
   const clean = body.replace(/\$/g, '')
   const m = /^([A-Za-z]+)(\d+)$/.exec(clean)
-  if (m) return { k: 'ref', ref: { r: +m[2] - 1, c: colIndex(m[1]), sheet } }
+  if (m) {
+    const am = /^(\$?)([A-Za-z]+)(\$?)(\d+)$/.exec(body)
+    return { k: 'ref', ref: { r: +m[2] - 1, c: colIndex(m[1]), sheet, absR: am?.[3] === '$', absC: am?.[1] === '$' } }
+  }
   return null
 }
 
@@ -132,7 +135,12 @@ export function parseFormula(src: string): Node {
         const b = next()
         const a = parseIdent(t.v); const bn = b && b.t === 'ident' ? parseIdent(b.v) : null
         if (a && a.k === 'ref' && bn && bn.k === 'ref') {
-          return { k: 'range', range: { r1: Math.min(a.ref.r, bn.ref.r), c1: Math.min(a.ref.c, bn.ref.c), r2: Math.max(a.ref.r, bn.ref.r), c2: Math.max(a.ref.c, bn.ref.c), sheet: a.ref.sheet } }
+          const ar = a.ref, br = bn.ref
+          return { k: 'range', range: {
+            r1: Math.min(ar.r, br.r), c1: Math.min(ar.c, br.c), r2: Math.max(ar.r, br.r), c2: Math.max(ar.c, br.c), sheet: ar.sheet,
+            absR1: ar.r <= br.r ? ar.absR : br.absR, absC1: ar.c <= br.c ? ar.absC : br.absC,
+            absR2: ar.r >= br.r ? ar.absR : br.absR, absC2: ar.c >= br.c ? ar.absC : br.absC,
+          } }
         }
         throw REF()
       }

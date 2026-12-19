@@ -3,10 +3,10 @@ import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import {
   VoMenuBar, VoToolbar, VoStatusBar, VoDialog, VoToast, VoBusy, VoRibbon, VoOnlineDialog,
   useLook, t, pickFile, downloadBlob, fetchOnline, saveOnline,
-  type MenuDef, type ToolbarItem, type RibbonTab, type StatusCell, type Look,
+  type MenuDef, type MenuItem, type ToolbarItem, type RibbonTab, type StatusCell, type Look,
   type OnlineSource, type SaveTarget, type OfficeApi, type Package,
 } from '@voffice/shared'
-import { type Workbook, type Sheet, type Cell, newWorkbook, newSheet, addr, parseAddr, colName, getCell, setCell, styleIndex, cloneWorkbook, cellText } from './engine/model'
+import { type Workbook, type Sheet, type Cell, type CfRule, newWorkbook, newSheet, addr, parseAddr, colName, getCell, setCell, styleIndex, cloneWorkbook, cellText } from './engine/model'
 import { recalc } from './engine/calc'
 import { formatValue } from './engine/numfmt'
 import { computeLayout, drawGrid, pointToCell, cellRect, normSel, HDR_W, HDR_H, type Sel, type Layout } from './engine/grid'
@@ -140,6 +140,67 @@ function fmtCell(mut: (s: import('./engine/model').CellStyle) => void) {
   }
   setDirty(true); refresh()
 }
+
+/* ---------- conditional formatting ---------- */
+const CF_PRESETS = [
+  { label: 'Light Red Fill with Dark Red Text', fill: '#ffc7ce', color: '#9c0006' },
+  { label: 'Yellow Fill with Dark Yellow Text', fill: '#ffeb9c', color: '#9c6500' },
+  { label: 'Green Fill with Dark Green Text', fill: '#c6efce', color: '#006100' },
+]
+const cfKinds = [
+  { id: 'greaterThan', label: t('Greater Than…') },
+  { id: 'lessThan', label: t('Less Than…') },
+  { id: 'between', label: t('Between…') },
+  { id: 'equal', label: t('Equal To…') },
+  { id: 'containsText', label: t('Text that Contains…') },
+  { id: 'duplicateValues', label: t('Duplicate Values…') },
+]
+const cfDlg = ref<{ kind: string; v1: string; v2: string; preset: number } | null>(null)
+function openCf(kind = 'greaterThan') {
+  if (props.readonly) return
+  cfDlg.value = { kind, v1: '', v2: '', preset: 0 }
+}
+function applyCf() {
+  const d = cfDlg.value
+  if (!d) return
+  if (d.kind !== 'duplicateValues' && d.v1.trim() === '') { notify(t('Enter a value for the rule.')); return }
+  if (d.kind === 'between' && d.v2.trim() === '') { notify(t('Enter both values for the rule.')); return }
+  snapshot()
+  const s = normSel(sel.value)
+  const preset = CF_PRESETS[d.preset] || CF_PRESETS[0]
+  const style = { fill: preset.fill, font: { color: preset.color } }
+  const key = JSON.stringify(style)
+  let dxfId = wb.value.dxfs.findIndex((x) => !x.raw && JSON.stringify(x.style) === key)
+  if (dxfId < 0) { dxfId = wb.value.dxfs.length; wb.value.dxfs.push({ style }) }
+  const priority = sheet.value.cf.length ? Math.min(...sheet.value.cf.map((r) => r.priority)) - 1 : 1
+  const rule: CfRule = { type: 'cellIs', priority, dxfId, ranges: [s] }
+  const operand = (v: string) => { const n = v.trim(); return n !== '' && !isNaN(Number(n)) ? n : JSON.stringify(v) }
+  if (d.kind === 'duplicateValues') rule.type = 'duplicateValues'
+  else if (d.kind === 'containsText') {
+    rule.type = 'containsText'; rule.operator = 'containsText'; rule.text = d.v1
+    rule.formulas = [`NOT(ISERROR(SEARCH(${JSON.stringify(d.v1)},${addr(s.r1, s.c1)})))`]
+  } else {
+    rule.operator = d.kind
+    rule.formulas = d.kind === 'between' ? [operand(d.v1), operand(d.v2)] : [operand(d.v1)]
+  }
+  sheet.value.cf.push(rule)
+  cfDlg.value = null
+  setDirty(true); refresh()
+}
+function clearCf() {
+  if (props.readonly) return
+  const s = normSel(sel.value)
+  const keep = sheet.value.cf.filter((r) => !r.ranges.some((g) => g.r1 <= s.r2 && g.r2 >= s.r1 && g.c1 <= s.c2 && g.c2 >= s.c1))
+  if (keep.length === sheet.value.cf.length) return
+  snapshot()
+  sheet.value.cf = keep
+  setDirty(true); refresh()
+}
+const cfMenuItems: MenuItem[] = [
+  ...cfKinds.map((k) => ({ label: k.label, run: () => openCf(k.id) })),
+  { sep: true },
+  { label: t('Clear Rules from Selected Cells'), run: clearCf },
+]
 
 /* ---------- mouse ---------- */
 function evPoint(e: MouseEvent): { x: number; y: number } {
@@ -317,6 +378,8 @@ const formatMenu: MenuDef = { label: t('Format'), items: [
   { label: t('Number'), icon: 'properties', run: () => fmtCell((s) => { s.numFmt = '0.00' }) },
   { label: t('Percent'), icon: 'properties', run: () => fmtCell((s) => { s.numFmt = '0%' }) },
   { label: t('Currency'), icon: 'properties', run: () => fmtCell((s) => { s.numFmt = '$#,##0.00' }) },
+  { sep: true },
+  { label: t('Conditional Formatting'), icon: 'fillColor', sub: cfMenuItems },
 ] }
 const dataMenu: MenuDef = { label: t('Data'), items: [
   { label: t('Sort Ascending'), icon: 'numbering', run: () => sortRange(1) },
@@ -367,7 +430,7 @@ const fmtTools = computed<ToolbarItem[]>(() => [
   { kind: 'button', id: 'border', icon: 'tablesBorders', tip: t('Borders'), run: () => fmtCell((s) => { s.border = s.border ? undefined : { top: '#000', bottom: '#000', left: '#000', right: '#000' } }) },
 ])
 const ribbonTabs = computed<RibbonTab[]>(() => [
-  { id: 'home', label: t('Home'), groups: [ { label: t('Clipboard'), items: stdTools.value.slice(5, 10) }, { label: t('Font'), items: fmtTools.value.slice(0, 7) }, { label: t('Alignment'), items: fmtTools.value.slice(8, 13) }, { label: t('Cells'), items: [ { kind: 'button', id: 'sum', icon: 'numbering', label: t('AutoSum'), run: autoSum } ] } ] },
+  { id: 'home', label: t('Home'), groups: [ { label: t('Clipboard'), items: stdTools.value.slice(5, 10) }, { label: t('Font'), items: fmtTools.value.slice(0, 7) }, { label: t('Alignment'), items: fmtTools.value.slice(8, 13) }, { label: t('Styles'), items: [ { kind: 'button', id: 'cf', icon: 'fillColor', label: t('Conditional Formatting'), menu: cfMenuItems } ] }, { label: t('Cells'), items: [ { kind: 'button', id: 'sum', icon: 'numbering', label: t('AutoSum'), run: autoSum } ] } ] },
   { id: 'insert', label: t('Insert'), groups: [ { label: t('Cells'), items: [ { kind: 'button', id: 'rows', icon: 'table', label: t('Rows'), run: insertRows }, { kind: 'button', id: 'cols', icon: 'table', label: t('Columns'), run: insertCols }, { kind: 'button', id: 'sheet', icon: 'new', label: t('Sheet'), run: addSheet } ] } ] },
   { id: 'data', label: t('Data'), groups: [ { label: t('Sort'), items: [ { kind: 'button', id: 'asc', icon: 'numbering', label: t('A→Z'), run: () => sortRange(1) }, { kind: 'button', id: 'desc', icon: 'numbering', label: t('Z→A'), run: () => sortRange(-1) } ] } ] },
 ])
@@ -382,6 +445,7 @@ const statusCells = computed<StatusCell[]>(() => {
 
 /* ---------- keyboard ---------- */
 function onKey(e: KeyboardEvent) {
+  if ((e.target as HTMLElement).closest('.dlg')) return
   if (editing.value) {
     if (e.key === 'Enter') { e.preventDefault(); commitEdit(e.shiftKey ? 'none' : 'down') }
     else if (e.key === 'Tab') { e.preventDefault(); commitEdit('right') }
@@ -401,9 +465,16 @@ function onKey(e: KeyboardEvent) {
     return
   }
   const move = (dr: number, dc: number, extend = false) => {
-    const r = Math.max(0, sel.value.r + dr), c = Math.max(0, sel.value.c + dc)
-    sel.value = extend ? { ...sel.value, r2: r, c2: c } : { r, c, r2: r, c2: c }
-    scrollIntoView(r, c); refresh()
+    if (extend) {
+      const r2 = Math.max(0, sel.value.r2 + dr), c2 = Math.max(0, sel.value.c2 + dc)
+      sel.value = { ...sel.value, r2, c2 }
+      scrollIntoView(r2, c2)
+    } else {
+      const r = Math.max(0, sel.value.r + dr), c = Math.max(0, sel.value.c + dc)
+      sel.value = { r, c, r2: r, c2: c }
+      scrollIntoView(r, c)
+    }
+    refresh()
   }
   switch (e.key) {
     case 'ArrowUp': e.preventDefault(); move(-1, 0, e.shiftKey); break
@@ -490,6 +561,30 @@ defineExpose<OfficeApi>({ open, newDocument, getBlob, save, saveAs, saveTo, get 
         <p>{{ t('A Vue 3 spreadsheet with a formula engine that opens and saves Excel workbooks.') }}</p></div>
       <template #foot><button class="btn primary" @click="dlg = ''">{{ t('OK') }}</button></template>
     </VoDialog>
+    <VoDialog v-if="cfDlg" :title="t('Conditional Formatting')" :width="400" @close="cfDlg = null">
+      <div class="cf-form">
+        <label class="cf-row"><span>{{ t('Rule') }}</span>
+          <select v-model="cfDlg.kind">
+            <option v-for="k in cfKinds" :key="k.id" :value="k.id">{{ k.label }}</option>
+          </select>
+        </label>
+        <label v-if="cfDlg.kind !== 'duplicateValues'" class="cf-row"><span>{{ cfDlg.kind === 'containsText' ? t('Text') : t('Value') }}</span>
+          <input v-model="cfDlg.v1" @keydown.enter="applyCf">
+        </label>
+        <label v-if="cfDlg.kind === 'between'" class="cf-row"><span>{{ t('and') }}</span>
+          <input v-model="cfDlg.v2" @keydown.enter="applyCf">
+        </label>
+        <label class="cf-row"><span>{{ t('Format') }}</span>
+          <select v-model="cfDlg.preset">
+            <option v-for="(p, i) in CF_PRESETS" :key="i" :value="i">{{ t(p.label) }}</option>
+          </select>
+        </label>
+      </div>
+      <template #foot>
+        <button class="btn primary" @click="applyCf">{{ t('OK') }}</button>
+        <button class="btn" @click="cfDlg = null">{{ t('Cancel') }}</button>
+      </template>
+    </VoDialog>
     <VoOnlineDialog v-if="dlg === 'online-open'" mode="open" @close="dlg = ''" @submit="onOnlineSubmit" />
     <VoOnlineDialog v-if="dlg === 'online-save'" mode="save" :file-name="fileName + '.' + sourceFormat" @close="dlg = ''" @submit="onOnlineSubmit" />
     <VoBusy v-if="busy" :label="busy" />
@@ -519,4 +614,8 @@ export default { name: 'VExcel' }
 .stab { border: 1px solid var(--sheet-tab-edge); background: var(--face-2); padding: 0 12px; height: 20px; cursor: default; }
 .stab.on { background: var(--surface); font-weight: bold; }
 .stab.add { padding: 0 8px; }
+.cf-form { display: flex; flex-direction: column; gap: 8px; padding: 4px 0; }
+.cf-row { display: flex; align-items: center; gap: 8px; }
+.cf-row span { width: 64px; flex: none; }
+.cf-row input, .cf-row select { flex: 1; height: 22px; border: 1px solid var(--field-border); background: var(--surface); padding: 0 4px; }
 </style>

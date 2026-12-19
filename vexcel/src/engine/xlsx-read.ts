@@ -1,8 +1,9 @@
 /* XLSX → workbook model. Reads workbook, shared strings, styles and each sheet;
  * keeps the source Package for write-back of untouched parts. */
-import { Package, NS } from '@voffice/shared'
+import { Package, NS, serializeXml } from '@voffice/shared'
 import type { El } from '@voffice/shared'
-import { type Workbook, type Sheet, type Cell, type CellStyle, newSheet, colIndex, addr, parseAddr, styleIndex } from './model'
+import { type Workbook, type Sheet, type Cell, type CellStyle, type CfRule, type CfRange, type Dxf, newSheet, colIndex, addr, parseAddr, styleIndex } from './model'
+import { parseSqref } from './condfmt'
 
 const S = NS.s
 const R = NS.r
@@ -24,10 +25,10 @@ function siText(si: El): string {
   return kids(si, 'r').map((r) => kid(r, 't')?.textContent || '').join('')
 }
 
-interface StyleTables { fonts: El[]; fills: El[]; borders: El[]; xfs: El[]; numFmts: Map<number, string> }
+interface StyleTables { fonts: El[]; fills: El[]; borders: El[]; xfs: El[]; numFmts: Map<number, string>; dxfs: Dxf[] }
 
 function readStyles(pkg: Package): StyleTables {
-  const t: StyleTables = { fonts: [], fills: [], borders: [], xfs: [], numFmts: new Map() }
+  const t: StyleTables = { fonts: [], fills: [], borders: [], xfs: [], numFmts: new Map(), dxfs: [] }
   if (!pkg.has('xl/styles.xml')) return t
   const root = pkg.xml('xl/styles.xml')
   const nf = kid(root, 'numFmts')
@@ -36,7 +37,40 @@ function readStyles(pkg: Package): StyleTables {
   const fi = kid(root, 'fills'); if (fi) t.fills = kids(fi, 'fill')
   const bo = kid(root, 'borders'); if (bo) t.borders = kids(bo, 'border')
   const xf = kid(root, 'cellXfs'); if (xf) t.xfs = kids(xf, 'xf')
+  const dx = kid(root, 'dxfs'); if (dx) t.dxfs = kids(dx, 'dxf').map((d) => ({ style: dxfToStyle(d), raw: serializeXml(d) }))
   return t
+}
+
+/** a differential style: font/fill/border overrides only; a solid dxf fill colours bgColor */
+function dxfToStyle(d: El): CellStyle {
+  const s: CellStyle = {}
+  const font = kid(d, 'font')
+  if (font) {
+    const f: NonNullable<CellStyle['font']> = {}
+    const sz = kid(font, 'sz'); if (sz) f.size = +(at(sz, 'val') || 11)
+    const nm = kid(font, 'name'); if (nm) f.name = at(nm, 'val') || undefined
+    if (kid(font, 'b')) f.bold = true
+    if (kid(font, 'i')) f.italic = true
+    if (kid(font, 'u')) f.underline = true
+    const col = colorOf(kid(font, 'color')); if (col) f.color = col
+    if (Object.keys(f).length) s.font = f
+  }
+  const fill = kid(d, 'fill')
+  if (fill) {
+    const pf = kid(fill, 'patternFill')
+    const bg = colorOf(kid(pf || fill, 'bgColor')) || colorOf(kid(pf || fill, 'fgColor'))
+    if (bg && at(pf, 'patternType') !== 'none') s.fill = bg
+  }
+  const bd = kid(d, 'border')
+  if (bd) {
+    const b: NonNullable<CellStyle['border']> = {}
+    for (const side of ['left', 'right', 'top', 'bottom'] as const) {
+      const e = kid(bd, side)
+      if (e && at(e, 'style')) b[side] = colorOf(kid(e, 'color')) || '#000000'
+    }
+    if (Object.keys(b).length) s.border = b
+  }
+  return s
 }
 
 function colorOf(el: El | undefined): string | undefined {
@@ -102,7 +136,7 @@ export async function readXlsx(bytes: Uint8Array | ArrayBuffer): Promise<XlsxRea
     for (const si of kids(sr, 'si')) shared.push(siText(si))
   }
   const st = readStyles(pkg)
-  const wb: Workbook = { sheets: [], styles: [{}], active: 0 }
+  const wb: Workbook = { sheets: [], styles: [{}], dxfs: st.dxfs, active: 0 }
   const sheetParts: string[] = []
   const sheetsEl = kid(wbRoot, 'sheets')
   const entries = sheetsEl ? kids(sheetsEl, 'sheet') : []
@@ -170,4 +204,30 @@ function readSheet(pkg: Package, part: string, sheet: Sheet, shared: string[], s
     const x = +(at(pane, 'xSplit') || 0), y = +(at(pane, 'ySplit') || 0)
     if (x || y) sheet.frozen = { rows: y, cols: x }
   }
+  for (const cf of kids(root, 'conditionalFormatting')) {
+    const ranges = parseSqref(at(cf, 'sqref') || '')
+    if (!ranges.length) continue
+    for (const cr of kids(cf, 'cfRule')) sheet.cf.push(readCfRule(cr, ranges))
+  }
+}
+
+const CF_TYPES = new Set(['cellIs', 'containsText', 'notContains', 'beginsWith', 'endsWith', 'duplicateValues', 'uniqueValues', 'top10', 'aboveAverage', 'expression', 'containsBlanks', 'notContainsBlanks', 'containsErrors', 'noErrors'])
+
+function readCfRule(cr: El, ranges: CfRange[]): CfRule {
+  const type = at(cr, 'type') || ''
+  if (!CF_TYPES.has(type)) return { type, priority: +(at(cr, 'priority') || 1), ranges, raw: serializeXml(cr) }
+  const rule: CfRule = { type, priority: +(at(cr, 'priority') || 1), ranges }
+  const op = at(cr, 'operator'); if (op) rule.operator = op
+  const dxfId = at(cr, 'dxfId'); if (dxfId != null) rule.dxfId = +dxfId
+  if (at(cr, 'stopIfTrue') === '1') rule.stopIfTrue = true
+  const text = at(cr, 'text'); if (text != null) rule.text = text
+  const rank = at(cr, 'rank'); if (rank != null) rule.rank = +rank
+  if (at(cr, 'percent') === '1') rule.percent = true
+  if (at(cr, 'bottom') === '1') rule.bottom = true
+  if (at(cr, 'aboveAverage') === '0') rule.aboveAverage = false
+  if (at(cr, 'equalAverage') === '1') rule.equalAverage = true
+  const sd = at(cr, 'stdDev'); if (sd != null) rule.stdDev = +sd
+  const formulas = kids(cr, 'formula').map((f) => f.textContent)
+  if (formulas.length) rule.formulas = formulas
+  return rule
 }

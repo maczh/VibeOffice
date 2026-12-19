@@ -1,6 +1,7 @@
 /* Canvas grid renderer: headers, gridlines, styled cells, selection, merges. */
 import { type Sheet, type Workbook, type Cell, addr, colName } from './model'
 import { formatValue } from './numfmt'
+import { prepareCf, cfOverlay } from './condfmt'
 
 export const HDR_W = 46
 export const HDR_H = 22
@@ -79,13 +80,16 @@ export function drawGrid(canvas: HTMLCanvasElement, st: DrawState): void {
   ctx.translate(ox, oy)
 
   // cell fills + borders + text
+  const cf = sheet.cf.length ? prepareCf(sheet, wb) : null
   ctx.textBaseline = 'middle'
   for (let r = r0; r <= r1; r++) {
     for (let c = c0; c <= c1; c++) {
       const rect = cellRect(layout, sheet, r, c)
       const cell = sheet.cells.get(addr(r, c))
       const style = cell?.s != null ? wb.styles[cell.s] : undefined
-      if (style?.fill) { ctx.fillStyle = style.fill; ctx.fillRect(rect.x, rect.y, rect.w, rect.h) }
+      const ov = cf ? cfOverlay(cf, r, c) : undefined
+      const fill = ov?.fill || style?.fill
+      if (fill) { ctx.fillStyle = fill; ctx.fillRect(rect.x, rect.y, rect.w, rect.h) }
       if (st.showGrid) {
         ctx.strokeStyle = gridLine; ctx.lineWidth = 1 / st.zoom
         ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w, rect.h)
@@ -103,8 +107,10 @@ export function drawGrid(canvas: HTMLCanvasElement, st: DrawState): void {
       if (cell && cell.v != null && cell.v !== '') {
         const f = style?.font
         const size = (f?.size || 11)
-        ctx.font = `${f?.italic ? 'italic ' : ''}${f?.bold ? 'bold ' : ''}${size}px ${f?.name || 'Calibri'}, Carlito, sans-serif`
-        ctx.fillStyle = f?.color || css('--ink', '#000')
+        const bold = ov?.bold ?? f?.bold
+        const italic = ov?.italic ?? f?.italic
+        ctx.font = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${size}px ${f?.name || 'Calibri'}, Carlito, sans-serif`
+        ctx.fillStyle = ov?.color || f?.color || css('--ink', '#000')
         const text = cell.t === 'e' ? String(cell.v) : formatValue(cell.v, style?.numFmt)
         const align = style?.align?.h || (typeof cell.v === 'number' ? 'right' : 'left')
         const pad = 3

@@ -2,7 +2,8 @@
  * other source part byte-for-byte. workbook.xml is kept unless the sheet set changed. */
 import { Package, NS, formats, newPackage, type FormatInfo } from '@voffice/shared'
 import { esc, escText } from '@voffice/shared'
-import { type Workbook, type Sheet, type Cell, addr, colName, parseAddr } from './model'
+import { type Workbook, type Sheet, type Cell, type CfRule, addr, colName, parseAddr } from './model'
+import { sqrefOf } from './condfmt'
 
 const S = NS.s
 const R = NS.r
@@ -56,6 +57,7 @@ function sheetXml(ctx: WriteCtx, sheet: Sheet): string {
   }
   let merges = ''
   if (sheet.merges.length) merges = `<mergeCells count="${sheet.merges.length}">` + sheet.merges.map((m) => `<mergeCell ref="${addr(m.r1, m.c1)}:${addr(m.r2, m.c2)}"/>`).join('') + '</mergeCells>'
+  const cf = cfXml(sheet)
   let pane = ''
   if (sheet.frozen && (sheet.frozen.rows || sheet.frozen.cols)) {
     const { rows: fr, cols: fc } = sheet.frozen
@@ -63,7 +65,39 @@ function sheetXml(ctx: WriteCtx, sheet: Sheet): string {
   }
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<worksheet ${ROOT}>` +
     `<dimension ref="${dim}"/><sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews>` +
-    `<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rowXml.join('')}</sheetData>${merges}</worksheet>`
+    `<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rowXml.join('')}</sheetData>${merges}${cf}</worksheet>`
+}
+
+function cfRuleXml(rule: CfRule): string {
+  if (rule.raw) return embedRaw(rule.raw)
+  let a = `type="${rule.type}"`
+  if (rule.dxfId != null) a += ` dxfId="${rule.dxfId}"`
+  a += ` priority="${rule.priority}"`
+  if (rule.operator) a += ` operator="${rule.operator}"`
+  if (rule.text != null) a += ` text="${esc(rule.text)}"`
+  if (rule.rank != null) a += ` rank="${rule.rank}"`
+  if (rule.percent) a += ' percent="1"'
+  if (rule.bottom) a += ' bottom="1"'
+  if (rule.aboveAverage === false) a += ' aboveAverage="0"'
+  if (rule.equalAverage) a += ' equalAverage="1"'
+  if (rule.stdDev != null) a += ` stdDev="${rule.stdDev}"`
+  if (rule.stopIfTrue) a += ' stopIfTrue="1"'
+  const formulas = (rule.formulas || []).map((f) => `<formula>${escText(f)}</formula>`).join('')
+  return `<cfRule ${a}>${formulas}</cfRule>`
+}
+
+function cfXml(sheet: Sheet): string {
+  if (!sheet.cf.length) return ''
+  const groups = new Map<string, CfRule[]>()
+  for (const rule of [...sheet.cf].sort((a, b) => a.priority - b.priority)) {
+    const key = sqrefOf(rule.ranges)
+    const list = groups.get(key) || []
+    list.push(rule)
+    groups.set(key, list)
+  }
+  let out = ''
+  for (const [sqref, rules] of groups) out += `<conditionalFormatting sqref="${sqref}">${rules.map(cfRuleXml).join('')}</conditionalFormatting>`
+  return out
 }
 
 function sharedStringsXml(ctx: WriteCtx): string {
@@ -131,6 +165,7 @@ function stylesXml(wb: Workbook): string {
     }
     xfs.push(`<xf numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fillId}" borderId="${borderId}" xfId="0"${numFmtId ? ' applyNumberFormat="1"' : ''}${fontId ? ' applyFont="1"' : ''}${fillId ? ' applyFill="1"' : ''}${borderId ? ' applyBorder="1"' : ''}${align ? ' applyAlignment="1"' : ''}>${align}</xf>`)
   }
+  const dxfs = wb.dxfs.map((d) => d.raw ? embedRaw(d.raw) : dxfXml(d.style || {})).join('')
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<styleSheet ${ROOT}>` +
     (numFmts.length ? `<numFmts count="${numFmts.length}">${numFmts.join('')}</numFmts>` : '') +
     `<fonts count="${fonts.length || 1}">${fonts.join('') || '<font><sz val="11"/><name val="Calibri"/></font>'}</fonts>` +
@@ -138,12 +173,45 @@ function stylesXml(wb: Workbook): string {
     `<borders count="${borders.length}">${borders.join('')}</borders>` +
     `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
     `<cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs>` +
-    `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`
+    `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` +
+    (dxfs ? `<dxfs count="${wb.dxfs.length}">${dxfs}</dxfs>` : '') + '</styleSheet>'
+}
+
+/** a new differential style, written the way Excel writes one (solid fill colours bgColor) */
+function dxfXml(s: import('./model').CellStyle): string {
+  let out = '<dxf>'
+  if (s.font) {
+    const f = s.font
+    let inner = ''
+    if (f.bold) inner += '<b/>'
+    if (f.italic) inner += '<i/>'
+    if (f.underline) inner += '<u/>'
+    if (f.size) inner += `<sz val="${f.size}"/>`
+    if (f.color) inner += `<color rgb="FF${f.color.replace('#', '').toUpperCase()}"/>`
+    if (f.name) inner += `<name val="${esc(f.name)}"/>`
+    if (inner) out += `<font>${inner}</font>`
+  }
+  if (s.fill) out += `<fill><patternFill><bgColor rgb="FF${s.fill.replace('#', '').toUpperCase()}"/></patternFill></fill>`
+  if (s.border) {
+    let inner = ''
+    for (const side of ['left', 'right', 'top', 'bottom'] as const) inner += s.border[side] ? `<${side} style="thin"><color rgb="FF${s.border[side]!.replace('#', '').toUpperCase()}"/></${side}>` : ''
+    if (inner) out += `<border>${inner}</border>`
+  }
+  return out + '</dxf>'
 }
 
 const SS_CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml'
 const ST_CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml'
 const SH_CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml'
+
+/* serializeXml carries in-scope namespace bindings onto a fragment's first tag; the parts we
+ * regenerate declare the same bindings on their root, so drop exactly those to keep raw bytes */
+function embedRaw(raw: string): string {
+  return raw.replace(/^<[^>]*>/, (tag) => {
+    for (const ns of [S, R]) tag = tag.replace(new RegExp(` xmlns(?::[A-Za-z0-9]+)?="${ns.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`, 'g'), '')
+    return tag
+  })
+}
 
 export interface XlsxWriteOpts { pkg?: Package; sheetParts?: string[]; format?: string }
 
