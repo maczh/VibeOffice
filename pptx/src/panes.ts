@@ -1,13 +1,16 @@
 // @ts-nocheck -- Pane controllers use existing dynamic presentation, editor and DOM contracts.
 /* PPTX — panes and alternate views. */
 export function installPptxPanes(runtime: Window): void {
+  const window = runtime;
+  const VO = (window as Window & { VO?: any }).VO;
+  const document = runtime.document;
   const L = (runtime as Window & { L?: any }).L;
   const { h } = L;
   const ui = L.ui;
   const M = L.model;
   const E = () => L.ed;
   const P = (L.panes = {});
-  const reactTaskPaneIds = new Set(['getting-started', 'new', 'help', 'clipart', 'design', 'colors', 'animSchemes', 'layout', 'transition', 'customAnim', 'clipboard', 'diagramText']);
+  const reactTaskPaneIds = new Set(['getting-started', 'new', 'help', 'clipart', 'design', 'colors', 'animSchemes', 'layout', 'transition', 'customAnim', 'clipboard', 'diagramText', 'recovery']);
 
   /* ================= Slides / Outline pane ================= */
   const LP = (P.left = { tab: 'slides' });
@@ -200,7 +203,7 @@ export function installPptxPanes(runtime: Window): void {
       for (const [kind, label] of kinds) {
         E().masterKind = kind;
         E().buildMaster();
-        choices.push({ kind, label: L.t(kind === 'title' ? '{0} Title Master' : '{0} Slide Master', M.designName(design)), preview: L.render.thumb(L.pres, E().masterSlide, width, { prompts: false }).outerHTML, selected: current === kind });
+        choices.push({ kind, label: L.t(kind === 'title' ? '{0} Title Master' : '{0} Slide Master', M.designName(design)), preview: L.render.thumb(L.pres, E().masterSlide, width, { prompts: false }), selected: current === kind });
       }
     } finally {
       E().masterKind = current;
@@ -691,9 +694,9 @@ export function installPptxPanes(runtime: Window): void {
     TP.reactBodyRoot = h('div', { class: 'react-task-body-root', id: 'react-task-body-root' });
     el.appendChild(TP.reactBodyRoot);
   };
-  TP.register = (p) => { if (p.id === 'recovery' && window.__VIBE_OFFICE_DIRECT_HOST__) return; TP.registry[p.id] = p; };
+  TP.register = (p) => { TP.registry[p.id] = p; };
   TP.show = function (id) {
-    if (!TP.registry[id] || (id === 'recovery' && window.__VIBE_OFFICE_DIRECT_HOST__)) return;
+    if (!TP.registry[id]) return;
     L.app.toggleTask(true);
     if (TP.stack[TP.pos] !== id) { TP.stack = TP.stack.slice(0, TP.pos + 1); TP.stack.push(id); TP.pos = TP.stack.length - 1; }
     TP.render();

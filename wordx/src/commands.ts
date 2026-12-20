@@ -2,6 +2,9 @@
 // @ts-nocheck -- Command definitions retain the existing engine and shared-command contracts.
 const installedRuntimes = new WeakSet<object>();
 export function installWordxCommands(runtime: Window): void {
+  const window = runtime;
+  const VO = (window as Window & { VO?: any }).VO;
+  const document = runtime.document;
   const L = (runtime as Window & { L?: any }).L, D = L.D, O = L.O, E = L.ed, LY = L.layout, ui = L.ui;
   if (installedRuntimes.has(L)) return;
   const A = (L.app = L.app || {});
@@ -616,7 +619,9 @@ export function installWordxCommands(runtime: Window): void {
     if (!c) return;
     const it = { t: 'chart', w: 360, h: 216, chart: c };
     E.edit('Insert Chart', () => O.insertItem(E.deleteSelection(), it));
-    setTimeout(() => { const os = A.selectItemAt(E.sel.f.p, E.sel.f.o - 1); if (os) A.editChart(); }, 30);
+    let timer;
+    const removeCleanup = L.addMountCleanup(() => clearTimeout(timer));
+    timer = setTimeout(() => { removeCleanup(); const os = A.selectItemAt(E.sel.f.p, E.sel.f.o - 1); if (os) A.editChart(); }, 30);
   };
   A.selectItemAt = function (p, o) {
     const f = LY.fragFor(p, o);

@@ -4,6 +4,9 @@
 // @ts-nocheck -- Drawing operations retain the existing document, layout, and UI adapter contracts.
 const installedRuntimes = new WeakSet<object>();
 export function installWordxDrawing(runtime: Window): void {
+  const window = runtime;
+  const VO = (window as Window & { VO?: any }).VO;
+  const document = runtime.document;
   const L = (runtime as Window & { L?: any }).L, D = L.D, R = L.R;
   if (installedRuntimes.has(L)) return;
   installedRuntimes.add(L);
@@ -566,7 +569,11 @@ export function installWordxDrawing(runtime: Window): void {
   DR.reactLayoutDone = () => { if (L.ed.objSel && L.ed.objSel.float) reselect(); else if (handles) DR.clearSelection(); };
   DR.reactObjectSelection = () => { const os = L.ed.objSel; if (!os || !os.float) DR.clearSelection(); };
   if (!window.__VIBE_OFFICE_DIRECT_HOST__) {
-    L.bus.on('layout-done', () => setTimeout(DR.reactLayoutDone, 0));
+    L.bus.on('layout-done', () => {
+      let removeCleanup = () => {};
+      const timer = setTimeout(() => { removeCleanup(); DR.reactLayoutDone(); }, 0);
+      removeCleanup = typeof L.addMountCleanup === 'function' ? L.addMountCleanup(() => clearTimeout(timer)) : () => {};
+    });
     L.bus.on('objsel', DR.reactObjectSelection);
   }
   /** convert the float's position so that it moves by (dx,dy) points */

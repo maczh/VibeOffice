@@ -1,6 +1,10 @@
 // @ts-nocheck -- Presentation application orchestration uses the established dynamic runtime contracts.
 /* PPTX — application controller. */
+import { standardColorName } from '@vibeoffice/core';
 export function installPptxApp(runtime: Window): void {
+  const window = runtime as Window & { L?: any; VO?: any };
+  const VO = window.VO;
+  const document = runtime.document;
   const L = (runtime as Window & { L?: any }).L;
   const { h } = L;
   const ui = L.ui;
@@ -34,6 +38,11 @@ export function installPptxApp(runtime: Window): void {
     const frame = requestAnimationFrame(() => { removeCleanup(); callback(); });
     removeCleanup = L.addMountCleanup(() => cancelAnimationFrame(frame));
   }
+  function onMountTimeout(callback, delay) {
+    let removeCleanup = () => {};
+    const timer = setTimeout(() => { removeCleanup(); callback(); }, delay);
+    removeCleanup = L.addMountCleanup(() => clearTimeout(timer));
+  }
 
   const DEFAULT_OPTS = {
     startupPane: true, layoutPaneOnNew: true, paneFollows: true, statusBar: true, ruler: false, showPopup: true, showPopbar: true, endBlack: true,
@@ -49,6 +58,7 @@ export function installPptxApp(runtime: Window): void {
     lastFill: 'accent1', lastLineColor: 'tx1', lastFontColor: '#FF0000',
   }));
   A.onMountFrame = onNextFrame;
+  A.onMountTimeout = onMountTimeout;
 
   /* ================= options ================= */
   A.loadOpts = () => {
@@ -254,9 +264,13 @@ export function installPptxApp(runtime: Window): void {
   }
   /* the toolbars' boxes and menus, also used by the ribbon (js/ribbon.js): each call makes a new box */
   A.parts = {
-    font: (o) => ui.combo(Object.assign({ id: 'tb-font', width: 136, tip: 'Font', options: () => { const d = E.slide() && L.pres.designs[E.slide().design]; return L.fontSections({ major: d?.fonts?.major, minor: d?.fonts?.minor }); }, preview: (v) => `font-family:${L.fontStack(v)};font-size:13px`, note: L.fontNote, listCls: 'fonts', value: () => { const s = textState(); return s ? s.font : ''; }, enabled: () => !!textState(), onChange: (v) => A.setFontName(v) }, o)),
-    size: (o) => ui.combo(Object.assign({ id: 'tb-size', width: 44, tip: 'Font Size', options: () => L.SIZE_LIST, value: () => { const s = textState(); return s && s.sz ? String(L.round(s.sz, 1)) : ''; }, enabled: () => !!textState(), onChange: (v) => A.setFontSize(parseFloat(v)) }, o)),
-    zoom: (o) => ui.combo(Object.assign({ id: 'tb-zoom', width: 64, tip: 'Zoom', options: () => [L.t('Fit'), '400%', '200%', '150%', '100%', '75%', '66%', '50%', '33%', '25%'], value: () => (E.zoom === 'fit' ? L.t('Fit') : E.zoomPct() + '%'), onChange: (v) => { if (/fit/i.test(v) || v === L.t('Fit')) E.setZoom('fit'); else { const n = parseFloat(v); if (n > 0) E.setZoom(n / 100); } } }, o)),
+    fontOptions: (o) => Object.assign({ id: 'tb-font', width: 136, tip: 'Font', options: () => { const d = E.slide() && L.pres.designs[E.slide().design]; return L.fontSections({ major: d?.fonts?.major, minor: d?.fonts?.minor }); }, preview: (v) => `font-family:${L.fontStack(v)};font-size:13px`, note: L.fontNote, listCls: 'fonts', value: () => { const s = textState(); return s ? s.font : ''; }, enabled: () => !!textState(), onChange: (v) => A.setFontName(v) }, o),
+    sizeOptions: (o) => Object.assign({ id: 'tb-size', width: 44, tip: 'Font Size', options: () => L.SIZE_LIST, value: () => { const s = textState(); return s && s.sz ? String(L.round(s.sz, 1)) : ''; }, enabled: () => !!textState(), onChange: (v) => A.setFontSize(parseFloat(v)) }, o),
+    zoomOptions: (o) => Object.assign({ id: 'tb-zoom', width: 64, tip: 'Zoom', options: () => [L.t('Fit'), '400%', '200%', '150%', '100%', '75%', '66%', '50%', '33%', '25%'], value: () => (E.zoom === 'fit' ? L.t('Fit') : E.zoomPct() + '%'), onChange: (v) => { if (/fit/i.test(v) || v === L.t('Fit')) E.setZoom('fit'); else { const n = parseFloat(v); if (n > 0) E.setZoom(n / 100); } } }, o),
+    reactComboOptions: (name, o) => A.parts[`${name}Options`]?.(o) || null,
+    font: (o) => ui.combo(A.parts.fontOptions(o)),
+    size: (o) => ui.combo(A.parts.sizeOptions(o)),
+    zoom: (o) => ui.combo(A.parts.zoomOptions(o)),
   };
   A.menus = {
     color: (kind) => colorDD(kind), autoShapes: (r) => openAutoShapes(r), draw: (r) => drawMenu(r), lineStyle: (r, anchor) => lineStyleMenu(r, anchor), dash: (r, anchor) => dashMenu(r, anchor), arrow: (r, anchor) => arrowMenu(r, anchor), shadow: (r, anchor) => shadowMenu(r, anchor),
@@ -391,7 +405,7 @@ export function installPptxApp(runtime: Window): void {
   A.updateToolbars = function () {
     if (!A.toolbarsEl) return;
     if (E.holdLayout && E.holdLayout(A.updateToolbars)) return;   /* not under a press on the slide (editor.js) */
-    if (window.VO && VO.reactDirectHost && VO.reactDirectHost.root && VO.reactDirectHost.root.isConnected) { ui.refresh(); E.layout(); return; }
+    if (window.VO && VO.reactDirectHost && VO.reactDirectHost.root && VO.reactDirectHost.root.isConnected) { L.bus.emit('toolbar-visibility'); ui.refresh(); E.layout(); return; }
     for (const id of ['standard', 'formatting', 'drawing', 'outlining', 'picture', 'tables', 'wordart', 'diagram']) A.toolbarsEl[id].hidden = !A.tbShown(id) || (A.view === 'preview');
     A.toolbarsEl.outlining.hidden = !(A.opts.toolbars.outlining === true || (L.panes.left.tab === 'outline' && A.view === 'normal' && A.opts.toolbars.outlining !== false && false));
     A.toolbarsEl.master.hidden = A.view !== 'master';
@@ -888,7 +902,7 @@ addEventListener('resize',fit);fit();show(0);`;
     return state ? {
       slots: M.SCHEME_SLOTS.map(([key, label]) => ({ key, label: L.t(label), color: state.colors[key], hex: M.resolveColor(state.colors[key], state.design) })),
       theme: M.schemeRow(state.design).map((item) => ({ value: item.ref, label: item.tip || item.ref, hex: item.hex })),
-      standard: L.color.STANDARD.map((hex) => ({ value: hex, label: ui.colorName(hex), hex })),
+      standard: L.color.STANDARD.map((hex) => ({ value: hex, label: L.t(standardColorName(hex)), hex })),
     } : null;
   };
   A.reactColorSchemeAction = (action, key, value) => {

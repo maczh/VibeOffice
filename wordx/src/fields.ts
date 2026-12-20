@@ -475,7 +475,7 @@ export function installWordxFields(runtime: Window): void {
   };
   /* dynamic fields in headers refresh after layout */
   F.reactLayoutDone = () => { if (LY.refreshDynamic) LY.refreshDynamic(); };
-  if (!window.__VIBE_OFFICE_DIRECT_HOST__) L.bus.on('layout-done', F.reactLayoutDone);
+  if (!runtime.__VIBE_OFFICE_DIRECT_HOST__) L.bus.on('layout-done', F.reactLayoutDone);
 
   /* ================= tables of contents, figures, index ================= */
   /** text width of the main section for right-aligned tab stops */
@@ -795,7 +795,9 @@ export function installWordxFields(runtime: Window): void {
     });
     if (target) {
       D.reindex(d);
-      setTimeout(() => { E.setSel(D.pos(target, D.plen(target))); E.focus(); }, 0);
+      let timer;
+      const removeCleanup = L.addMountCleanup(() => clearTimeout(timer));
+      timer = setTimeout(() => { removeCleanup(); E.setSel(D.pos(target, D.plen(target))); E.focus(); }, 0);
     }
   };
   /** notes settings: {fmt, start, restart, pos} for footnotes or endnotes */

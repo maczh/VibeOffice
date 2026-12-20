@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { AccessLabel } from './access-label.js';
 
 interface ChoiceOptions {
   id: string;
@@ -24,14 +25,14 @@ function ChoiceControl({ request }: { request: ChoiceRequest }) {
   };
   return createPortal(<label className="ck" htmlFor={options.id}>
     <input id={options.id} type={options.type} name={options.name} defaultChecked={options.checked} onChange={(event) => changed(event.currentTarget)} />
-    <span dangerouslySetInnerHTML={{ __html: html }} />
+    <span><AccessLabel html={html} /></span>
   </label>, target, target.dataset.reactChoiceId || options.id);
 }
 
 /** React-owned checkbox/radio controls preserving the legacy imperative input reference. */
 export function EditorChoiceLayer({ host }: { host: HTMLElement }) {
   const [requests, setRequests] = useState<ChoiceRequest[]>([]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onChoice = (event: Event) => {
       const request = (event as CustomEvent<ChoiceRequest>).detail;
       if (!request || !(request.target instanceof HTMLSpanElement) || !request.options || !['checkbox', 'radio'].includes(request.options.type)) return;

@@ -19,7 +19,7 @@ export interface DirectHostOptions {
   onDraftsAvailable?: (drafts: LocalDraft<Blob>[], restore: (draft: LocalDraft<Blob>) => void) => void;
   configureRuntime?: (runtime: Window) => void;
   skipLegacyScripts?: readonly string[];
-  beforeLegacyScript?: (runtime: Window, script: URL) => void;
+  beforeLegacyScript?: (runtime: Window, script: URL) => void | (() => void);
   shellOwnedByReact?: boolean;
 }
 
@@ -49,11 +49,32 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
     let current: LocalDocument | undefined;
     let hooks: EngineHooks | undefined;
     let stopEngine: void | (() => void);
+    let latestDraftUpdate: { editor: string; drafts: LocalDraft<Blob>[]; restore(draft: LocalDraft<Blob>): void; discard(id: string): Promise<void> } | undefined;
     const live = () => !disposed && !signal.aborted;
+    const cancelled = () => new view.DOMException('The editor mount was cancelled', 'AbortError');
     const restore = (draft: LocalDraft<Blob>) => {
       if (!isDraft(draft, options.editor)) throw new TypeError(`Invalid ${options.editor} draft`);
       if (!hooks?.open) return;
       void hooks.open(new File([draft.snapshot], draft.name), { draft: true, name: draft.name, saved: false, lossState: draft.lossState });
+    };
+    const publishDrafts = async () => {
+      const drafts = await store.list(options.editor, signal);
+      if (!live()) return;
+      options.onDraftsAvailable?.(drafts, restore);
+      const update = {
+        editor: options.editor,
+        drafts,
+        restore,
+        async discard(id: string) {
+          if (!live()) return;
+          await store.remove(id, signal);
+          await publishDrafts();
+        },
+      };
+      const recoveryWindow = view as Window & { __vibeofficeDraftRecoveries?: Record<string, typeof update> };
+      (recoveryWindow.__vibeofficeDraftRecoveries ??= {})[options.editor] = update;
+      latestDraftUpdate = update;
+      view.dispatchEvent(new view.CustomEvent('vibeoffice-drafts-update', { detail: update }));
     };
     const template = source.searchParams.get('template');
     const save = async (name: string, blob: Blob, saveAs: boolean) => {
@@ -96,10 +117,10 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
       async saveDraft(draft: LocalDraft<Blob>) {
         if (!live() || !isDraft(draft, options.editor)) return;
         await store.put(draft, signal);
-        if (live()) options.onDraftSaved?.(draft);
+        if (live()) { options.onDraftSaved?.(draft); await publishDrafts(); }
       },
       async removeDraft(id: string) {
-        if (live()) await store.remove(id, signal);
+        if (live()) { await store.remove(id, signal); await publishDrafts(); }
       },
       titleChanged(title: string) {
         if (live()) options.onTitleChange?.(title);
@@ -113,17 +134,23 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
           void mountedHooks.open?.(initial.file, { initial: true });
         }
         options.onEngineReady?.(restore);
-        void store.list(options.editor, signal).then((drafts) => {
-          if (live()) options.onDraftsAvailable?.(drafts, restore);
-        }).catch((error: unknown) => { if (live()) console.warn(`${options.editor} draft list:`, error); });
+        void publishDrafts().catch((error: unknown) => { if (live()) console.warn(`${options.editor} draft list:`, error); });
       },
     };
     const cleanupDocument = await mountLegacyEngineDocument(source, { host, signal, directHost: runtime, ...(options.skipLegacyScripts ? { skipLegacyScripts: options.skipLegacyScripts } : {}), ...(options.beforeLegacyScript ? { beforeLegacyScript: options.beforeLegacyScript } : {}), ...(options.shellOwnedByReact ? { shellOwnedByReact: true } : {}) });
+    if (!live()) { cleanupDocument(); throw cancelled(); }
     const root = host.querySelector<HTMLElement>('[data-vibeoffice-engine-root]');
     const runtimeWindow = view as Window & { L?: { app?: { mount?: (element: HTMLElement) => void | (() => void) | Promise<void | (() => void)>; newDocument?: () => void; newWorkbook?: () => void; newPresentation?: () => void }; ui?: { exec?(id: string): unknown; searchResults?(query: string, layout: string): unknown[]; searchRemember?(id: string): void } } };
     if (!root || !runtimeWindow.L?.app?.mount) { cleanupDocument(); throw new Error(`The ${options.editor} runtime does not expose a direct mount API`); }
-    options.configureRuntime?.(runtimeWindow);
+    try {
+      options.configureRuntime?.(runtimeWindow);
+    } catch (error) {
+      cleanupDocument();
+      throw error;
+    }
+    if (!live()) { cleanupDocument(); throw cancelled(); }
     root.dispatchEvent(new CustomEvent('vibeoffice-engine-runtime-ready', { bubbles: true, detail: { editor: options.editor } }));
+    if (!live()) { cleanupDocument(); throw cancelled(); }
     const onCommand = (event: Event) => {
       const detail = (event as CustomEvent<{ command?: unknown; rememberSearch?: boolean }>).detail;
       const command = detail?.command;
@@ -163,15 +190,6 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
     host.addEventListener('vibeoffice-react-chrome', onChrome);
     host.addEventListener('vibeoffice-react-open-url', onOpenUrl);
     host.addEventListener('vibeoffice-react-search', onSearch);
-    try { stopEngine = await runtimeWindow.L.app.mount(root); }
-    catch (error) {
-      host.removeEventListener('vibeoffice-react-command', onCommand);
-      host.removeEventListener('vibeoffice-react-chrome', onChrome);
-      host.removeEventListener('vibeoffice-react-open-url', onOpenUrl);
-      host.removeEventListener('vibeoffice-react-search', onSearch);
-      cleanupDocument();
-      throw error;
-    }
     const dispose = () => {
       if (disposed) return;
       disposed = true;
@@ -179,10 +197,34 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
       host.removeEventListener('vibeoffice-react-chrome', onChrome);
       host.removeEventListener('vibeoffice-react-open-url', onOpenUrl);
       host.removeEventListener('vibeoffice-react-search', onSearch);
-      if (typeof stopEngine === 'function') stopEngine();
-      cleanupDocument();
+      const recoveryWindow = view as Window & { __vibeofficeDraftRecoveries?: Record<string, typeof latestDraftUpdate> };
+      const publishedDrafts = recoveryWindow.__vibeofficeDraftRecoveries;
+      if (publishedDrafts && publishedDrafts[options.editor] === latestDraftUpdate) delete publishedDrafts[options.editor];
+      if (typeof stopEngine === 'function') {
+        const stop = stopEngine;
+        stopEngine = undefined;
+        try { stop(); }
+        finally { cleanupDocument(); }
+      } else {
+        cleanupDocument();
+      }
     };
     signal.addEventListener('abort', dispose, { once: true });
+    try {
+      if (!live()) throw cancelled();
+      stopEngine = await runtimeWindow.L.app.mount(root);
+      // The host may unmount while an asynchronous engine mount is still settling.
+      // Abort cleanup runs immediately; release anything the mount returns afterward.
+      if (disposed && typeof stopEngine === 'function') {
+        const stop = stopEngine;
+        stopEngine = undefined;
+        stop();
+      }
+    } catch (error) {
+      signal.removeEventListener('abort', dispose);
+      dispose();
+      throw error;
+    }
     return () => { signal.removeEventListener('abort', dispose); dispose(); };
   };
 }

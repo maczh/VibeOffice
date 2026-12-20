@@ -1,4 +1,4 @@
-// The Format Painter in Quire, Ledger and Lectern with real mouse input (tests/lib/input.mjs): it paints what the
+// The Format Painter in Wordx, Excelx and PPTX with real mouse input (tests/lib/input.mjs): it paints what the
 // user marks, once, when the mouse is let go (never while a selection is still being dragged out); a click on its
 // button arms it for one use, a double-click keeps it on until Esc; starting it keeps the selection or the text being
 // edited (common/ui.js, ui.brush; docs/suite.md, Brushes).
@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../lib/input.mjs';
 
-test('Quire: paints the dragged text, a clicked word; locks on a double-click; keeps links', async () => {
+test('Wordx: paints the dragged text, a clicked word; locks on a double-click; keeps links', async () => {
   const q = await open('quire');
   try {
     /** screen point just inside the character at offset o of block b */
@@ -64,7 +64,7 @@ test('Quire: paints the dragged text, a clicked word; locks on a double-click; k
   } finally { await q.close(); }
 });
 
-test('Ledger: paints the dragged cells; locks on a double-click; Esc ends it', async () => {
+test('Excelx: paints the dragged cells; locks on a double-click; Esc ends it', async () => {
   const g = await open('ledger');
   try {
     const cell = (r, c) => g.evaluate(`(() => { const w = document.querySelector('#gridwrap').getBoundingClientRect(), b = L.grid.cellRect(${r}, ${c}); return { x: w.left + b.x + b.w / 2, y: w.top + b.y + b.h / 2 }; })()`);
@@ -90,7 +90,7 @@ test('Ledger: paints the dragged cells; locks on a double-click; Esc ends it', a
   } finally { await g.close(); }
 });
 
-test('Lectern: keeps text editing; paints dragged text, a clicked word, another box\'s text, a whole shape', async () => {
+test('PPTX: keeps text editing; paints dragged text, a clicked word, another box\'s text, a whole shape', async () => {
   const s = await open('lectern');
   try {
     await s.evaluate(`(async () => {
@@ -152,7 +152,7 @@ test('Lectern: keeps text editing; paints dragged text, a clicked word, another 
   } finally { await s.close(); }
 });
 
-test('Esc in the middle of a painting drag cancels it and puts the painter down (Ledger, Lectern)', async () => {
+test('Esc in the middle of a painting drag cancels it and puts the painter down (Excelx, PPTX)', async () => {
   const g = await open('ledger');
   try {
     const cell = (r, c) => g.evaluate(`(() => { const w = document.querySelector('#gridwrap').getBoundingClientRect(), b = L.grid.cellRect(${r}, ${c}); return { x: w.left + b.x + b.w / 2, y: w.top + b.y + b.h / 2 }; })()`);
@@ -161,9 +161,9 @@ test('Esc in the middle of a painting drag cancels it and puts the painter down 
     await g.click(await g.button('formatPainter'));
     const a = await cell(3, 3), b = await cell(6, 5);
     await g.press(a); await g.glide(a, b, 5); await g.esc(); await g.release(b);
-    assert.equal(await g.painting(), false, 'Ledger: the painter is down');
+    assert.equal(await g.painting(), false, 'Excelx: the painter is down');
     await g.click(await cell(9, 1));
-    assert.equal(await painted(), 0, 'Ledger: nothing painted, not even by the next click');
+    assert.equal(await painted(), 0, 'Excelx: nothing painted, not even by the next click');
     g.clean();
   } finally { await g.close(); }
   const s = await open('lectern');
@@ -179,8 +179,8 @@ test('Esc in the middle of a painting drag cancels it and puts the painter down 
     await s.click(await s.button('painter'));
     const c = await centre('blue'), to = { x: c.x + 30, y: c.y + 20 };
     await s.press(c); await s.glide(c, to, 5); await s.esc(); await s.release(to);
-    assert.equal(await s.painting(), false, 'Lectern: the painter is down');
-    assert.equal(await s.evaluate(`L.ed.shape('blue').fill.c`), '#0000FF', 'Lectern: the shape is not painted');
+    assert.equal(await s.painting(), false, 'PPTX: the painter is down');
+    assert.equal(await s.evaluate(`L.ed.shape('blue').fill.c`), '#0000FF', 'PPTX: the shape is not painted');
     s.clean();
   } finally { await s.close(); }
 });
