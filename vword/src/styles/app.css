@@ -26,9 +26,8 @@
 .viewbar .vb-sp { flex: 1; }
 .browse { display: inline-flex; gap: 1px; }
 /* ---------- pages ---------- */
-.pages { position: absolute; top: 14px; left: 10px; transform-origin: 0 0; outline: none; color: #000; font-size: 16px; line-height: normal; caret-color: #000; -webkit-user-modify: read-write-plaintext-only; }
-.pages { -webkit-user-modify: read-write; }
-.pg { position: relative; margin: 0 auto 14px; background: #fff; box-shadow: 0 0 0 1px #4a4a4a, 3px 3px 0 1px #3c3c3c; contain: layout paint; overflow: hidden; }
+.pages { position: absolute; top: 14px; left: 10px; transform-origin: 0 0; outline: none; color: #000; font-size: 16px; line-height: normal; caret-color: #000; }
+.pg { position: relative; margin: 0 auto 14px; background: #fff; box-shadow: 0 0 0 1px #4a4a4a, 3px 3px 0 1px #3c3c3c; }
 .pages.multi { display: flex; flex-wrap: wrap; gap: 14px 16px; align-items: flex-start; }
 .pages.multi .pg { margin: 0; }
 .pg.blank::after { content: var(--t-blank, "(This page intentionally left blank by a section break)"); position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: #999; font: 12px Arial, Arimo, sans-serif; }
@@ -69,6 +68,8 @@
 .scroller.flowview .pages { top: 0; left: 0 !important; }
 /* ---------- paragraphs & runs ---------- */
 .p { position: relative; }
+.p[data-break]::after { content: '¶'; position: absolute; right: 100%; margin-right: 4px; text-decoration: underline; pointer-events: none; }
+.p[data-break=del]::after { text-decoration: line-through; }
 .p.synth > .pc { font-size: 1px !important; line-height: 1px !important; }
 .pc { white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; font-kerning: normal; }
 .pc > span, .pc > br { white-space: pre-wrap; }

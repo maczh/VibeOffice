@@ -1,7 +1,10 @@
 /* PPTX → model. Reads presentation + slides; images become blob URLs; unsupported shapes keep raw XML. */
-import { Package, NS } from '@voffice/shared'
+import { Package, NS, serializeXml, resolveTarget } from '@voffice/shared'
 import type { El } from '@voffice/shared'
-import { type Presentation, type Slide, type Shape, type Para, type Run, type RPr, newSlide, uid } from './model'
+import { readTable } from './tables'
+import { readTimingPolicy } from './animations'
+import { readChart } from './charts'
+import { type Presentation, type Slide, type Shape, type Para, type Run, type RPr, newSlide, uid, slideContent } from './model'
 
 const P = NS.p, A = NS.a, R = NS.r
 const kids = (el: El, l: string): El[] => el.children.filter((c) => c.localName === l)
@@ -9,11 +12,32 @@ const kid = (el: El, l: string): El | undefined => el.children.find((c) => c.loc
 const at = (el: El | undefined, n: string): string | null => (el ? el.getAttribute(n) : null)
 const deep = (el: El, l: string): El | undefined => el.getElementsByTagNameNS('*', l)[0]
 
-function serializeRaw(el: El): string {
-  const attrs = el.attributes.map((a) => ` ${a.name}="${a.value.replace(/"/g, '&quot;')}"`).join('')
-  const inner = el.childNodes.map((n) => n.nodeType === 3 ? (n as { data: string }).data.replace(/&/g, '&amp;').replace(/</g, '&lt;') : serializeRaw(n as El)).join('')
-  return `<${el.nodeName}${attrs}>${inner}</${el.nodeName}>`
+/** Only play an unambiguous sequence of whole-object entrances. Mixing in
+ * unsupported timing must not leave objects permanently hidden. */
+function readEntrances(root:El,slide:Slide) {
+  const timing = kid(root,'timing')
+  if (!timing || deep(timing,'txEl') || deep(timing,'subSp')) return
+  const nodes = timing.getElementsByTagNameNS(P,'cTn')
+  if (nodes.some(n => at(n,'nodeType') === 'interactiveSeq')) return
+  const ids = new Set<number>()
+  for (const effect of nodes.filter(n => at(n,'presetClass'))) {
+    if (at(effect,'nodeType') !== 'clickEffect' || at(effect,'presetClass') !== 'entr' ||
+        !['1','10'].includes(at(effect,'presetID') ?? '')) return
+    const targets = new Set(effect.getElementsByTagNameNS(P,'spTgt').map(t => Number(at(t,'spid'))))
+    const [id] = targets
+    if (targets.size !== 1 || !id || ids.has(id) || !slide.shapes.some(s => s.sourceId === id)) return
+    ids.add(id)
+  }
+  if (ids.size) return [...ids]
 }
+
+function readBackground(root:El) {
+  const common = kid(root,'cSld'), bg = common && kid(common,'bg')
+  const props = bg && kid(bg,'bgPr'), fill = props && kid(props,'solidFill')
+  const value = at(fill && kid(fill,'srgbClr'),'val')
+  return {hasBackground:!!bg,background:value && /^[a-f\d]{6}$/i.test(value) ? '#'+value.toLowerCase() : undefined}
+}
+
 
 function readRPr(el: El | undefined): RPr | undefined {
   if (!el) return undefined
@@ -84,7 +108,7 @@ function readShape(el: El, pkg: Package, part: string): Shape | null {
   const cNvPr = nv && kid(nv, 'cNvPr')
   const name = at(cNvPr, 'name') || ''
   const spPr = kid(el, 'spPr')
-  const geo = readXfrm(spPr)
+  const geo = readXfrm(tag === 'graphicFrame' ? el : spPr)
   if (tag === 'pic') {
     const blip = deep(el, 'blip')
     const rId = blip ? (blip.getAttributeNS(R, 'embed') || at(blip, 'r:embed') || '') : ''
@@ -113,7 +137,9 @@ function readShape(el: El, pkg: Package, part: string): Shape | null {
     return shape
   }
   // graphicFrame (table/chart) or unknown: keep raw
-  return { id: uid('sh'), kind: 'graphicFrame', ...geo, raw: serializeRaw(el), name }
+  return { id: uid('sh'), kind: 'graphicFrame', ...geo, raw: serializeXml(el), name,
+    table: tag === 'graphicFrame' ? readTable(el) : undefined,
+    chart: tag === 'graphicFrame' ? readChart(el,pkg,part) : undefined }
 }
 
 function resolve(part: string, target: string): string {
@@ -134,6 +160,36 @@ export async function readPptx(bytes: Uint8Array | ArrayBuffer): Promise<PptxRea
     slides: [], format: pkg.variant('pptx'),
   }
   const rels = pkg.relsOf('ppt/presentation.xml')
+  pres.layouts = []
+  pres.masters = {}
+  for (const master of pkg.related('ppt/presentation.xml',R+'/slideMaster')) {
+    if (!pkg.has(master)) continue
+    const masterRoot = pkg.xml(master)
+    pres.masters[master] = {background:readBackground(masterRoot).background}
+    const boxFor = (shape:El,owner:string) => {
+      const bounds = readXfrm(kid(shape,'spPr')), shapeId = Number(at(deep(shape,'cNvPr'),'id'))
+      return shape.parentNode?.localName === 'spTree' && shapeId && bounds.w && bounds.h ? {...bounds,owner,shapeId} : bounds
+    }
+    const defaults = new Map<string,ReturnType<typeof boxFor>>()
+    for (const shape of masterRoot.getElementsByTagNameNS(P,'sp')) {
+      const ph = deep(shape,'ph')
+      if (ph) defaults.set(at(ph,'type') || 'obj',boxFor(shape,master))
+    }
+    for (const part of pkg.related(master,R+'/slideLayout')) {
+      if (!pkg.has(part)) continue
+      const root = pkg.xml(part), name = at(kid(root,'cSld'),'name') || at(root,'type') || part
+      const boxes:Record<number,ReturnType<typeof readXfrm>> = {}
+      for (const shape of root.getElementsByTagNameNS(P,'sp')) {
+        const ph = deep(shape,'ph')
+        if (!ph) continue
+        const type = at(ph,'type') || 'obj', index = Number(at(ph,'idx') || 0)
+        const local = boxFor(shape,part)
+        const box = local.w && local.h ? local : defaults.get(type === 'ctrTitle' ? 'title' : ['obj','subTitle'].includes(type) ? 'body' : type)
+        if (box) boxes[index] = box
+      }
+      pres.layouts.push({part,master,name,boxes,...readBackground(root)})
+    }
+  }
   const sldIdLst = kid(presRoot, 'sldIdLst')
   const slideParts: string[] = []
   const ids = sldIdLst ? kids(sldIdLst, 'sldId') : []
@@ -145,27 +201,43 @@ export async function readPptx(bytes: Uint8Array | ArrayBuffer): Promise<PptxRea
     slideParts.push(part)
     const slide = newSlide()
     slide.part = part
+    slide.layoutPart = pkg.related(part,R+'/slideLayout')[0]
     if (pkg.has(part)) {
       const root = pkg.xml(part)
+      slide.sourceHidden = slide.hidden = ['0','false','off'].includes(at(root,'show') || '')
+      const transition = kid(root, 'transition')
+      if (transition) {
+        const effect = transition.children[0]?.localName
+        if (effect) slide.transition = effect === 'fade' || effect === 'push' || effect === 'wipe' ? effect : 'other'
+        const ms = at(transition, 'advTm')
+        if (ms != null && Number.isFinite(+ms)) slide.advanceMs = +ms
+        slide.advanceClick = !['0','false'].includes(at(transition, 'advClick') || '')
+      }
       const cSld = kid(root, 'cSld')
-      const bg = cSld && kid(cSld, 'bg')
-      const bgFill = bg && deep(bg, 'srgbClr')
-      if (bgFill) slide.background = ('#' + at(bgFill, 'val')).toLowerCase()
+      Object.assign(slide,readBackground(root))
       const spTree = cSld && kid(cSld, 'spTree')
       if (spTree) for (const child of spTree.children) {
-        if (['sp', 'pic', 'cxnSp', 'graphicFrame'].includes(child.localName)) {
+        if (['sp', 'pic', 'cxnSp', 'graphicFrame', 'grpSp', 'AlternateContent'].includes(child.localName)) {
           const sh = readShape(child, pkg, part)
-          if (sh) slide.shapes.push(sh)
+          if (sh) {
+            sh.sourceId = Number(at(deep(child, 'cNvPr'), 'id')) || undefined
+            const ph = child.localName === 'sp' && deep(child,'ph')
+            if (ph) sh.placeholder = {index:Number(at(ph,'idx') || 0),type:at(ph,'type') || 'obj'}
+            slide.shapes.push(sh)
+          }
         }
       }
-      // notes
+      slide.entrances = readEntrances(root,slide)
+      readTimingPolicy(root,slide)
+      slide.sourceContent = slideContent(slide)
       const notesRel = pkg.relsOf(part).find((r) => r.type.endsWith('/notesSlide'))
       if (notesRel) {
-        const np = resolve(part, notesRel.target)
+        const np = resolveTarget(part, notesRel.target)
         if (pkg.has(np)) {
           const nroot = pkg.xml(np)
-          const tx = deep(nroot, 'txBody')
-          if (tx) slide.notes = kids(tx, 'p').map((p) => kids(p, 'r').map((r) => kid(r, 't')?.textContent || '').join('')).join('\n')
+          const body = nroot.getElementsByTagNameNS(P, 'sp').find(s => at(deep(s, 'ph'), 'type') === 'body')
+          const tx = body && kid(body, 'txBody')
+          if (tx) slide.sourceNotes = slide.notes = kids(tx, 'p').map(p => p.children.map(r => r.localName === 'br' ? '\n' : kid(r, 't')?.textContent || '').join('')).join('\n')
         }
       }
     }

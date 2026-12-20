@@ -119,6 +119,21 @@ export class Package {
 
   has(part: string): boolean { return this.parts.has(part) }
 
+  /** Isolate a save from the source used by undo and subsequent exports. Part bytes are immutable. */
+  fork(): Package {
+    const out = new Package()
+    out.main = this.main
+    out.repaired = this.repaired
+    out.parts = new Map(this.parts)
+    out.edited = new Set(this.edited)
+    out.defaults = new Map(this.defaults)
+    out.overrides = new Map(this.overrides)
+    out.ctDirty = this.ctDirty
+    out.relsDirty = new Set(this.relsDirty)
+    for (const key of this.relsDirty) out.relsCache.set(key, this.relsOf(key).map(r => ({ ...r })))
+    return out
+  }
+
   bytes(part: string): Uint8Array | undefined { return this.parts.get(part) }
 
   text(part: string): string {
@@ -215,6 +230,18 @@ export class Package {
     this.relsCache.set(key, rels)
     this.relsDirty.add(key)
     return id
+  }
+
+  removeRel(part: string, id: string): void {
+    this.relsCache.set(part, this.relsOf(part).filter(r => r.id !== id))
+    this.relsDirty.add(part)
+  }
+
+  /** A sibling copy needs the original relationship IDs referenced by its XML. */
+  copySiblingRels(source: string, dest: string, exclude: string[]): void {
+    if (source.slice(0, source.lastIndexOf('/')) !== dest.slice(0, dest.lastIndexOf('/'))) throw new Error('Expected sibling parts')
+    this.relsCache.set(dest, this.relsOf(source).filter(r => !exclude.includes(r.type)).map(r => ({ ...r })))
+    this.relsDirty.add(dest)
   }
 
   /** next free media part name, as Office numbers them (image1.png, image2.png, ...) */

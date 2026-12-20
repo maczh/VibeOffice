@@ -59,11 +59,12 @@ function keyInfo(k) {
     'paper', 'paper2016'), lang (the UI's language, English by default) } */
 export async function open(app, opts = {}) {
   await ensureChromium();
-  const stopServer = await ensureServer();
+  const stopServer = await ensureServer(opts.base);
+  const options = { persistence: false, automated: true, lang: opts.lang, base: opts.base, ready: opts.ready };
   // once more if the page didn't come up in time (seen while other sessions share the browser)
-  const page = await openPage(app, { persistence: false, automated: true, lang: opts.lang }).catch((e) => {
+  const page = await openPage(app, options).catch((e) => {
     if (!/did not attach/.test(e.message)) throw e;
-    return openPage(app, { persistence: false, automated: true, lang: opts.lang });
+    return openPage(app, options);
   });
   const { send, evaluate } = page;
   await send('Emulation.setDeviceMetricsOverride', { width: opts.width || 1280, height: opts.height || 800, deviceScaleFactor: 1, mobile: false });

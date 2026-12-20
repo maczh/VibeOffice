@@ -28,12 +28,16 @@ function comboPick(c: ToolbarCombo, it: MenuItem) {
 function comboOpen(c: ToolbarCombo, e: MouseEvent) {
   if (c.disabled || !c.items?.length) return
   const r = (e.currentTarget as HTMLElement).closest('.combo')!.getBoundingClientRect()
-  menuItems.value = c.items
+  menuItems.value = c.items.map(item => ({ ...item, run: item.run ?? (() => comboPick(c, item)) }))
   menuPos.value = { x: r.left, y: r.bottom }
   menuFor.value = c.id
 }
-function comboKey(c: ToolbarCombo, e: KeyboardEvent) {
-  if (e.key === 'Enter') { c.onChange?.((e.target as HTMLInputElement).value); (e.target as HTMLInputElement).blur() }
+// Blur commits the native change event; calling onChange here too applies an edit twice.
+function comboKey(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault() // change can return focus to the editor before Enter's default action
+    ;(e.target as HTMLInputElement).blur()
+  }
 }
 const svg = (name?: string) => name ? icon(name) : ''
 </script>
@@ -46,7 +50,7 @@ const svg = (name?: string) => name ? icon(name) : ''
       <div v-else-if="it.kind === 'combo'" class="combo" :class="{ focus: comboFocus === it.id, dis: it.disabled }"
         :style="{ width: (it.width || 120) + 'px' }">
         <input class="combo-in" :value="it.value" :disabled="it.disabled" :readonly="!it.editable"
-          @focus="comboFocus = it.id" @blur="comboFocus = null" @keydown="comboKey(it, $event)"
+          @focus="comboFocus = it.id" @blur="comboFocus = null" @keydown="comboKey"
           @change="it.onChange?.(($event.target as HTMLInputElement).value)">
         <button class="combo-btn" tabindex="-1" @click="comboOpen(it, $event)"><span class="dd-arrow"></span></button>
       </div>

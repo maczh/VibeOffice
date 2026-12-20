@@ -1,11 +1,15 @@
 /* Conditional formatting: sqref parsing and rule evaluation. Supported types: cellIs,
  * containsText/notContains/beginsWith/endsWith, duplicateValues/uniqueValues, top10,
  * aboveAverage, expression, containsBlanks/notContainsBlanks/containsErrors/noErrors.
- * Other types (colorScale, dataBar, iconSet) are kept as raw XML and written back, not drawn. */
-import { type Sheet, type Workbook, type CfRule, type CfRange, addr, parseAddr, colIndex } from './model'
+ * Color scales, data bars and icon sets are also evaluated for the canvas grid. */
+import { type Sheet, type Workbook, type CfRule, type CfRange, type CfValue, addr, parseAddr, colIndex } from './model'
 import { parseFormula, evalNode, toNum, toStr, toBool, Err, type Node, type Val, type EvalCtx } from './formula'
 
-export interface CfOverlay { fill?: string; color?: string; bold?: boolean; italic?: boolean; underline?: boolean }
+export interface CfOverlay {
+  fill?: string; color?: string; bold?: boolean; italic?: boolean; underline?: boolean
+  bar?: { fraction: number; color: string; showValue: boolean }
+  icon?: { set: string; index: number; count: number; showValue: boolean }
+}
 
 const MAX_R = 1048575
 const MAX_C = 16383
@@ -33,7 +37,7 @@ export const sqrefOf = (ranges: CfRange[]): string =>
 const inRange = (g: CfRange, r: number, c: number): boolean => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2
 
 /* ---------- formula translation (relative refs move with the cell, $ refs stay) ---------- */
-function shiftNode(n: Node, dr: number, dc: number): Node {
+export function shiftNode(n: Node, dr: number, dc: number): Node {
   switch (n.k) {
     case 'ref': { const f = n.ref; return { k: 'ref', ref: { ...f, r: f.absR ? f.r : f.r + dr, c: f.absC ? f.c : f.c + dc } } }
     case 'range': {
@@ -44,6 +48,7 @@ function shiftNode(n: Node, dr: number, dc: number): Node {
     case 'pct': return { k: 'pct', a: shiftNode(n.a, dr, dc) }
     case 'bin': return { k: 'bin', op: n.op, a: shiftNode(n.a, dr, dc), b: shiftNode(n.b, dr, dc) }
     case 'call': return { k: 'call', name: n.name, args: n.args.map((a) => shiftNode(a, dr, dc)) }
+    case 'name': return n
     default: return n
   }
 }
@@ -58,6 +63,7 @@ interface PreparedRule {
   mean?: number
   sd?: number
   text?: string
+  nums?: number[]
 }
 
 export interface CfCtx { sheet: Sheet; wb: Workbook; rules: PreparedRule[] }
@@ -116,6 +122,10 @@ export function prepareCf(sheet: Sheet, wb: Workbook): CfCtx {
         p.mean = nums.reduce((a, b) => a + b, 0) / nums.length
         p.sd = Math.sqrt(nums.reduce((a, b) => a + (b - p.mean!) ** 2, 0) / nums.length)
       }
+    } else if (rule.type === 'colorScale' || rule.colorScale || rule.type === 'dataBar' || rule.dataBar || rule.type === 'iconSet' || rule.iconSet) {
+      const nums: number[] = []
+      eachInRange(sheet, rule.ranges, maxR, maxC, (v) => { if (typeof v === 'number' && isFinite(v)) nums.push(v) })
+      p.nums = nums
     } else if (rule.type === 'containsText' || rule.type === 'notContains' || rule.type === 'beginsWith' || rule.type === 'endsWith') {
       p.text = (rule.text ?? quotedText(rule.formulas?.[0]) ?? '').toLowerCase()
     }
@@ -234,6 +244,36 @@ export function cfOverlay(ctx: CfCtx, r: number, c: number): CfOverlay | undefin
   let out: CfOverlay | undefined
   for (const p of ctx.rules) {
     if (!p.rule.ranges.some((g) => inRange(g, r, c))) continue
+    const numericValue = ctx.sheet.cells.get(addr(r, c))?.v
+    if (typeof numericValue === 'number' && p.nums?.length) {
+      const rule = p.rule
+      if (rule.colorScale) {
+        const values = rule.colorScale.cfvo.map((v) => cfValue(v, p.nums!))
+        const colors = rule.colorScale.colors.map(normalColor)
+        const t = values.length < 2 ? 0.5 : values[values.length - 1] === values[0] ? 0.5 : Math.max(0, Math.min(1, (numericValue - values[0]) / (values[values.length - 1] - values[0])))
+        const fill = colors.length >= 3 && t > 0.5 ? mix(colors[1], colors[2], (t - 0.5) * 2) : mix(colors[0] || '#FFFFFF', colors[1] || colors[0] || '#FFFFFF', Math.min(1, t * 2))
+        out = out || {}; if (!out.fill) out.fill = fill
+        if (rule.stopIfTrue) break
+        continue
+      }
+      if (rule.dataBar) {
+        const values = rule.dataBar.cfvo.map((v) => cfValue(v, p.nums!))
+        const lo = values[0] ?? Math.min(...p.nums!), hi = values[1] ?? Math.max(...p.nums!)
+        const fraction = hi === lo ? 1 : Math.max(0, Math.min(1, (numericValue - lo) / (hi - lo)))
+        out = out || {}; if (!out.bar) out.bar = { fraction, color: normalColor(rule.dataBar.color), showValue: rule.dataBar.showValue !== false }
+        if (rule.stopIfTrue) break
+        continue
+      }
+      if (rule.iconSet) {
+        const thresholds = rule.iconSet.cfvo.map((v) => cfValue(v, p.nums!))
+        let index = 0
+        for (let i = thresholds.length - 1; i >= 1; i--) if (numericValue >= thresholds[i]) { index = i; break }
+        if (rule.iconSet.reverse) index = thresholds.length - 1 - index
+        out = out || {}; if (!out.icon) out.icon = { set: rule.iconSet.set, index, count: thresholds.length, showValue: rule.iconSet.showValue !== false }
+        if (rule.stopIfTrue) break
+        continue
+      }
+    }
     if (!matches(p, ctx, r, c)) continue
     const dxf = p.rule.dxfId != null ? ctx.wb.dxfs[p.rule.dxfId] : undefined
     const s = dxf?.style
@@ -248,4 +288,26 @@ export function cfOverlay(ctx: CfCtx, r: number, c: number): CfOverlay | undefin
     if (p.rule.stopIfTrue) break
   }
   return out
+}
+
+function normalColor(s: string): string {
+  const x = String(s || '').replace(/^#/, '')
+  return '#' + (x.length === 8 ? x.slice(2) : x).padStart(6, '0').slice(-6)
+}
+
+function mix(a: string, b: string, t: number): string {
+  const aa = normalColor(a), bb = normalColor(b)
+  const n = (x: string) => parseInt(x, 16)
+  const f = (x: number, y: number) => Math.round(x + (y - x) * t).toString(16).padStart(2, '0')
+  return '#' + f(n(aa.slice(1, 3)), n(bb.slice(1, 3))) + f(n(aa.slice(3, 5)), n(bb.slice(3, 5))) + f(n(aa.slice(5, 7)), n(bb.slice(5, 7)))
+}
+
+function cfValue(v: CfValue, nums: number[]): number {
+  const lo = Math.min(...nums), hi = Math.max(...nums)
+  if (v.type === 'min') return lo
+  if (v.type === 'max') return hi
+  const n = Number(v.value)
+  if (!isFinite(n)) return lo
+  if (v.type === 'percent' || v.type === 'percentile') return lo + (hi - lo) * n / 100
+  return n
 }

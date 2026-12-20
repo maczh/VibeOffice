@@ -3,7 +3,7 @@
  * Modal by default; modeless lets the document keep working underneath. */
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 
-const props = withDefaults(defineProps<{ title: string; width?: number; modeless?: boolean; primary?: string }>(), { width: 0, modeless: false })
+const props = withDefaults(defineProps<{ title: string; width?: number; modeless?: boolean; primary?: string; anchor?: DOMRect }>(), { width: 0, modeless: false })
 const emit = defineEmits<{ close: []; ok: [] }>()
 
 const dlg = ref<HTMLElement | null>(null)
@@ -25,7 +25,18 @@ function onDrag(e: MouseEvent) {
 function endDrag() { drag = null; window.removeEventListener('mousemove', onDrag); window.removeEventListener('mouseup', endDrag) }
 function onKey(e: KeyboardEvent) { if (e.key === 'Escape') { emit('close'); e.stopPropagation() } }
 
+function positionByAnchor() {
+  if (!props.anchor || !dlg.value || drag) return
+  const { left, top, bottom } = props.anchor
+  const { width, height } = dlg.value.getBoundingClientRect()
+  const below = bottom + 4
+  pos.value = {
+    x: Math.max(4, Math.min(left, innerWidth - width - 4)),
+    y: Math.max(4, below + height <= innerHeight - 4 ? below : top - height - 4),
+  }
+}
 onMounted(() => {
+  positionByAnchor()
   document.addEventListener('keydown', onKey, true)
   const first = dlg.value?.querySelector<HTMLElement>('.dlg-body input, .dlg-body select, .dlg-body textarea, .dlg-body button')
   first?.focus()

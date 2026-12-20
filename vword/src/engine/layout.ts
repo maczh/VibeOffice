@@ -5,31 +5,44 @@ import { renderBlock } from './render'
 
 export interface Caret { id: string; offset: number }
 
-export function paginate(doc: Doc, contentW: number, contentH: number, measure: HTMLElement): Block[][] {
+export function paginate(doc: Doc, contentW: number, contentH: number, measure: HTMLElement, firstPageH = contentH): Block[][] {
   measure.style.width = contentW + 'px'
   measure.innerHTML = ''
-  const pages: Block[][] = [[]]
-  let used = 0
+  const container = document.createElement('div')
+  container.style.display = 'flow-root'
+  measure.appendChild(container)
+  const pages: Block[][] = []
+  let current: Block[] = []
+  const counters = new Map<string, number>()
   for (const b of doc.blocks) {
     const wrap = document.createElement('div')
     wrap.innerHTML = renderBlock(b, doc)
     const el = wrap.firstElementChild as HTMLElement
-    measure.appendChild(el)
-    const h = el.offsetHeight
-    measure.removeChild(el)
     const forceBreak = b.kind === 'p' && b.pPr?.pageBreakBefore
-    if ((used + h > contentH || forceBreak) && pages[pages.length - 1].length) {
-      pages.push([b]); used = h
+    resolveMarkers(el, doc, counters)
+    container.appendChild(el)
+    // In-flow height accounts for collapsed margins, CJK line heights and
+    // table borders; summing per-block offsetHeight drifts short and leaves
+    // too much on a page, pushing the last block into the footer.
+    const h = container.getBoundingClientRect().height
+    const limit = pages.length ? contentH : firstPageH
+    if ((h > limit || forceBreak) && current.length) {
+      pages.push(current)
+      current = [b]
+      counters.clear()
+      resolveMarkers(el, doc, counters)
+      container.replaceChildren(el)
     } else {
-      pages[pages.length - 1].push(b); used += h
+      current.push(b)
     }
   }
+  if (current.length) pages.push(current)
+  measure.innerHTML = ''
   return pages
 }
 
 /** resolve list markers (.lm spans) in a rendered container, numbering sequential paragraphs */
-export function resolveMarkers(root: HTMLElement, doc: Doc): void {
-  const counters = new Map<string, number>()
+export function resolveMarkers(root: HTMLElement, doc: Doc, counters = new Map<string, number>()): void {
   let lastKey = ''
   for (const lm of Array.from(root.querySelectorAll<HTMLElement>('.lm'))) {
     const numId = lm.getAttribute('data-num') || '0'

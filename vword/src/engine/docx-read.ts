@@ -1,6 +1,6 @@
 /* DOCX → model. Reads word/document.xml, styles, numbering and relationships;
  * images become blob URLs. The source Package is kept so untouched parts write back unchanged. */
-import { Package, NS } from '@voffice/shared'
+import { Package, NS, parseXml, serializeXml as serializeRaw, resolveTarget } from '@voffice/shared'
 import type { El } from '@voffice/shared'
 import {
   type Doc, type Para, type Run, type RPr, type PPr, type Table, type Cell, type Block,
@@ -47,6 +47,10 @@ function readRPr(el: El | undefined): RPr | undefined {
 function readPPr(el: El | undefined): PPr | undefined {
   if (!el) return undefined
   const p: PPr = {}
+  const mark = kid(el,'rPr')
+  if (mark) p.markRaw = serializeRaw(mark)
+  const section = kid(el, 'sectPr')
+  if (section) p.sectionRaw = serializeRaw(section)
   if (kid(el, 'pageBreakBefore')) p.pageBreakBefore = true
   const jc = kid(el, 'jc')
   if (jc) {
@@ -81,6 +85,9 @@ function readPPr(el: El | undefined): PPr | undefined {
 
 function readRun(el: El, pkg: Package, part: string): Run {
   const rPr = readRPr(kid(el, 'rPr'))
+  const comment = kid(el,'commentReference')
+  if (comment) return { raw:serializeRaw(el), display:`[${attr(comment,'id')}]` }
+  if (kid(el,'fldChar') || kid(el,'instrText')) return { raw:serializeRaw(el), display:kid(el,'t')?.textContent || '' }
   if (kid(el, 'br')) return { br: true, rPr }
   if (kid(el, 'tab')) return { tab: true, rPr }
   const drawing = kid(el, 'drawing')
@@ -97,12 +104,6 @@ function readRun(el: El, pkg: Package, part: string): Run {
   return { raw: serializeRaw(el), rPr }
 }
 
-function serializeRaw(el: El): string {
-  // lightweight verbatim serialization preserving prefixes/attrs
-  const attrs = el.attributes.map((a) => ` ${a.name}="${a.value.replace(/"/g, '&quot;')}"`).join('')
-  const inner = el.childNodes.map((n) => n.nodeType === 3 ? (n as { data: string }).data.replace(/&/g, '&amp;').replace(/</g, '&lt;') : serializeRaw(n as El)).join('')
-  return `<${el.nodeName}${attrs}>${inner}</${el.nodeName}>`
-}
 
 function readImage(drawing: El, pkg: Package, part: string): Run['image'] | null {
   const extent = drawing.getElementsByTagNameNS('*', 'extent')[0]
@@ -134,7 +135,32 @@ function resolve(part: string, target: string): string {
 
 function readPara(el: El, pkg: Package, part: string): Para {
   const p: Para = emptyPara(readPPr(kid(el, 'pPr')))
-  for (const child of el.children) {
+  // Keep a complete same-paragraph field together so ordinary DOM edits cannot
+  // detach the cached result from its instruction or lose its run properties.
+  let begin = -1, depth = 0, separator = -1
+  const fields = new Map<number,{end:number;separator:number}>()
+  for (const [i,r] of el.children.entries()) {
+    if (r.localName !== 'r') continue
+    for (const marker of kids(r,'fldChar')) {
+      const type = attr(marker,'fldCharType')
+      if (type === 'begin' && depth++ === 0) { begin = i; separator = -1 }
+      if (type === 'separate' && depth === 1) separator = i
+      if (type === 'end' && depth && --depth === 0 && separator > begin && i > separator) {
+        fields.set(begin,{end:i,separator})
+      }
+    }
+  }
+  for (let i=0;i<el.children.length;i++) {
+    const child = el.children[i], field = fields.get(i)
+    if (field) {
+      const group = el.children.slice(i,field.end+1)
+      if (group.every(r => r.localName === 'r' && r.children.every(c => ['rPr','fldChar','instrText','t'].includes(c.localName)))) {
+        const text = group.slice(field.separator-i+1).flatMap(r => kids(r,'t').map(t => t.textContent)).join('')
+        p.runs.push({raw:group.map(r => serializeRaw(r)).join(''),text,display:text})
+        i = field.end
+        continue
+      }
+    }
     if (child.localName === 'r') p.runs.push(readRun(child, pkg, part))
     else if (child.localName === 'hyperlink') {
       const rId = child.getAttributeNS(R, 'id') || child.getAttribute('r:id') || ''
@@ -147,8 +173,17 @@ function readPara(el: El, pkg: Package, part: string): Para {
       }
     } else if (child.localName === 'pPr') {
       // handled
-    } else if (child.localName === 'bookmarkStart' || child.localName === 'bookmarkEnd' || child.localName === 'proofErr') {
-      // ignore
+    } else if (['bookmarkStart','bookmarkEnd','proofErr','commentRangeStart','commentRangeEnd'].includes(child.localName)) {
+      p.runs.push({ raw:serializeRaw(child), display:'' })
+    } else if (child.localName === 'fldSimple') {
+      const text = child.getElementsByTagNameNS(W,'t').map(t => t.textContent).join('')
+      p.runs.push({ raw:serializeRaw(child), display:text, text })
+    } else if (child.localName === 'ins' || child.localName === 'del') {
+      const kind = child.localName, tag = kind === 'ins' ? 't' : 'delText'
+      const text = child.getElementsByTagNameNS(W,tag).map(t => t.textContent).join('')
+      const simple = child.children.every(r => r.localName === 'r' && kids(r,tag).length === 1 && r.children.every(c => c.localName === tag || c.localName === 'rPr'))
+      const replacement = simple ? child.children.map(r => ({ text:kid(r,tag)!.textContent, rPr:readRPr(kid(r,'rPr')) })) : undefined
+      p.runs.push({ raw:serializeRaw(child), review:{ kind, text, author:attr(child,'author') || '', date:attr(child,'date') || '', replacement } })
     } else {
       p.runs.push({ raw: serializeRaw(child) })
     }
@@ -224,14 +259,35 @@ function readNumbering(pkg: Package): Record<number, string> {
   return map
 }
 
-function readSection(body: El): Section {
+function readSection(body: El, pkg: Package, owner: string): Section {
   const sectPr = kid(body, 'sectPr')
   const sec = defaultSection()
   if (!sectPr) return sec
+  const first = kid(sectPr,'titlePg')
+  sec.differentFirst = !!first && !['0','false','off'].includes(attr(first,'val') || '')
+  const multiple = body.getElementsByTagNameNS(W, 'sectPr').length > 1
+  for (const kind of ['header','footer'] as const) {
+    const ref = kids(sectPr,kind + 'Reference').find(el => attr(el,'type') === 'default')
+    const locked = kind === 'header' ? 'headerLocked' : 'footerLocked'
+    if (multiple) sec[locked] = true
+    if (!ref) continue
+    const rel = pkg.rel(owner,ref.getAttributeNS(R,'id') || '')
+    if (!rel || rel.mode === 'External') { sec[locked] = true; continue }
+    const target = resolveTarget(owner,rel.target)
+    if (!pkg.has(target)) { sec[locked] = true; continue }
+    const root = pkg.xml(target)
+    const paragraphs = kids(root,'p')
+    const text = paragraphs.map(p => p.getElementsByTagNameNS(W,'t').map(el => el.textContent).join('')).join('\n')
+    sec[kind] = sec[kind === 'header' ? 'sourceHeader' : 'sourceFooter'] = text
+    if (paragraphs.length !== root.children.length || paragraphs.some(p => p.children.some(c => c.localName !== 'pPr' &&
+      (c.localName !== 'r' || c.children.some(r => r.localName !== 't' && r.localName !== 'rPr'))))) sec[locked] = true
+  }
   const pgSz = kid(sectPr, 'pgSz')
   if (pgSz) { sec.pageW = +(attr(pgSz, 'w') || sec.pageW); sec.pageH = +(attr(pgSz, 'h') || sec.pageH) }
   const pgMar = kid(sectPr, 'pgMar')
   if (pgMar) {
+    sec.headerDistance = Number(attr(pgMar,'header') ?? 720)
+    sec.footerDistance = Number(attr(pgMar,'footer') ?? 720)
     sec.margins = {
       top: +(attr(pgMar, 'top') || 1440), right: +(attr(pgMar, 'right') || 1440),
       bottom: +(attr(pgMar, 'bottom') || 1440), left: +(attr(pgMar, 'left') || 1440),
@@ -255,11 +311,31 @@ export async function readDocx(bytes: Uint8Array | ArrayBuffer): Promise<ReadRes
     else blocks.push({ ...emptyPara(), raw: serializeRaw(child) })
   }
   if (!blocks.length) blocks.push(emptyPara())
+  for (const [i,p] of blocks.entries()) {
+    const next = blocks[i+1]
+    if (p.kind !== 'p' || !p.pPr?.markRaw || next?.kind !== 'p' || next.raw || p.raw) continue
+    const props = parseXml(p.pPr.markRaw), marker = props.children[0], kind = marker?.localName
+    if (props.children.length !== 1 || marker.namespaceURI !== W || !['ins','del'].includes(kind) || marker.children.length) continue
+    const base = {...p.pPr}; delete base.markRaw
+    const following = {...next.pPr}; delete following.markRaw
+    if (base.sectionRaw || base.numId != null || base.pageBreakBefore || JSON.stringify(base) !== JSON.stringify(following)) continue
+    p.pPr.mark = {kind:kind === 'ins' ? 'ins' : 'del',author:attr(marker,'author') ?? '',date:attr(marker,'date') ?? '',text:'¶',replacement:[]}
+  }
   const { styles, defaultFont, defaultSize } = readStyles(pkg)
   const doc: Doc = {
-    blocks, section: readSection(body), styles, defaultFont, defaultSize,
+    blocks, sourceBlocks: JSON.stringify(blocks), section: readSection(body, pkg, part), styles, defaultFont, defaultSize,
     numbering: readNumbering(pkg),
     format: pkg.variant('docx'),
   }
+  // Include property and move revisions, even when their XML stays opaque.
+  const used = new Set(root.getElementsByTagNameNS(W,'*').map(el => attr(el,'id')).filter(id => id != null).map(Number))
+  let next = 0
+  for (const id of used) if (Number.isSafeInteger(id) && id >= next && id < 2147483647) next = id + 1
+  doc.nextRevision = next
+  const comments = pkg.related(part, R + '/comments')[0]
+  if (comments && pkg.has(comments)) doc.comments = kids(pkg.xml(comments),'comment').map(c => ({
+    id:attr(c,'id') || '', author:attr(c,'author') || '', date:attr(c,'date') || '',
+    text:c.getElementsByTagNameNS(W,'p').map(p => p.getElementsByTagNameNS(W,'t').map(t => t.textContent).join('')).join('\n'),
+  }))
   return { doc, pkg, part }
 }

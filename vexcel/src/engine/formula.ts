@@ -1,6 +1,22 @@
 /* Formula engine: tokenizer → Pratt parser → evaluator, with a function library and
  * dependency-ordered recalculation. Values: number | string | boolean | Err | array (range). */
-import { parseAddr, colIndex } from './model'
+import { parseAddr, colIndex, colName } from './model'
+import { wildcard } from './wildcard'
+import { formatValue, excelDate, fromExcel } from './numfmt'
+export { excelDate, fromExcel } from './numfmt'
+
+/** Translate A1 references in copied cells and shared formula followers without reformatting the formula. */
+export function translateRefs(formula: string, dr: number, dc: number): string {
+  return formula.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|(?<![\p{L}\p{N}_.])([$]?)([a-zA-Z]{1,3})([$]?)([1-9]\d*)(?![\p{L}\p{N}_.!(])/gu,
+    (token, fixedCol, letters, fixedRow, digits) => {
+      if (!letters) return token
+      const col = colIndex(letters), row = Number(digits) - 1
+      if (col >= 16384 || row >= 1048576) return token
+      const c = fixedCol ? col : col + dc, r = fixedRow ? row : row + dr
+      if (c < 0 || c >= 16384 || r < 0 || r >= 1048576) return '#REF!'
+      return `${fixedCol}${colName(c)}${fixedRow}${r + 1}`
+    })
+}
 
 export class Err {
   constructor(public code: string) {}
@@ -28,6 +44,7 @@ export type Node =
   | { k: 'bin'; op: string; a: Node; b: Node }
   | { k: 'pct'; a: Node }
   | { k: 'call'; name: string; args: Node[] }
+  | { k: 'name'; name: string; sheet?: string }
 
 /* ---------- tokenizer ---------- */
 interface Tok { t: string; v: string }
@@ -38,6 +55,11 @@ function tokenize(src: string): Tok[] {
   while (i < n) {
     const ch = src[i]
     if (ch === ' ' || ch === '\t' || ch === '\n') { i++; continue }
+    if (ch === '#') {
+      const error = /^#(?:REF!(?:\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)?|VALUE!|DIV\/0!|NAME\?|N\/A|NUM!|NULL!)/i.exec(src.slice(i))
+      if (!error) throw VALUE()
+      out.push({ t: 'ident', v: error[0].toUpperCase().startsWith('#REF!') ? '#REF!' : error[0] }); i += error[0].length; continue
+    }
     if (ch === '"') {
       let s = ''; i++
       while (i < n) { if (src[i] === '"') { if (src[i + 1] === '"') { s += '"'; i += 2 } else { i++; break } } else s += src[i++] }
@@ -49,9 +71,19 @@ function tokenize(src: string): Tok[] {
       if (src[i] === 'e' || src[i] === 'E') { s += src[i++]; if (src[i] === '+' || src[i] === '-') s += src[i++]; while (i < n && /[0-9]/.test(src[i])) s += src[i++] }
       out.push({ t: 'num', v: s }); continue
     }
-    if (/[A-Za-z_$]/.test(ch)) {
+    if (ch === '[') {
+      const match = /^\[\d+\][\p{L}\p{N}_.]+![\p{L}\p{N}_.$]+/u.exec(src.slice(i))
+      if (!match) throw VALUE()
+      out.push({ t: 'ident', v: match[0] }); i += match[0].length; continue
+    }
+    if (ch === "'") {
+      const match = /^'(?:[^']|'')+'![\p{L}\p{N}_.$]+/u.exec(src.slice(i))
+      if (!match) throw VALUE()
+      out.push({ t: 'ident', v: match[0] }); i += match[0].length; continue
+    }
+    if (/[\p{L}_$]/u.test(ch)) {
       let s = ''
-      while (i < n && /[A-Za-z0-9_.$!]/.test(src[i])) s += src[i++]
+      while (i < n && /[\p{L}\p{N}_.$!]/u.test(src[i])) s += src[i++]
       // sheet-qualified or range
       out.push({ t: 'ident', v: s }); continue
     }
@@ -73,10 +105,10 @@ function parseIdent(v: string): Node | null {
   let sheet: string | undefined
   let body = v
   const bang = v.lastIndexOf('!')
-  if (bang >= 0) { sheet = v.slice(0, bang).replace(/^'(.*)'$/, '$1'); body = v.slice(bang + 1) }
+  if (bang >= 0) { sheet = v.slice(0, bang).replace(/^'(.*)'$/, '$1').replace(/''/g, "'"); body = v.slice(bang + 1) }
   const clean = body.replace(/\$/g, '')
   const m = /^([A-Za-z]+)(\d+)$/.exec(clean)
-  if (m) {
+  if (m && colIndex(m[1]) < 16384 && +m[2] >= 1 && +m[2] <= 1048576) {
     const am = /^(\$?)([A-Za-z]+)(\$?)(\d+)$/.exec(body)
     return { k: 'ref', ref: { r: +m[2] - 1, c: colIndex(m[1]), sheet, absR: am?.[3] === '$', absC: am?.[1] === '$' } }
   }
@@ -124,7 +156,17 @@ export function parseFormula(src: string): Node {
         next()
         const args: Node[] = []
         if (peek() && peek().t !== 'rp') {
-          for (;;) { args.push(parseExpr(1)); if (peek()?.t === 'comma') { next(); continue } break }
+          for (;;) {
+            if (peek()?.t === 'comma' || peek()?.t === 'rp') {
+              const fn = t.v.toUpperCase().replace(/^_XLFN\./,'')
+              if (fn !== 'XLOOKUP' && fn !== 'XMATCH') throw VALUE()
+              const mode = fn === 'XLOOKUP' ? 4 : 2
+              if (args.length < mode-1 || args.length < 2) throw VALUE()
+              args.push(args.length === mode-1 ? {k:'err',v:'#N/A'} : {k:'num',v:args.length === mode ? 0 : 1})
+            } else args.push(parseExpr(1))
+            if (peek()?.t !== 'comma') break
+            next()
+          }
         }
         if (next()?.t !== 'rp') throw VALUE()
         return { k: 'call', name: t.v.toUpperCase(), args }
@@ -146,6 +188,11 @@ export function parseFormula(src: string): Node {
       }
       const id = parseIdent(t.v)
       if (id) return id
+      // not a cell: a defined name, optionally qualified by its sheet (Sheet1!Total)
+      const bang = t.v.lastIndexOf('!')
+      const sheet = bang >= 0 ? t.v.slice(0, bang).replace(/^'(.*)'$/, '$1').replace(/''/g, "'") : undefined
+      const name = bang >= 0 ? t.v.slice(bang + 1) : t.v
+      if (name && !/^[0-9]/.test(name)) return { k: 'name', name, sheet }
       throw NAME()
     }
     throw VALUE()
@@ -181,7 +228,7 @@ export function toBool(v: Val): boolean | Err {
   const n = Number(v)
   return isNaN(n) ? VALUE() : n !== 0
 }
-const isErr = (v: Val): v is Err => v instanceof Err
+const isErr = (v: unknown): v is Err => v instanceof Err
 function flat(v: Val): Val[] { return Array.isArray(v) ? v.flatMap(flat) : [v] }
 function nums(v: Val): number[] {
   const out: number[] = []
@@ -197,9 +244,63 @@ function nums(v: Val): number[] {
 export interface EvalCtx {
   get(ref: RefNode): Val
   range(range: RangeNode): Val[]
+  /** a defined name, already shifted to the cell that uses it; absent when the workbook has none */
+  name?(name: string, sheet?: string): Node | null
   current?: { r: number; c: number }
 }
 export type RangeVal = Val[] & { __dims?: [number, number] }
+
+// Keep addresses until a consumer needs values: ROW(A1) and OFFSET(A1,1,0)
+// do not depend on the value in A1, even if that is the formula cell itself.
+function reference(n: Node, ctx: EvalCtx): RangeNode | Err {
+  if (n.k === 'range') return n.range
+  if (n.k === 'ref') {
+    const { r, c, sheet } = n.ref
+    return { r1: r, r2: r, c1: c, c2: c, sheet }
+  }
+  if (n.k !== 'call') return VALUE()
+  const args = n.args
+  if (n.name === 'INDIRECT' && args.length && args.length <= 2) {
+    const text = toStr(evalNode(args[0], ctx))
+    if (isErr(text)) return text
+    const a1 = args[1] ? toBool(evalNode(args[1], ctx)) : true
+    if (isErr(a1)) return a1
+    let address = text
+    if (!a1) {
+      // Translate both endpoints with the same origin, preserving the sheet qualifier.
+      const start = text.lastIndexOf('!') + 1, ends = text.slice(start).split(':')
+      if (ends.length > 2) return REF()
+      const coord = (s: string, current: number) => !s ? current : s.startsWith('[') ? current + Number(s.slice(1, -1)) : Number(s) - 1
+      const cells = []
+      for (const end of ends) {
+        const m = /^R(\[[+-]?\d+\]|\d+)?C(\[[+-]?\d+\]|\d+)?$/i.exec(end)
+        if (!m) return REF()
+        const r = coord(m[1], ctx.current?.r ?? 0), c = coord(m[2], ctx.current?.c ?? 0)
+        if (r < 0 || r >= 1048576 || c < 0 || c >= 16384) return REF()
+        cells.push(colName(c) + (r + 1))
+      }
+      address = text.slice(0,start) + cells.join(':')
+    }
+    try {
+      const target = parseFormula(address)
+      return target.k === 'ref' || target.k === 'range' ? reference(target, ctx) : REF()
+    } catch { return REF() }
+  }
+  if (n.name !== 'OFFSET' || args.length < 3 || args.length > 5) return VALUE()
+  const base = reference(args[0], ctx)
+  if (isErr(base)) return base
+  const values: number[] = []
+  for (const arg of args.slice(1)) {
+    const value = toNum(evalNode(arg, ctx))
+    if (isErr(value)) return value
+    if (!Number.isFinite(value)) return VALUE()
+    values.push(Math.trunc(value))
+  }
+  const [dr, dc, height = base.r2 - base.r1 + 1, width = base.c2 - base.c1 + 1] = values
+  const r1 = base.r1 + dr, c1 = base.c1 + dc, r2 = r1 + height - 1, c2 = c1 + width - 1
+  return height <= 0 || width <= 0 || r1 < 0 || c1 < 0 || r2 >= 1048576 || c2 >= 16384
+    ? REF() : { r1, c1, r2, c2, sheet: base.sheet }
+}
 
 export function evalNode(n: Node, ctx: EvalCtx): Val {
   switch (n.k) {
@@ -232,18 +333,39 @@ export function evalNode(n: Node, ctx: EvalCtx): Val {
       }
       return VALUE()
     }
-    case 'call': return callFn(n.name, n.args.map((a) => evalNode(a, ctx)), ctx)
+    case 'call': {
+      if (n.name === 'ROW' || n.name === 'COLUMN') {
+        if (n.args.length > 1) return VALUE()
+        if (!n.args.length) return 1 + (n.name === 'ROW' ? ctx.current?.r ?? 0 : ctx.current?.c ?? 0)
+        const area = reference(n.args[0], ctx)
+        return isErr(area) ? area : 1 + (n.name === 'ROW' ? area.r1 : area.c1)
+      }
+      if (n.name === 'OFFSET' || n.name === 'INDIRECT') {
+        const area = reference(n, ctx)
+        if (isErr(area)) return area
+        return area.r1 === area.r2 && area.c1 === area.c2 ? ctx.get({ r: area.r1, c: area.c1, sheet: area.sheet }) : ctx.range(area)
+      }
+      return callFn(n.name, n.args.map((a) => evalNode(a, ctx)), ctx)
+    }
+    case 'name': {
+      const ast = ctx.name?.(n.name, n.sheet)
+      if (!ast) return NAME()
+      return evalNode(ast, ctx)
+    }
   }
 }
 
 function compare(a: Val, b: Val, op: string): boolean | Err {
-  // type order: number < string < boolean (Excel); errors propagate earlier
+  // type order: number < string < boolean (Excel); a blank takes the other side's type, so an empty
+  // cell compared with a number is 0, not the empty string
+  if (a === '' || a == null) a = typeof b === 'string' ? '' : typeof b === 'boolean' ? false : 0
+  if (b === '' || b == null) b = typeof a === 'string' ? '' : typeof a === 'boolean' ? false : 0
   const an = typeof a === 'number', bn = typeof b === 'number'
   const as = typeof a === 'string', bs = typeof b === 'string'
   const ab = typeof a === 'boolean', bb = typeof b === 'boolean'
   let cmp: number
   if (an && bn) cmp = (a as number) - (b as number)
-  else if (as && bs) cmp = (a as string).localeCompare(b as string)
+  else if (as && bs) cmp = (a as string).toLowerCase() === (b as string).toLowerCase() ? 0 : (a as string).localeCompare(b as string)
   else if (ab && bb) cmp = (a === b ? 0 : a ? 1 : -1)
   else {
     const rank = (v: Val) => typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2
@@ -305,14 +427,21 @@ const FNS: Record<string, Fn> = {
   RANDBETWEEN: (a) => { const lo = toNum(a[0]); const hi = toNum(a[1]); if (isErr(lo) || isErr(hi)) return VALUE(); return Math.floor(lo + Math.random() * (hi - lo + 1)) },
   TODAY: () => excelDate(new Date()),
   NOW: () => excelDate(new Date()) + timeFraction(new Date()),
-  DATE: (a) => { const y = toNum(a[0]); const m = toNum(a[1]); const d = toNum(a[2]); if (isErr(y) || isErr(m) || isErr(d)) return VALUE(); return excelDate(new Date(y, m - 1, d)) },
-  YEAR: (a) => { const x = toNum(a[0]); return isErr(x) ? x : fromExcel(x).getFullYear() },
-  MONTH: (a) => { const x = toNum(a[0]); return isErr(x) ? x : fromExcel(x).getMonth() + 1 },
-  DAY: (a) => { const x = toNum(a[0]); return isErr(x) ? x : fromExcel(x).getDate() },
+  DATE: (a) => {
+    const y = toNum(a[0]), m = toNum(a[1]), d = toNum(a[2])
+    if (isErr(y) || isErr(m) || isErr(d)) return VALUE()
+    if (y < 0 || y >= 10000) return NUM()
+    const year = Math.trunc(y) + (y < 1900 ? 1900 : 0)
+    const serial = excelDate(new Date(year,Math.trunc(m)-1,1)) + Math.trunc(d)-1
+    return serial >= 0 && serial <= 2958465 ? serial : NUM()
+  },
+  YEAR: (a) => { const x = toNum(a[0]); return isErr(x) ? x : fromExcel(x).getUTCFullYear() },
+  MONTH: (a) => { const x = toNum(a[0]); return isErr(x) ? x : fromExcel(x).getUTCMonth() + 1 },
+  DAY: (a) => { const x = toNum(a[0]); return isErr(x) ? x : Math.floor(x) === 60 ? 29 : fromExcel(x).getUTCDate() },
   HOUR: (a) => { const x = toNum(a[0]); return isErr(x) ? x : Math.floor((x % 1) * 24) },
   MINUTE: (a) => { const x = toNum(a[0]); return isErr(x) ? x : Math.floor(((x % 1) * 24 % 1) * 60) },
   SECOND: (a) => { const x = toNum(a[0]); return isErr(x) ? x : Math.round((((x % 1) * 24 % 1) * 60 % 1) * 60) },
-  WEEKDAY: (a) => { const x = toNum(a[0]); return isErr(x) ? x : fromExcel(x).getDay() + 1 },
+  WEEKDAY: (a) => { const x = toNum(a[0]); return isErr(x) ? x : (Math.floor(x)+6)%7+1 },
   LEFT: (a) => { const s = toStr(a[0]); const n = toNum(a[1] ?? 1); if (isErr(s) || isErr(n)) return VALUE(); return s.slice(0, n) },
   RIGHT: (a) => { const s = toStr(a[0]); const n = toNum(a[1] ?? 1); if (isErr(s) || isErr(n)) return VALUE(); return n === 0 ? '' : s.slice(-n) },
   MID: (a) => { const s = toStr(a[0]); const st = toNum(a[1]); const n = toNum(a[2]); if (isErr(s) || isErr(st) || isErr(n)) return VALUE(); return s.substr(st - 1, n) },
@@ -343,13 +472,16 @@ const FNS: Record<string, Fn> = {
   ISNA: (a) => isErr(a[0]) && a[0].code === '#N/A',
   ISLOGICAL: (a) => typeof a[0] === 'boolean',
   CHOOSE: (a) => { const i = toNum(a[0]); if (isErr(i)) return i; return a[i] ?? VALUE() },
-  VLOOKUP: (a) => lookup(a, ctx0, true),
-  HLOOKUP: (a) => lookup(a, ctx0, false),
+  VLOOKUP: (a, ctx) => lookup(a, ctx, true),
+  HLOOKUP: (a, ctx) => lookup(a, ctx, false),
+  XMATCH: a => vectorLookup(a,false),
+  XLOOKUP: a => vectorLookup(a,true),
   INDEX: (a) => {
     const arr = flat(a[0]); const r = toNum(a[1] ?? 1); const c = toNum(a[2] ?? 1)
     if (isErr(r) || isErr(c)) return VALUE()
     const dims = (a[0] as RangeVal).__dims
     const cols = dims ? dims[1] : 1
+    if (r < 1 || c < 1 || c > cols || r > (dims?.[0] ?? arr.length)) return REF()
     return arr[(r - 1) * cols + (c - 1)] ?? REF()
   },
   MATCH: (a) => {
@@ -360,66 +492,95 @@ const FNS: Record<string, Fn> = {
     }
     return NA()
   },
-  SUMIF: (a) => sumIf(a, false),
-  COUNTIF: (a) => countIf(a),
-  AVERAGEIF: (a) => { const s = sumIf(a, true); return s },
-  SUMIFS: (a) => sumIfs(a),
-  COUNTIFS: (a) => countIfs(a),
-  ROW: (a) => a[0] != null ? 0 : (ctx0.current ? ctx0.current.r + 1 : 0),
-  COLUMN: (a) => a[0] != null ? 0 : (ctx0.current ? ctx0.current.c + 1 : 0),
+  SUMIF: (a) => conditional([a[2] ?? a[0],a[0],a[1]], 'sum'),
+  COUNTIF: (a) => conditional(a, 'count'),
+  AVERAGEIF: (a) => conditional([a[2] ?? a[0],a[0],a[1]], 'average'),
+  SUMIFS: (a) => conditional(a, 'sum'),
+  COUNTIFS: (a) => conditional(a, 'count'),
+  AVERAGEIFS: (a) => conditional(a, 'average'),
+  MINIFS: (a) => conditional(a, 'min'),
+  MAXIFS: (a) => conditional(a, 'max'),
+  ROW: (a, ctx) => a.length ? VALUE() : (ctx.current?.r ?? 0) + 1,
+  COLUMN: (a, ctx) => a.length ? VALUE() : (ctx.current?.c ?? 0) + 1,
   ROWS: (a) => { const d = (a[0] as RangeVal).__dims; return d ? d[0] : (Array.isArray(a[0]) ? a[0].length : 1) },
   COLUMNS: (a) => { const d = (a[0] as RangeVal).__dims; return d ? d[1] : 1 },
   OFFSET: (a) => REF(),
   INDIRECT: (a) => REF(),
   TRANSPOSE: (a) => flat(a[0]),
-  TEXT: (a) => { const v = a[0]; const f = toStr(a[1]); if (isErr(f)) return f; return String(v) },
+  TEXT: (a) => {
+    const v = flat(a[0])[0], f = toStr(a[1])
+    if (isErr(f)) return f
+    return isErr(v) || Array.isArray(v) ? v : formatValue(v,f)
+  },
 }
-let ctx0: EvalCtx = { get: () => REF(), range: () => [] }
 
-function criteriaMatch(v: Val, crit: Val): boolean {
-  if (typeof crit === 'string') {
-    const m = /^(<=|>=|<>|<|>|=)(.*)$/.exec(crit)
-    if (m) {
-      const rhs = isNaN(Number(m[2])) ? m[2] : Number(m[2])
-      const r = compare(v, rhs as Val, m[1] === '=' ? '=' : m[1])
-      return r === true
+function criterion(crit: Val) {
+  if (typeof crit !== 'string') return (v: Val) => compare(v, crit, '=') === true
+  const op = /^(<=|>=|<>|<|>|=)/.exec(crit)?.[0] || ''
+  const text = crit.slice(op.length)
+  if (!op || op === '=' || op === '<>') {
+    if (!text) return (v: Val) => (v === '' || v == null) !== (op === '<>')
+    if (/[?*~]/.test(text)) {
+      const matches = wildcard(text)
+      return (v: Val) => (typeof v === 'string' && v !== '' && matches(v)) !== (op === '<>')
     }
-    if (crit.includes('*') || crit.includes('?')) {
-      const re = new RegExp('^' + crit.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i')
-      return re.test(String(v))
-    }
-    return compare(v, isNaN(Number(crit)) ? crit : Number(crit), '=') === true
   }
-  return compare(v, crit, '=') === true
-}
-function countIf(a: Val[]): Val {
-  const range = flat(a[0]); const crit = a[1]
-  let n = 0
-  for (const v of range) if (criteriaMatch(v, crit)) n++
-  return n
-}
-function sumIf(a: Val[], avg: boolean): Val {
-  const range = flat(a[0]); const crit = a[1]; const sumRange = a[2] ? flat(a[2]) : range
-  let sum = 0, n = 0
-  for (let i = 0; i < range.length; i++) if (criteriaMatch(range[i], crit)) { const x = toNum(sumRange[i] ?? 0); if (!isErr(x)) { sum += x; n++ } }
-  return avg ? (n ? sum / n : DIV0()) : sum
-}
-function sumIfs(a: Val[]): Val {
-  const sumRange = flat(a[0]); let sum = 0
-  const pairs: [Val[], Val][] = []
-  for (let i = 1; i + 1 < a.length + 1; i += 2) pairs.push([flat(a[i]), a[i + 1]])
-  for (let i = 0; i < sumRange.length; i++) {
-    if (pairs.every(([r, c]) => criteriaMatch(r[i], c))) { const x = toNum(sumRange[i]); if (!isErr(x)) sum += x }
+  const rhs = text && Number.isFinite(+text) ? +text : text
+  return (v: Val) => {
+    if (typeof rhs === 'number' && typeof v !== 'number') return op === '<>'
+    return compare(v, rhs, op || '=') === true
   }
-  return sum
 }
-function countIfs(a: Val[]): Val {
-  const pairs: [Val[], Val][] = []
-  for (let i = 0; i + 1 < a.length + 1; i += 2) pairs.push([flat(a[i]), a[i + 1]])
-  const len = pairs[0]?.[0].length || 0
-  let n = 0
-  for (let i = 0; i < len; i++) if (pairs.every(([r, c]) => criteriaMatch(r[i], c))) n++
-  return n
+
+function conditional(args: Val[], mode: 'sum' | 'count' | 'average' | 'min' | 'max'): Val {
+  const offset = mode === 'count' ? 0 : 1
+  if (args.length < offset + 2 || (args.length - offset) % 2) return VALUE()
+  const values = flat(args[0]), dims = (args[0] as RangeVal).__dims
+  const tests: ((i: number) => boolean)[] = []
+  for (let i = offset; i < args.length; i += 2) {
+    const range = flat(args[i]), shape = (args[i] as RangeVal).__dims, crit = args[i + 1]
+    if (isErr(crit)) return crit
+    if (range.length !== values.length || (dims && shape && dims[0] !== shape[0])) return VALUE()
+    const matches = criterion(crit)
+    tests.push(index => matches(range[index]))
+  }
+  let result = 0, count = 0
+  for (let i = 0; i < values.length; i++) {
+    if (!tests.every(matches => matches(i))) continue
+    if (mode === 'count') { count++; continue }
+    const value = values[i]
+    if (isErr(value)) return value
+    if (typeof value !== 'number') continue
+    if (mode === 'min') result = count ? Math.min(result,value) : value
+    else if (mode === 'max') result = count ? Math.max(result,value) : value
+    else result += value
+    count++
+  }
+  if (mode === 'average') return count ? result / count : DIV0()
+  return mode === 'count' ? count : result
+}
+function vectorLookup(a:Val[],returnValue:boolean):Val {
+  const offset = returnValue ? 4 : 2, target = a[0]
+  if (a.length < (returnValue ? 3 : 2) || a.length > offset+2 || Array.isArray(target)) return VALUE()
+  if (isErr(target)) return target
+  const mode = toNum(a[offset] ?? 0), direction = toNum(a[offset+1] ?? 1)
+  if (isErr(mode) || isErr(direction) || ![-1,0,1,2].includes(mode) || ![-1,1].includes(direction)) return VALUE()
+  const keys = flat(a[1]), dims = (a[1] as RangeVal).__dims ?? [keys.length,1]
+  if (dims[0] > 1 && dims[1] > 1) return VALUE()
+  const values = returnValue ? flat(a[2]) : [], shape = returnValue && (a[2] as RangeVal).__dims
+  if (returnValue && (values.length !== keys.length || shape && (shape[0] !== dims[0] || shape[1] !== dims[1]))) return VALUE()
+  const matches = mode === 2 && typeof target === 'string' ? wildcard(target) : undefined
+  let best = -1
+  for (let i = direction === 1 ? 0 : keys.length-1; i >= 0 && i < keys.length; i+=direction) {
+    const key = keys[i]
+    if (isErr(key)) return key
+    if (matches ? typeof key === 'string' && matches(key) : compare(key,target,'=') === true) { best = i; break }
+    if (mode !== -1 && mode !== 1) continue
+    if (compare(key,target,mode === -1 ? '<' : '>') === true &&
+        (best < 0 || compare(key,keys[best],mode === -1 ? '>' : '<') === true)) best = i
+  }
+  if (best < 0) return returnValue ? a[3] ?? NA() : NA()
+  return returnValue ? values[best] : best+1
 }
 function lookup(a: Val[], ctx: EvalCtx, vertical: boolean): Val {
   const target = a[0]; const table = a[1]; const idx = toNum(a[2]); const approx = a[3] != null ? toBool(a[3]) : true
@@ -430,6 +591,8 @@ function lookup(a: Val[], ctx: EvalCtx, vertical: boolean): Val {
   const dims = (table as unknown as { __dims?: [number, number] }).__dims
   const rows = dims ? dims[0] : arr.length
   const cols = dims ? dims[1] : 1
+  if (idx < 1) return VALUE()
+  if (idx > (vertical ? cols : rows)) return REF()
   if (vertical) {
     let best = -1
     for (let r = 0; r < rows; r++) {
@@ -451,25 +614,12 @@ function lookup(a: Val[], ctx: EvalCtx, vertical: boolean): Val {
   }
 }
 
-export function excelDate(d: Date): number {
-  const epoch = Date.UTC(1899, 11, 30)
-  const utc = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
-  let days = Math.round((utc - epoch) / 86400000)
-  if (days >= 60) days++ // Excel's 1900 leap-year bug
-  return days
-}
-export function fromExcel(n: number): Date {
-  let days = Math.floor(n)
-  if (days >= 60) days--
-  return new Date(Date.UTC(1899, 11, 30) + days * 86400000)
-}
 function timeFraction(d: Date): number {
   return (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400
 }
 
 export function callFn(name: string, args: Val[], ctx: EvalCtx): Val {
-  ctx0 = ctx
-  const fn = FNS[name]
+  const fn = FNS[name.replace(/^_XLFN\./, '')]
   if (!fn) return NAME()
   try { return fn(args, ctx) } catch (e) { return e instanceof Err ? e : VALUE() }
 }
@@ -481,6 +631,11 @@ export function collectRefs(n: Node, out: { refs: RefNode[]; ranges: RangeNode[]
     case 'range': out.ranges.push(n.range); break
     case 'un': case 'pct': collectRefs(n.a, out); break
     case 'bin': collectRefs(n.a, out); collectRefs(n.b, out); break
-    case 'call': n.args.forEach((a) => collectRefs(a, out)); break
+    case 'call': {
+      if (n.name !== 'ROW' && n.name !== 'COLUMN' && n.name !== 'OFFSET') n.args.forEach(a => collectRefs(a, out))
+      else n.args.slice(1).forEach(a => collectRefs(a, out))
+      break
+    }
+    case 'name': break
   }
 }

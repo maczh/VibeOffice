@@ -1,8 +1,12 @@
 /* model → PPTX. Regenerates slide parts; keeps other source parts. A brand-new deck gets a
  * minimal but Office-valid master / layout / theme / presentation part set. */
 import { Package, NS, formats, newPackage, type FormatInfo } from '@voffice/shared'
-import { esc, escText } from '@voffice/shared'
-import { type Presentation, type Slide, type Shape, type Para } from './model'
+import { esc, escText, parseXml, serializeXml, resolveTarget } from '@voffice/shared'
+import { type Presentation, type Slide, type Shape, type Para, slideContent, clonePresentation } from './model'
+import { writeNotes } from './notes'
+import { writeTiming } from './animations'
+import { writeChartData } from './charts'
+import { tableXml } from './tables'
 
 const P = NS.p, A = NS.a, R = NS.r
 const SLIDE_NS = `xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"`
@@ -43,9 +47,15 @@ function xfrmXml(s: Shape): string {
   return `<a:xfrm${s.rot ? ` rot="${Math.round(s.rot * 60000)}"` : ''}><a:off x="${Math.round(s.x)}" y="${Math.round(s.y)}"/><a:ext cx="${Math.round(s.w)}" cy="${Math.round(s.h)}"/></a:xfrm>`
 }
 
-let shapeId = 1
-function shapeXml(s: Shape, pkg: Package, part: string): string {
-  const id = ++shapeId
+function shapeXml(s: Shape, id: number): string {
+  if (s.table) return tableXml(s,id)
+  if (s.raw && s.chart) {
+    const frame = parseXml(s.raw), transform = frame.children.find(c => c.localName === 'xfrm')
+    const off = transform?.children.find(c => c.localName === 'off'), ext = transform?.children.find(c => c.localName === 'ext')
+    off?.setAttribute('x',Math.round(s.x)); off?.setAttribute('y',Math.round(s.y))
+    ext?.setAttribute('cx',Math.round(s.w)); ext?.setAttribute('cy',Math.round(s.h))
+    return serializeXml(frame)
+  }
   if (s.raw != null) return s.raw
   if (s.kind === 'pic' && s.image) {
     const rId = s.image.rId
@@ -58,14 +68,52 @@ function shapeXml(s: Shape, pkg: Package, part: string): string {
   const cNvTag = s.kind === 'cxnSp' ? 'p:cNvCxnSpPr' : 'p:cNvSpPr'
   const geom = `<a:prstGeom prst="${esc(s.preset || 'rect')}"><a:avLst/></a:prstGeom>`
   const tx = s.kind === 'cxnSp' ? '' : txBodyXml(s.text)
-  return `<${tag}><${nvTag}><p:cNvPr id="${id}" name="${esc(s.name || 'Shape')}"/><${cNvTag}/><p:nvPr/></${nvTag}>` +
-    `<p:spPr>${xfrmXml(s)}${geom}${fillXml(s.fill)}${lineXml(s.line)}</p:spPr>${tx}</${tag}>`
+  const nv = s.placeholder ? `<p:nvPr><p:ph type="${esc(s.placeholder.type)}" idx="${s.placeholder.index}"/></p:nvPr>` : '<p:nvPr/>'
+  const transform = s.placeholder && !s.w && !s.h ? '' : xfrmXml(s)
+  return `<${tag}><${nvTag}><p:cNvPr id="${id}" name="${esc(s.name || 'Shape')}"/><${cNvTag}/>${nv}</${nvTag}>` +
+    `<p:spPr>${transform}${geom}${fillXml(s.fill)}${lineXml(s.line)}</p:spPr>${tx}</${tag}>`
 }
 
 function slideXml(slide: Slide, pkg: Package, part: string): string {
-  shapeId = 1
+  const used = new Set(slide.shapes.map(s => s.sourceId))
+  let next = 2
   const bg = slide.background ? `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${hex(slide.background)}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` : ''
-  const shapes = slide.shapes.map((s) => shapeXml(s, pkg, part)).join('')
+  const originals = new Map<string, string>()
+  if (slide.sourceContent && pkg.has(part)) {
+    const [, previous] = JSON.parse(slide.sourceContent) as [unknown, Shape[]]
+    const tree = pkg.xml(part).getElementsByTagNameNS(P,'spTree')[0]
+    const byId = new Map(previous.map(s => [s.sourceId,s]))
+    for (const el of tree?.children || []) {
+      const id = Number(el.getElementsByTagNameNS(P,'cNvPr')[0]?.getAttribute('id'))
+      const old = byId.get(id)
+      if (old) originals.set(JSON.stringify(old),serializeXml(el))
+    }
+  }
+  const shapes = slide.shapes.map(s => {
+    const original = originals.get(JSON.stringify(s.chart ? {...s,chart:undefined} : s))
+    if (original) return original
+    while (used.has(next)) next++
+    return shapeXml(s, s.sourceId ?? next++)
+  }).join('')
+  const source = part
+  if (source && pkg.has(source)) {
+    const root = pkg.xml(source).cloneNode(true)
+    const tree = root.getElementsByTagNameNS(P, 'spTree')[0]
+    const common = tree?.parentElement
+    if (tree && common) {
+      for (const item of [...tree.children]) if (['sp','pic','cxnSp','graphicFrame','grpSp','AlternateContent'].includes(item.localName)) item.remove()
+      const ext = tree.children.find(c => c.localName === 'extLst')
+      ext?.remove()
+      for (const item of [...parseXml(`<root ${SLIDE_NS}>${shapes}</root>`).children]) tree.appendChild(item)
+      if (ext) tree.appendChild(ext)
+      if (bg) {
+        common.children.find(c => c.localName === 'bg')?.remove()
+        tree.replaceWith(parseXml(`<root ${SLIDE_NS}>${bg}</root>`).children[0], tree.cloneNode(true))
+      }
+      root.setAttribute('xmlns:p', P); root.setAttribute('xmlns:a', A); root.setAttribute('xmlns:r', R)
+      return serializeXml(root)
+    }
+  }
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<p:sld ${SLIDE_NS}><p:cSld>${bg}<p:spTree>` +
     `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
     `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
@@ -91,8 +139,52 @@ export interface PptxWriteOpts { pkg?: Package; slideParts?: string[]; format?: 
 
 export async function writePptx(pres: Presentation, opts: PptxWriteOpts = {}): Promise<Blob> {
   const fmt: FormatInfo = formats[opts.format || pres.format || 'pptx'] || formats.pptx
-  const pkg = opts.pkg || newPackage('ppt/presentation.xml', '', fmt)
-  const parts = opts.slideParts && opts.slideParts.length === pres.slides.length ? opts.slideParts : pres.slides.map((_, i) => `ppt/slides/slide${i + 1}.xml`)
+  const pkg = opts.pkg?.fork() || newPackage('ppt/presentation.xml', '', fmt)
+  pres = clonePresentation(pres)
+  const written = new Set<string>()
+  for (const slide of pres.slides) for (const {chart} of slide.shapes) {
+    if (!chart?.edited || written.has(chart.part)) continue
+    await writeChartData(pkg,chart)
+    written.add(chart.part)
+  }
+  for (const [part,master] of Object.entries(pres.masters ?? {})) {
+    if (!master.edited || !master.background || !/^#[a-f\d]{6}$/i.test(master.background) || !pkg.has(part)) continue
+    const root = pkg.xml(part), common = root.children.find(el => el.localName === 'cSld')
+    const tree = common?.children.find(el => el.localName === 'spTree')
+    if (!tree || !common || root.localName !== 'sldMaster') continue
+    const bg = parseXml(`<p:bg ${SLIDE_NS}><p:bgPr><a:solidFill><a:srgbClr val="${hex(master.background)}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>`)
+    const old = common.children.find(el => el.localName === 'bg')
+    if (old) old.replaceWith(bg)
+    else tree.replaceWith(bg,tree.cloneNode(true))
+    pkg.setPart(part,serializeXml(root))
+  }
+  const updated = new Set<string>()
+  for (const layout of pres.layouts ?? []) for (const box of Object.values(layout.boxes)) {
+    if (!box.edited || !box.owner || !box.shapeId) continue
+    const key = box.owner+'#'+box.shapeId
+    if (updated.has(key)) continue
+    updated.add(key)
+    if (box.owner !== layout.master && box.owner !== layout.part) throw new Error('Invalid placeholder owner')
+    const root = pkg.xml(box.owner), tree = root.getElementsByTagNameNS(P,'spTree')[0]
+    const shapes = tree?.children.filter(el => el.localName === 'sp' && Number(el.getElementsByTagNameNS(P,'cNvPr')[0]?.getAttribute('id')) === box.shapeId)
+    const transform = shapes?.[0]?.children.find(el => el.localName === 'spPr')?.children.find(el => el.localName === 'xfrm')
+    const off = transform?.children.find(el => el.localName === 'off'), ext = transform?.children.find(el => el.localName === 'ext')
+    if (shapes?.length !== 1 || !off || !ext || !shapes[0].getElementsByTagNameNS(P,'ph').length) throw new Error('Placeholder changed')
+    off.setAttribute('x',box.x); off.setAttribute('y',box.y)
+    ext.setAttribute('cx',box.w); ext.setAttribute('cy',box.h)
+    pkg.setPart(box.owner,serializeXml(root))
+  }
+  let next = 1
+  const parts = pres.slides.map(s => {
+    if (s.part && pkg.has(s.part)) return s.part
+    while (pkg.has(`ppt/slides/slide${next}.xml`)) next++
+    const dest = `ppt/slides/slide${next++}.xml`
+    if (s.duplicateOf && pkg.has(s.duplicateOf)) {
+      pkg.copySiblingRels(s.duplicateOf, dest, [NS.rel + '/notesSlide', NS.rel + '/comments'])
+      pkg.addPart(dest, pkg.bytes(s.duplicateOf)!, CT.slide)
+    }
+    return dest
+  })
   // register picture bytes for any image not already stored in the package
   for (let i = 0; i < pres.slides.length; i++) {
     const part = parts[i]
@@ -111,8 +203,38 @@ export async function writePptx(pres: Presentation, opts: PptxWriteOpts = {}): P
   }
   pres.slides.forEach((s, i) => {
     const part = parts[i]
-    pkg.addPart(part, slideXml(s, pkg, part), CT.slide)
-    if (!opts.pkg) pkg.addRel(part, NS.rel + '/slideLayout', '../slideLayouts/slideLayout1.xml')
+    const fresh = !pkg.has(part)
+    if (fresh || s.sourceContent !== slideContent(s)) pkg.addPart(part, slideXml(s, pkg, part), CT.slide)
+    if (!!s.hidden !== (!fresh && !!s.sourceHidden)) {
+      const root = pkg.xml(part)
+      root.setAttribute('show',s.hidden ? '0' : '1')
+      pkg.setPart(part,serializeXml(root))
+    }
+    if (s.transitionEdited || (fresh && (s.transition || s.advanceMs != null))) {
+      const root = pkg.xml(part)
+      root.children.find(el => el.localName === 'transition')?.remove()
+      if (s.transition || s.advanceMs != null) {
+        const ms = s.advanceMs == null ? '' : ` advTm="${Math.max(0,Math.round(s.advanceMs))}"`
+        const effect = s.transition === 'fade' ? '<p:fade/>' : s.transition === 'push' || s.transition === 'wipe' ? `<p:${s.transition} dir="l"/>` : ''
+        const transition = parseXml(`<p:transition ${SLIDE_NS} advClick="${s.advanceClick === false ? 0 : 1}"${ms}>${effect}</p:transition>`)
+        const after = root.children.find(el => el.localName === 'timing' || el.localName === 'extLst')
+        if (after) after.replaceWith(transition, after.cloneNode(true)); else root.appendChild(transition)
+      }
+      pkg.setPart(part, serializeXml(root))
+    }
+    if (s.timingEdited) {
+      const root = pkg.xml(part)
+      writeTiming(root,s)
+      pkg.setPart(part,serializeXml(root))
+    }
+    const layoutType = NS.rel + '/slideLayout'
+    if (s.layoutPart && pkg.has(s.layoutPart) && pres.layouts?.some(l => l.part === s.layoutPart) && pkg.related(part,layoutType)[0] !== s.layoutPart) {
+      for (const rel of pkg.relsOf(part)) if (rel.type === layoutType) pkg.removeRel(part,rel.id)
+      pkg.addRel(part,layoutType,'/' + s.layoutPart)
+    } else if (!pkg.related(part, layoutType).length) {
+      const layout = opts.slideParts?.flatMap(p => pkg.related(p, NS.rel + '/slideLayout'))[0] || 'ppt/slideLayouts/slideLayout1.xml'
+      pkg.addRel(part, NS.rel + '/slideLayout', '../' + layout.slice(4))
+    }
   })
   if (!opts.pkg) {
     pkg.addPart('ppt/theme/theme1.xml', THEME, CT.theme)
@@ -128,34 +250,38 @@ export async function writePptx(pres: Presentation, opts: PptxWriteOpts = {}): P
     pres.slides.forEach((_, i) => rels.push(`<Relationship Id="rId${i + 2}" Type="${NS.rel}/slide" Target="slides/slide${i + 1}.xml"/>`))
     rels.push('</Relationships>')
     pkg.setPart('ppt/_rels/presentation.xml.rels', rels.join(''))
-    pkg.addRel('', NS.rel + '/officeDocument', 'ppt/presentation.xml')
   } else {
-    // keep presentation unless slide count changed
-    const srcCount = countSlides(opts.pkg)
-    if (srcCount !== pres.slides.length) {
-      const sldIds = pres.slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 2}"/>`).join('')
-      // rebuild sldIdLst only, keep rest of presentation.xml
-      const root = pkg.xml('ppt/presentation.xml')
-      const lst = root.children.find((c) => c.localName === 'sldIdLst')
-      if (lst) { lst.childNodes = []; lst.children = [] }
-      pkg.setPart('ppt/presentation.xml', rebuildPresentation(pkg, pres))
-      const rels: string[] = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">']
-      rels.push(`<Relationship Id="rId1" Type="${NS.rel}/slideMaster" Target="slideMasters/slideMaster1.xml"/>`)
-      pres.slides.forEach((_, i) => rels.push(`<Relationship Id="rId${i + 2}" Type="${NS.rel}/slide" Target="slides/slide${i + 1}.xml"/>`))
-      rels.push('</Relationships>')
-      pkg.setPart('ppt/_rels/presentation.xml.rels', rels.join(''))
-    }
+    reconcileSlides(pkg, parts)
   }
+  pres.slides.forEach((s,i) => writeNotes(pkg, parts[i], s))
   return pkg.save(fmt.mime)
 }
 
-function countSlides(pkg: Package): number {
-  if (!pkg.has('ppt/presentation.xml')) return 0
-  const root = pkg.xml('ppt/presentation.xml')
-  const lst = root.children.find((c) => c.localName === 'sldIdLst')
-  return lst ? lst.children.length : 0
-}
-function rebuildPresentation(pkg: Package, pres: Presentation): string {
-  const sldIds = pres.slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 2}"/>`).join('')
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<p:presentation ${SLIDE_NS}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${sldIds}</p:sldIdLst><p:sldSz cx="${pres.slideW}" cy="${pres.slideH}"/><p:notesSz cx="${pres.slideH}" cy="${pres.slideW}"/></p:presentation>`
+function reconcileSlides(pkg: Package, parts: string[]) {
+  const owner = 'ppt/presentation.xml', root = pkg.xml(owner)
+  let list = root.children.find(c => c.localName === 'sldIdLst')
+  if (!list) {
+    list = parseXml(`<p:sldIdLst ${SLIDE_NS}/>`)
+    const size = root.children.find(c => c.localName === 'sldSz' || c.localName === 'notesSz')
+    if (size) size.replaceWith(list, size.cloneNode(true)); else root.appendChild(list)
+  }
+  const existing = new Map<string, typeof root>(), ids = new Set<number>()
+  for (const item of list.children) {
+    const rel = pkg.rel(owner, item.getAttributeNS(R, 'id') || '')
+    if (!rel) continue
+    const part = resolveTarget(owner, rel.target)
+    existing.set(part, item); ids.add(Number(item.getAttribute('id')))
+    if (!parts.includes(part)) pkg.removeRel(owner, rel.id)
+  }
+  if (parts.length === existing.size && parts.every((part,i) => existing.get(part) === list!.children[i])) return
+  for (const item of [...list.children]) item.remove()
+  let id = 256
+  for (const part of parts) {
+    const old = existing.get(part)
+    if (old) { list.appendChild(old); continue }
+    while (ids.has(id)) id++
+    const rid = pkg.addRel(owner, NS.rel + '/slide', part.slice(4))
+    list.appendChild(parseXml(`<p:sldId ${SLIDE_NS} id="${id++}" r:id="${rid}"/>`))
+  }
+  pkg.setPart(owner, serializeXml(root))
 }

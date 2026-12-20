@@ -8,6 +8,9 @@ import {
 } from '@voffice/shared'
 import { type Doc, type Block, type Para, type Table, newDoc, cloneDoc, emptyPara, uid, isPara, wordCount, paraText } from './engine/model'
 import { readDocx } from './engine/docx-read'
+import { commentParagraph, commentRange, type TextSelection, revisions, resolveRevision, resolveTextRevisions } from './engine/model'
+import { trackable, trackText, trackBreak } from './engine/tracking'
+import { updateSimpleFields } from './engine/fields'
 import { writeDocx } from './engine/docx-write'
 import { renderBlock, syncBlock } from './engine/render'
 import { paginate, resolveMarkers, getCaret, restoreCaret, type Caret } from './engine/layout'
@@ -43,10 +46,19 @@ const redoStack: Doc[] = []
 let lastSnap = 0
 
 const PX = 96 / 1440
-const contentW = computed(() => Math.round((doc.value.section.pageW - doc.value.section.margins.left - doc.value.section.margins.right) * PX))
-const contentH = computed(() => Math.round((doc.value.section.pageH - doc.value.section.margins.top - doc.value.section.margins.bottom) * PX))
 const pageW = computed(() => Math.round(doc.value.section.pageW * PX))
 const pageH = computed(() => Math.round(doc.value.section.pageH * PX))
+const contentW = computed(() => pageW.value - (doc.value.section.margins.left + doc.value.section.margins.right) * PX)
+const footerProbe = ref<HTMLElement | null>(null)
+const footerHeight = ref(0)
+const firstPageH = computed(() => doc.value.section.differentFirst
+  ? Math.max(1, pageH.value - (doc.value.section.margins.top + doc.value.section.margins.bottom) * PX)
+  : contentH.value)
+const contentH = computed(() => {
+  const s = doc.value.section
+  const reserve = s.footer ? (s.footerDistance ?? 720) * PX + footerHeight.value : 0
+  return Math.max(1, pageH.value - s.margins.top * PX - Math.max(s.margins.bottom * PX, reserve))
+})
 const words = computed(() => { version.value; return wordCount(doc.value) })
 
 function notify(msg: string) { toast.value = msg; setTimeout(() => { if (toast.value === msg) toast.value = '' }, 5000) }
@@ -54,8 +66,15 @@ function setDirty(d: boolean) { if (dirty.value !== d) { dirty.value = d; emit('
 
 /* ---------- rendering ---------- */
 async function renderPages(keepCaret?: Caret | null) {
+  // Measure wrapping before pagination, outside the zoom transform. A first
+  // page without a footer still needs the default footer on later pages.
+  if (footerProbe.value) {
+    footerProbe.value.style.width = contentW.value + 'px'
+    footerProbe.value.textContent = doc.value.section.footer || ''
+    footerHeight.value = footerProbe.value.getBoundingClientRect().height
+  }
   if (view.value === 'print' && measure.value) {
-    pages.value = paginate(doc.value, contentW.value, contentH.value, measure.value)
+    pages.value = paginate(doc.value, contentW.value, contentH.value, measure.value, firstPageH.value)
   } else {
     pages.value = [doc.value.blocks]
   }
@@ -63,7 +82,7 @@ async function renderPages(keepCaret?: Caret | null) {
   const bodies = root.value?.querySelectorAll<HTMLElement>('.pg-body, .flow-body') || []
   bodies.forEach((b) => resolveMarkers(b, doc.value))
   if (keepCaret) {
-    const target = root.value?.querySelector<HTMLElement>('.pg-body, .flow-body')
+    const target = Array.from(bodies).find(body => Array.from(body.children).some(b => b.getAttribute('data-id') === keepCaret.id))
     if (target) restoreCaret(target, keepCaret)
   }
 }
@@ -80,7 +99,9 @@ function syncFromDOM() {
       const hel = el as HTMLElement
       if (!hel.hasAttribute?.('data-id') && hel.tagName !== 'TABLE' && !hel.classList.contains('p')) continue
       const id = hel.getAttribute('data-id') || undefined
-      blocks.push(syncBlock(hel, doc.value, id ? prevById.get(id) : undefined))
+      const prev = id ? prevById.get(id) : undefined
+      if (prev && isPara(prev) && prev.runs.some(r => r.review?.localId != null)) blocks.push(prev)
+      else blocks.push(syncBlock(hel, doc.value, prev))
     }
   }
   if (blocks.length) doc.value.blocks = blocks
@@ -97,15 +118,85 @@ function snapshot(force = false) {
   redoStack.length = 0
 }
 
-function onInput() {
+const tracking = ref(false)
+function toggleTracking() {
+  if (props.readonly) return
+  tracking.value = !tracking.value
+  lastSnap = 0
+  notify(tracking.value ? t('Tracking text changes in simple body paragraphs.') : t('Text tracking off.'))
+}
+function beforeEdit(e:InputEvent) {
+  const selection = window.getSelection(), body = e.currentTarget as HTMLElement
+  if (!selection?.rangeCount) return
+  const range = selection.getRangeAt(0)
+  if (typingFont && !e.isComposing && (!range.collapsed || !typingFont.caret.isPointInRange(range.startContainer, range.startOffset) || !e.inputType.startsWith('insert'))) typingFont = null
+  const block = (node:Node) => (node instanceof Element ? node : node.parentElement)?.closest('.p')
+  const el = block(range.startContainer), p = doc.value.blocks.find(b => b.id === el?.getAttribute('data-id'))
+  if (!tracking.value) {
+    if (!changes.value.some(r => r.change.localId != null || r.index === -1)) return
+    if (p && isPara(p) && !p.runs.some(r => r.review?.localId != null) && el === block(range.endContainer)) {
+      const offset = getCaret(body)?.offset ?? 0
+      if (!range.collapsed || !e.inputType.startsWith('delete') || offset > 0 && offset < paraText(p).length) return
+    }
+  }
+  if (tracking.value && range.collapsed && el?.parentElement === body && p && isPara(p)) {
+    const offset = getCaret(body)?.offset, i = doc.value.blocks.indexOf(p)
+    const back = e.inputType === 'deleteContentBackward' && offset === 0
+    const insert = e.inputType === 'insertParagraph'
+    if (offset != null && (insert || back || e.inputType === 'deleteContentForward' && offset === paraText(p).length)) {
+      e.preventDefault()
+      const copy = cloneDoc(doc.value), target = copy.blocks[back ? i-1 : i]
+      const caret = target && isPara(target) && trackBreak(copy,target,back ? paraText(target).length : offset,insert ? 'ins' : 'del',commentAuthor.value.trim() || 'VWord')
+      if (!caret) { notify(t('This paragraph break cannot be tracked.')); return }
+      snapshot(true); doc.value = copy; setDirty(true); version.value++; renderPages(caret)
+      return
+    }
+  }
+  if (tracking.value && el?.parentElement === body && el === block(range.endContainer) && p && isPara(p) && trackable(p) &&
+      ['insertText','insertCompositionText','insertReplacementText','deleteContentBackward','deleteContentForward','deleteByCut'].includes(e.inputType)) {
+    const offset = getCaret(body)?.offset ?? 0
+    if (!range.collapsed || !(e.inputType === 'deleteContentBackward' && !offset || e.inputType === 'deleteContentForward' && offset === paraText(p).length)) return
+  }
+  e.preventDefault()
+  notify(tracking.value ? t('Track text and simple paragraph breaks in body paragraphs.') : t('Review pending changes or turn tracking on to edit this paragraph.'))
+}
+function onInput(e:Event) {
+  if (!tracking.value && e.type === 'compositionend' && !typingFont) return
+  if (tracking.value) {
+    if ((e as InputEvent).isComposing) return
+    const body = e.currentTarget as HTMLElement, caret = getCaret(body)
+    const p = doc.value.blocks.find(b => b.id === caret?.id)
+    const el = Array.from(body.children).find(b => b.getAttribute('data-id') === caret?.id)
+    if (!p || !isPara(p) || !el || !trackable(p)) return
+    snapshot()
+    trackText(doc.value,p,el.textContent ?? '',commentAuthor.value.trim() || 'VWord',caret?.offset)
+    setDirty(true); version.value++; renderPages(caret)
+    return
+  }
   snapshot()
+  const body = e.currentTarget as HTMLElement
+  if (typingFont && !(e as InputEvent).isComposing) {
+    const sel = window.getSelection()
+    const text = sel?.focusNode
+    const data = (e as InputEvent).data
+    if (data && sel?.isCollapsed && text instanceof Text && body.contains(text) && sel.focusOffset >= data.length) {
+      const inserted = document.createRange()
+      inserted.setStart(text, sel.focusOffset - data.length)
+      inserted.setEnd(text, sel.focusOffset)
+      if (inserted.toString() === data) {
+        const span = document.createElement('span')
+        Object.assign(span.style, typingFont.style)
+        inserted.surroundContents(span)
+        sel.collapse(span.firstChild, data.length)
+      }
+    }
+    typingFont = null
+  }
   syncFromDOM()
   // re-flow only when a page overflows, preserving the caret
-  const bodies = Array.from(root.value?.querySelectorAll<HTMLElement>('.pg-body') || [])
-  const overflow = bodies.some((b) => b.scrollHeight > contentH.value + 2)
-  if (overflow && view.value === 'print') {
-    const caret = getCaret(bodies[0])
-    renderPages(caret)
+  const last = body.lastElementChild
+  if (view.value === 'print' && last && last.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom) {
+    renderPages(getCaret(body))
   }
 }
 
@@ -144,6 +235,57 @@ function exec(cmd: string, val?: string) {
   document.execCommand(cmd, false, val)
   syncFromDOM()
 }
+const fontColors = [
+  '#000000', '#444444', '#808080', '#AAAAAA', '#D9D9D9', '#FFFFFF',
+  '#C00000', '#FF0000', '#FFC000', '#FFFF00', '#92D050', '#00B050',
+  '#008080', '#00B0F0', '#0070C0', '#002060', '#7030A0', '#FF00FF',
+]
+const fontColor = ref('#c00000')
+const colorDraft = ref<string | null>(null)
+const colorAnchor = ref<DOMRect>()
+let toolbarRange: Range | null = null
+function rememberSelection() {
+  const sel = window.getSelection()
+  const range = sel?.rangeCount ? sel.getRangeAt(0) : null
+  const body = activeBody()
+  if (range && body && root.value?.contains(body) && body.contains(range.commonAncestorContainer)) {
+    toolbarRange = range.cloneRange()
+  }
+}
+function restoreSelection() {
+  const range = toolbarRange
+  toolbarRange = null
+  const sel = window.getSelection()
+  if (!sel) return
+  const node = range?.startContainer
+  const body = node ? (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('.pg-body, .flow-body')
+    : root.value?.querySelector<HTMLElement>('.pg-body, .flow-body')
+  if (!body || !root.value?.contains(body) || (range && !body.contains(range.commonAncestorContainer))) return
+  body.focus({ preventScroll: true })
+  if (range) {
+    sel.removeAllRanges()
+    sel.addRange(range)
+  }
+  return body
+}
+function openFontColor() {
+  if (props.readonly) return
+  rememberSelection()
+  colorAnchor.value = document.activeElement?.closest('.tb-btn')?.getBoundingClientRect()
+  colorDraft.value = fontColor.value
+}
+function closeFontColor(color?: string) {
+  colorDraft.value = null
+  if (!restoreSelection()) return
+  if (!color || props.readonly) return
+  fontColor.value = color
+  // Chromium's default <font color> is not a CSS run. Request inline styles
+  // just for this command so the editing DOM and the DOCX writer agree.
+  const css = document.queryCommandState('styleWithCSS')
+  if (!css) document.execCommand('styleWithCSS', false, 'true')
+  try { exec('foreColor', color) }
+  finally { if (!css) document.execCommand('styleWithCSS', false, 'false') }
+}
 function insertBlock(block: Block) {
   snapshot(true)
   const caret = getCaret(activeBody() || root.value!)
@@ -157,7 +299,7 @@ function insertText(text: string) { exec('insertText', text) }
 /* ---------- open / save ---------- */
 async function openBytes(bytes: Uint8Array, name: string) {
   const res = await readDocx(bytes)
-  doc.value = res.doc; pkg = res.pkg; part = res.part
+  doc.value = res.doc; pkg = res.pkg; part = res.part; tracking.value = false
   fileName.value = name.replace(/\.(docx|docm|dotx|dotm)$/i, '')
   undoStack.length = 0; redoStack.length = 0
   setDirty(false)
@@ -184,7 +326,7 @@ async function open(input: File | Blob | string | OnlineSource, name?: string) {
   finally { busy.value = '' }
 }
 function newDocument() {
-  doc.value = newDoc(); pkg = null; part = 'word/document.xml'
+  doc.value = newDoc(); pkg = null; part = 'word/document.xml'; tracking.value = false
   onlineSource = null; onlineWritable = false
   fileName.value = 'Document'; undoStack.length = 0; redoStack.length = 0
   setDirty(false); renderPages(); emit('ready')
@@ -223,7 +365,21 @@ async function saveTo(target: SaveTarget, name?: string) {
 }
 
 /* ---------- dialogs ---------- */
-const dlg = ref<'' | 'find' | 'table' | 'link' | 'symbol' | 'about' | 'online-open' | 'online-save'>('')
+const dlg = ref<'' | 'find' | 'table' | 'link' | 'symbol' | 'about' | 'online-open' | 'online-save' | 'margins'>('')
+const header = ref(''), footer = ref('')
+function openMargins() {
+  header.value = doc.value.section.header || ''; footer.value = doc.value.section.footer || ''
+  dlg.value = 'margins'
+}
+function applyMargins() {
+  if (props.readonly) return
+  const section = doc.value.section
+  snapshot(true)
+  if (!section.headerLocked && header.value !== (section.header || '')) section.header = header.value
+  if (!section.footerLocked && footer.value !== (section.footer || '')) section.footer = footer.value
+  setDirty(true); dlg.value = ''
+  renderPages()
+}
 const findText = ref(''); const replaceText = ref('')
 const tblRows = ref(3); const tblCols = ref(3)
 const linkUrl = ref('https://'); const linkText = ref('')
@@ -242,6 +398,7 @@ function replaceOne() {
 }
 function replaceAll() {
   if (!findText.value) return
+  if (tracking.value || changes.value.some(r => r.change.localId != null)) { notify(t('Finish reviewing tracked edits before replacing all.')); return }
   snapshot(true)
   let n = 0
   for (const b of doc.value.blocks) {
@@ -316,6 +473,8 @@ const viewMenu: MenuDef = {
 }
 const insertMenu: MenuDef = {
   label: t('Insert'), items: [
+    { label:t('Paragraph Comment…'), icon:'comment', run:openComment },
+    { label: t('Header and Footer…'), run: openMargins },
     { label: t('Page Break'), icon: 'new', run: insertPageBreak },
     { label: t('Table…'), icon: 'table', run: () => { dlg.value = 'table' } },
     { label: t('Picture…'), icon: 'picture', run: insertPicture },
@@ -341,8 +500,61 @@ const formatMenu: MenuDef = {
     { label: t('Decrease Indent'), icon: 'decIndent', run: () => exec('outdent') },
   ],
 }
+const commentDraft = ref<{ id:string; text:string; preview:string; selection?:TextSelection } | null>(null)
+const commentAuthor = ref('VWord')
+function openComment() {
+  if (props.readonly) return
+  const caret = getCaret(activeBody() || root.value!)
+  const p = doc.value.blocks.find(b => b.id === caret?.id)
+  if (!p || !isPara(p) || p.raw || !paraText(p).trim()) { notify(t('Click in a body paragraph with text first.')); return }
+  const sel = window.getSelection(), range = sel?.rangeCount ? sel.getRangeAt(0) : null
+  let selection:TextSelection|undefined
+  if (range && !range.collapsed && caret) {
+    const container = range.endContainer
+    const block = (container instanceof Element ? container : container.parentElement)?.closest<HTMLElement>('.p')
+    if (!block?.dataset.id || !root.value?.contains(block)) { notify(t('Select ordinary body text.')); return }
+    const prefix = range.cloneRange()
+    prefix.selectNodeContents(block); prefix.setEnd(container,range.endOffset)
+    selection = {start:caret.offset,end:prefix.toString().length,endId:block.dataset.id}
+    const last = commentRange(doc.value,p,selection)
+    if (!last || !range.toString().startsWith(paraText(p).slice(selection.start,last === p ? selection.end : undefined)) ||
+        !range.toString().endsWith(paraText(last).slice(last === p ? selection.start : 0,selection.end))) {
+      notify(t('Select ordinary body text.')); return
+    }
+  }
+  commentDraft.value = {id:p.id,text:'',selection,preview:(selection ? range!.toString() : paraText(p)).slice(0,100)}
+}
+function addComment() {
+  const draft = commentDraft.value
+  if (props.readonly || !draft) return
+  snapshot(true)
+  if (!commentParagraph(doc.value,draft.id,commentAuthor.value,draft.text,draft.selection)) { undoStack.pop(); return }
+  commentDraft.value = null; setDirty(true); version.value++; renderPages({id:draft.id,offset:0})
+}
+const reviewOpen = ref(false)
+const changes = computed(() => revisions(doc.value))
+function decide(index:number, accept:boolean) {
+  if (props.readonly || !changes.value[index]?.change.replacement) return
+  snapshot(true); resolveRevision(doc.value,index,accept); setDirty(true); version.value++; renderPages()
+}
+function decideAll(accept:boolean) {
+  if (props.readonly || !changes.value.some(item => item.change.replacement)) return
+  snapshot(true); resolveTextRevisions(doc.value,accept); setDirty(true); version.value++; renderPages()
+}
+function updateFields() {
+  if (props.readonly || !measure.value) return
+  const copy = cloneDoc(doc.value)
+  const layout = paginate(copy,contentW.value,contentH.value,measure.value,firstPageH.value)
+  const count = updateSimpleFields(layout,fileName.value+'.'+(copy.format || 'docx'))
+  if (!count) { notify(t('No supported fields needed updating.')); return }
+  snapshot(true); doc.value = copy; setDirty(true); version.value++; renderPages()
+  notify(t('Fields updated')+': '+count)
+}
 const toolsMenu: MenuDef = {
   label: t('Tools'), items: [
+    { label:t('Update Fields'), key:'F9', run:updateFields },
+    { label:t('Track Text Changes'), key:'Ctrl+Shift+E', run:toggleTracking },
+    { label:t('Comments and Changes…'), icon:'comment', run:() => { reviewOpen.value = true } },
     { label: t('Word Count'), icon: 'properties', run: () => notify(`${words.value} words`) },
     { label: t('About VWord'), icon: 'help', run: () => { dlg.value = 'about' } },
   ],
@@ -369,13 +581,13 @@ const stdTools = computed<ToolbarItem[]>(() => [
   { kind: 'button', id: 'find', icon: 'find', tip: t('Find'), run: () => { dlg.value = 'find' } },
 ])
 const fmtTools = computed<ToolbarItem[]>(() => [
-  { kind: 'combo', id: 'font', value: curFont.value, width: 130, editable: true, fontList: true, items: fonts.map((f) => ({ label: f })), onChange: (v) => { curFont.value = v; exec('fontName', v) } },
-  { kind: 'combo', id: 'size', value: String(curSize.value), width: 48, editable: true, items: sizes.map((s) => ({ label: String(s) })), onChange: (v) => { curSize.value = +v; exec('fontSize', '4'); applySize(+v) } },
+  { kind: 'combo', id: 'font', value: curFont.value, width: 130, editable: true, disabled: props.readonly, fontList: true, items: fonts.map((f) => ({ label: f })), onChange: (v) => applyFont('fontFamily', v) },
+  { kind: 'combo', id: 'size', value: String(curSize.value), width: 48, editable: true, disabled: props.readonly, items: sizes.map((s) => ({ label: String(s) })), onChange: (v) => applyFont('fontSize', v) },
   { kind: 'sep' },
   { kind: 'button', id: 'bold', icon: 'bold', tip: t('Bold'), run: () => exec('bold') },
   { kind: 'button', id: 'italic', icon: 'italic', tip: t('Italic'), run: () => exec('italic') },
   { kind: 'button', id: 'underline', icon: 'underline', tip: t('Underline'), run: () => exec('underline') },
-  { kind: 'button', id: 'color', icon: 'fontColor', tip: t('Font Color'), run: () => exec('foreColor', '#c00000') },
+  { kind: 'button', id: 'color', icon: 'fontColor', tip: t('Font Color'), disabled: props.readonly, run: openFontColor },
   { kind: 'sep' },
   { kind: 'button', id: 'left', icon: 'alignLeft', tip: t('Align Left'), run: () => exec('justifyLeft') },
   { kind: 'button', id: 'center', icon: 'alignCenter', tip: t('Center'), run: () => exec('justifyCenter') },
@@ -387,15 +599,60 @@ const fmtTools = computed<ToolbarItem[]>(() => [
   { kind: 'button', id: 'decindent', icon: 'decIndent', tip: t('Decrease Indent'), run: () => exec('outdent') },
   { kind: 'button', id: 'incindent', icon: 'incIndent', tip: t('Increase Indent'), run: () => exec('indent') },
 ])
-function applySize(pt: number) {
-  // execCommand fontSize uses 1-7; set a precise size on the selection via a span
+type FontStyle = Partial<Pick<CSSStyleDeclaration, 'fontFamily' | 'fontSize'>>
+let typingFont: { caret: Range; style: FontStyle } | null = null
+function applyFont(key: 'fontFamily' | 'fontSize', value: string) {
+  if (props.readonly || tracking.value) return
+  const body = restoreSelection()
   const sel = window.getSelection()
-  if (!sel || sel.isCollapsed) return
+  if (!body || !sel?.rangeCount) return
   const range = sel.getRangeAt(0)
-  const span = document.createElement('span')
-  span.style.fontSize = pt + 'pt'
-  try { range.surroundContents(span) } catch { exec('fontSize', '4') }
+  if (!body.contains(range.commonAncestorContainer)) return
+  const style: FontStyle = {}
+  if (key === 'fontSize') {
+    const pt = Number(value)
+    if (!(pt >= 1 && pt <= 1638 && Number.isInteger(pt * 2))) return
+    curSize.value = pt
+    style.fontSize = `${pt}pt`
+  } else {
+    const family = value.trim()
+    if (!/^[\p{L}\p{N} ._-]+$/u.test(family)) return
+    curFont.value = family
+    style.fontFamily = family
+  }
+  if (range.collapsed) {
+    // Do not leave placeholder characters in saved documents.
+    const previous = typingFont?.caret.isPointInRange(range.startContainer, range.startOffset) ? typingFont.style : {}
+    typingFont = { caret:range.cloneRange(), style:{ ...previous, ...style } }
+    return
+  }
+  typingFont = null
+  // Wrap only the selected part of each text run, inside any existing style.
+  // An outer span cannot override an imported run's explicit point size.
+  const scope = range.commonAncestorContainer
+  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT)
+  const parts: Range[] = []
+  for (let node: Node | null = scope.nodeType === Node.TEXT_NODE ? scope : walker.nextNode(); node; node = walker.nextNode()) {
+    if (!range.intersectsNode(node) || node.parentElement?.closest('[contenteditable=false]')) continue
+    const part = document.createRange()
+    part.selectNodeContents(node)
+    if (node === range.startContainer) part.setStart(node, range.startOffset)
+    if (node === range.endContainer) part.setEnd(node, range.endOffset)
+    if (!part.collapsed) parts.push(part)
+  }
+  if (!parts.length) return
+  snapshot(true)
+  const spans = parts.map(part => {
+    const span = document.createElement('span')
+    Object.assign(span.style, style)
+    part.surroundContents(span)
+    return span
+  })
+  sel.setBaseAndExtent(spans[0].firstChild!, 0, spans[spans.length-1].firstChild!, spans[spans.length-1].textContent!.length)
   syncFromDOM()
+  if (view.value === 'print' && body.lastElementChild && body.lastElementChild.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom) {
+    renderPages(getCaret(body))
+  }
 }
 const ribbonTabs = computed<RibbonTab[]>(() => [
   { id: 'home', label: t('Home'), groups: [
@@ -404,6 +661,7 @@ const ribbonTabs = computed<RibbonTab[]>(() => [
     { label: t('Paragraph'), items: fmtTools.value.slice(8) },
   ] },
   { id: 'insert', label: t('Insert'), groups: [
+    { label: t('Header & Footer'), items: [{ kind: 'button', id: 'headerFooter', icon: 'preview', label: t('Header and Footer'), run: openMargins }] },
     { label: t('Insert'), items: [
       { kind: 'button', id: 'tbl', icon: 'table', label: t('Table'), run: () => { dlg.value = 'table' } },
       { kind: 'button', id: 'pic', icon: 'picture', label: t('Picture'), run: insertPicture },
@@ -412,6 +670,11 @@ const ribbonTabs = computed<RibbonTab[]>(() => [
       { kind: 'button', id: 'brk', icon: 'new', label: t('Page Break'), run: insertPageBreak },
     ] },
   ] },
+  { id:'review', label:t('Review'), groups:[{ label:t('Review'), items:[
+    { kind:'button',id:'fields',icon:'properties',label:t('Update Fields'),run:updateFields },
+    { kind:'button', id:'tracking', icon:'properties', label:t('Track Text Changes'), on:tracking.value, run:toggleTracking },
+    { kind:'button', id:'comment', icon:'comment', label:t('Paragraph Comment'), run:openComment },
+    { kind:'button', id:'reviewChanges', icon:'comment', label:t('Comments and Changes'), run:() => { reviewOpen.value = true } }] }] },
   { id: 'view', label: t('View'), groups: [
     { label: t('Views'), items: [
       { kind: 'button', id: 'print', icon: 'preview', label: t('Print Layout'), on: view.value === 'print', run: () => { view.value = 'print'; renderPages() } },
@@ -420,6 +683,7 @@ const ribbonTabs = computed<RibbonTab[]>(() => [
   ] },
 ])
 const statusCells = computed<StatusCell[]>(() => [
+  ...(tracking.value ? [{text:t('Tracking'), act:true, run:toggleTracking}] : []),
   { text: `${words.value} words`, act: true, run: () => notify(`${words.value} words`) },
   { text: t(view.value === 'print' ? 'Print Layout' : 'Web Layout'), grow: true },
   { text: zoom.value + '%', act: true, run: () => { zoom.value = zoom.value >= 200 ? 50 : zoom.value + 10 } },
@@ -427,9 +691,13 @@ const statusCells = computed<StatusCell[]>(() => [
 
 /* ---------- keyboard (scoped to the component root) ---------- */
 function onKey(e: KeyboardEvent) {
+  if ((e.target as HTMLElement).closest('.dlg')) return
+  if (e.key === 'F9' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) { e.preventDefault(); updateFields(); return }
   const mod = e.ctrlKey || e.metaKey
   if (!mod) return
   const k = e.key.toLowerCase()
+  if (k === 'm' && e.altKey) { e.preventDefault(); openComment(); return }
+  if (k === 'e' && e.shiftKey) { e.preventDefault(); toggleTracking(); return }
   const map: Record<string, () => void> = {
     s: () => save(), o: async () => { const f = await pickFile('.docx,.docm,.dotx,.dotm'); if (f[0]) open(f[0]) },
     n: () => newDocument(), p: () => window.print(), z: () => (e.shiftKey ? redo() : undo()), y: () => redo(),
@@ -460,7 +728,7 @@ defineExpose<OfficeApi>({
 <template>
   <div ref="root" class="vo-app" :data-look="look" :data-layout="layout" tabindex="0" @keydown="onKey">
     <div class="app" :class="{ readonly }">
-      <div class="cmdbars">
+      <div class="cmdbars" @mousedown.capture="rememberSelection">
         <div class="menurow"><VoMenuBar :menus="menus" /></div>
         <div class="toolbars">
           <div class="tb-row"><VoToolbar :items="stdTools" /></div>
@@ -474,12 +742,16 @@ defineExpose<OfficeApi>({
             <div ref="scroller" class="scroller" tabindex="-1">
               <div class="sizer" :style="{ width: (view === 'print' ? pageW * zoom / 100 + 48 : contentW + 48) + 'px' }">
                 <div v-if="view === 'print'" class="pages" :style="{ transform: `scale(${zoom / 100})`, transformOrigin: 'top center' }">
-                  <div v-for="(pg, i) in pages" :key="i" class="pg" :style="{ width: pageW + 'px', height: pageH + 'px', padding: `${doc.section.margins.top * PX}px ${doc.section.margins.right * PX}px ${doc.section.margins.bottom * PX}px ${doc.section.margins.left * PX}px` }">
-                    <div class="pg-body" :contenteditable="!readonly" spellcheck="false" :style="{ width: contentW + 'px', minHeight: contentH + 'px' }" @input="onInput" v-html="pageHtml(pg)"></div>
+                    <div v-for="(pg, i) in pages" :key="i" class="pg" :style="{ width: pageW + 'px', height: pageH + 'px' }">
+                      <template v-if="i || !doc.section.differentFirst">
+                      <div class="page-margin page-header" :style="{ left: doc.section.margins.left * PX + 'px', right: doc.section.margins.right * PX + 'px', top: (doc.section.headerDistance ?? 720) * PX + 'px' }" @dblclick="openMargins">{{ doc.section.header }}</div>
+                      <div class="page-margin page-footer" :style="{ left: doc.section.margins.left * PX + 'px', right: doc.section.margins.right * PX + 'px', bottom: (doc.section.footerDistance ?? 720) * PX + 'px' }" @dblclick="openMargins">{{ doc.section.footer }}</div>
+                      </template>
+                    <div class="pg-body" :contenteditable="!readonly" spellcheck="false" :style="{ left: doc.section.margins.left * PX + 'px', right: doc.section.margins.right * PX + 'px', top: doc.section.margins.top * PX + 'px', height: (i ? contentH : firstPageH) + 'px' }" @beforeinput="beforeEdit" @compositionend="onInput" @input="onInput" v-html="pageHtml(pg)"></div>
                   </div>
                 </div>
                 <div v-else class="flow" :style="{ transform: `scale(${zoom / 100})`, transformOrigin: 'top center' }">
-                  <div class="flow-body" :contenteditable="!readonly" spellcheck="false" :style="{ width: contentW + 'px' }" @input="onInput" v-html="pageHtml(doc.blocks)"></div>
+                  <div class="flow-body" :contenteditable="!readonly" spellcheck="false" :style="{ width: contentW + 'px' }" @beforeinput="beforeEdit" @compositionend="onInput" @input="onInput" v-html="pageHtml(doc.blocks)"></div>
                 </div>
               </div>
             </div>
@@ -490,6 +762,58 @@ defineExpose<OfficeApi>({
     </div>
 
     <div ref="measure" class="measure" aria-hidden="true"></div>
+    <div ref="footerProbe" class="measure page-margin" aria-hidden="true"></div>
+
+    <VoDialog v-if="colorDraft !== null" :anchor="colorAnchor" :title="t('Font Color')" :width="240" @close="closeFontColor()">
+      <div class="font-colors">
+        <button v-for="color in fontColors" :key="color" :style="{ backgroundColor: color }"
+          :title="color" :aria-label="color" @click="closeFontColor(color)"></button>
+      </div>
+      <label class="custom-color"><input type="color" v-model="colorDraft" :aria-label="t('Font Color')">{{ colorDraft.toUpperCase() }}</label>
+      <template #foot>
+        <button class="btn primary" @click="closeFontColor(colorDraft)">{{ t('OK') }}</button>
+        <button class="btn" @click="closeFontColor()">{{ t('Cancel') }}</button>
+      </template>
+    </VoDialog>
+    <VoDialog v-if="commentDraft" :title="commentDraft.selection ? t('Selection Comment') : t('Paragraph Comment')" :width="420" @close="commentDraft = null">
+      <p style="overflow-wrap:anywhere">{{ commentDraft.preview }}</p>
+      <label>{{ t('Author') }} <input v-model="commentAuthor" maxlength="255" /></label>
+      <textarea v-model="commentDraft.text" :aria-label="t('Comment')" rows="4" class="margin-text" />
+      <template #foot>
+        <button class="btn primary" :disabled="!commentDraft.text.trim() || !commentAuthor.trim()" @click="addComment">{{ t('OK') }}</button>
+        <button class="btn" @click="commentDraft = null">{{ t('Cancel') }}</button>
+      </template>
+    </VoDialog>
+    <VoDialog v-if="reviewOpen" :title="t('Comments and Changes')" :width="460" @close="reviewOpen = false">
+      <div style="max-height:55vh;overflow:auto;overflow-wrap:anywhere">
+        <p v-if="!doc.comments?.length && !changes.length">{{ t('No comments or text changes.') }}</p>
+        <article v-for="c in doc.comments" :key="c.id"><strong>[{{ c.id }}] {{ c.author }}</strong> {{ c.date }}<p style="white-space:pre-wrap">{{ c.text }}</p></article>
+        <article v-for="({change},i) in changes" :key="i">
+          <strong>{{ change.author }}</strong> {{ change.date }}
+          <p>{{ change.kind === 'ins' ? t('Inserted') : t('Deleted') }}: {{ change.text }}</p>
+          <template v-if="!readonly && change.replacement">
+            <button class="btn" @click="decide(i,true)">{{ t('Accept') }}</button>
+            <button class="btn" @click="decide(i,false)">{{ t('Reject') }}</button>
+          </template>
+        </article>
+      </div>
+      <template #foot>
+        <template v-if="!readonly && changes.some(item => item.change.replacement)">
+          <button class="btn" @click="decideAll(true)">{{ t('Accept All Editable Changes') }}</button>
+          <button class="btn" @click="decideAll(false)">{{ t('Reject All Editable Changes') }}</button>
+        </template>
+        <button class="btn primary" @click="reviewOpen = false">{{ t('Close') }}</button>
+      </template>
+    </VoDialog>
+    <VoDialog v-if="dlg === 'margins'" :title="t('Header and Footer')" :width="440" @close="dlg = ''">
+      <label>{{ t('Header') }}<textarea class="margin-text" rows="2" v-model="header" :readonly="readonly || doc.section.headerLocked" /></label>
+      <label>{{ t('Footer') }}<textarea class="margin-text" rows="2" v-model="footer" :readonly="readonly || doc.section.footerLocked" /></label>
+      <p v-if="doc.section.headerLocked || doc.section.footerLocked">{{ t('Complex headers and footers are read-only.') }}</p>
+      <template #foot>
+        <button v-if="!readonly" class="btn primary" @click="applyMargins">{{ t('OK') }}</button>
+        <button class="btn" @click="dlg = ''">{{ t('Cancel') }}</button>
+      </template>
+    </VoDialog>
 
     <VoDialog v-if="dlg === 'find'" :title="t('Find and Replace')" :width="420" @close="dlg = ''">
       <div class="field wide"><label>{{ t('Find what') }}</label><input v-model="findText" type="text" style="flex:1" @keydown.enter="findNext"></div>
@@ -546,12 +870,22 @@ defineExpose<OfficeApi>({
 
 <style scoped>
 .measure { position: absolute; left: -99999px; top: 0; visibility: hidden; }
+/* Never inherit the host toolbar's line-height in the pagination probes. */
+.measure, .pg-body, .page-margin { font-size: 16px; line-height: normal; }
 .scroller { overflow: auto; height: 100%; background: var(--canvas); padding: 24px 0; }
 .sizer { margin: 0 auto; }
 .pages { display: flex; flex-direction: column; align-items: center; gap: 24px; }
-.pg { background: #fff; box-shadow: 0 0 0 1px #c9c9c9, 2px 2px 8px rgba(0,0,0,.25); overflow: hidden; }
-.pg-body { outline: none; }
-.pg-body :deep(.p) { position: relative; min-height: 1em; }
+.pg { background: #fff; box-shadow: 0 0 0 1px #c9c9c9, 2px 2px 8px rgba(0,0,0,.25); }
+.pg-body { position: absolute; outline: none; }
+.measure, .pg-body { overflow-wrap: break-word; }
+.pg { position: relative; }
+.page-margin { position: absolute; white-space: pre-wrap; min-height: 1em; overflow-wrap: anywhere; }
+.font-colors { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; }
+.font-colors button { height: 24px; border: 1px solid var(--swatch-line); cursor: pointer; }
+.font-colors button:is(:hover, :focus-visible) { outline: 2px solid var(--ink); outline-offset: 1px; }
+.custom-color { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.margin-text { display: block; width: 100%; margin: 4px 0 12px; }
+.measure :deep(.p), .pg-body :deep(.p) { position: relative; min-height: 1em; }
 .pg-body :deep(.lm) { color: inherit; }
 .flow { background: #fff; padding: 24px; box-shadow: 0 0 0 1px #c9c9c9; }
 .flow-body { outline: none; }

@@ -1,5 +1,14 @@
 /* Number-format subset: General, fixed/decimal/grouped numeric, percent, currency, text, dates. */
-import { fromExcel } from './formula'
+const epoch = Date.UTC(1899,11,31)
+export function fromExcel(n:number) {
+  const days = Math.floor(n)
+  return new Date(epoch + (days >= 60 ? days-1 : days)*86400000)
+}
+
+export function excelDate(d:Date) {
+  const days = (Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())-epoch)/86400000
+  return days >= 60 ? days+1 : days
+}
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const MONTHS_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -35,7 +44,7 @@ function formatDate(serial: number, f: string): string {
   const frac = serial - Math.floor(serial)
   const secs = Math.round(frac * 86400)
   const H = Math.floor(secs / 3600), M = Math.floor((secs % 3600) / 60), S = secs % 60
-  const y = d.getUTCFullYear(), mo = d.getUTCMonth(), day = d.getUTCDate(), dow = d.getUTCDay()
+  const y = d.getUTCFullYear(), mo = d.getUTCMonth(), day = Math.floor(serial) === 60 ? 29 : d.getUTCDate(), dow = d.getUTCDay()
   let out = ''
   let i = 0
   const lower = f
@@ -47,7 +56,7 @@ function formatDate(serial: number, f: string): string {
       const n = run(ch); i += n
       // m after h or before s means minutes
       const prev = out.slice(-1)
-      const isMin = /h$/i.test(lower.slice(0, i - n)) || /^s/i.test(lower.slice(i))
+      const isMin = /h:?$/i.test(lower.slice(0, i - n)) || /^:?s/i.test(lower.slice(i))
       if (isMin) out += n >= 2 ? pad(M, 2) : String(M)
       else out += n >= 4 ? MONTHS_FULL[mo] : n === 3 ? MONTHS[mo] : n === 2 ? pad(mo + 1, 2) : String(mo + 1)
     }

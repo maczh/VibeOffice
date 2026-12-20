@@ -52,8 +52,12 @@ function pPrStyle(p: Para, doc: Doc): string {
 }
 
 function runHtml(r: Run, doc: Doc): string {
-  if (r.raw != null) return `<span class="raw" contenteditable="false" data-raw="${encodeURIComponent(r.raw)}">[object]</span>`
+  if (r.raw != null) {
+    const content = r.review ? `<${r.review.kind}>${escHtml(r.review.text)}</${r.review.kind}>` : escHtml(r.display ?? '[object]')
+    return `<span class="raw" contenteditable="false" data-raw="${encodeURIComponent(r.raw)}">${content}</span>`
+  }
   const style = rPrStyle(r.rPr, doc)
+  if (r.review?.localId != null) return r.review.kind === 'del' ? '' : `<ins style="${style}">${escHtml(r.review.text)}</ins>`
   if (r.image) {
     return `<img class="img" src="${r.image.url}" width="${r.image.w}" height="${r.image.h}" data-part="${r.image.part}" data-rid="${r.image.rId}" data-w="${r.image.w}" data-h="${r.image.h}" style="${style}">`
   }
@@ -69,7 +73,8 @@ export function renderBlock(b: Block, doc: Doc): string {
   if (isPara(b)) {
     const inner = b.runs.map((r) => runHtml(r, doc)).join('')
     const marker = listMarker(b, doc)
-    return `<div class="p" data-id="${b.id}" style="${pPrStyle(b, doc)}">${marker}${inner || '<br>'}</div>`
+    const mark = b.pPr?.mark ? ` data-break="${b.pPr.mark.kind}"` : ''
+    return `<div class="p" data-id="${b.id}"${mark} style="${pPrStyle(b, doc)}">${marker}${inner || '<br>'}</div>`
   }
   const t = b as Table
   const cols = t.widths.map((w) => `<col style="width:${w}px">`).join('')
@@ -188,6 +193,10 @@ function cleanRPr(r: RPr): RPr | undefined {
 export function syncPara(el: HTMLElement, prev?: Para): Para {
   const runs: Run[] = []
   for (const child of Array.from(el.childNodes)) syncRuns(child, {}, undefined, runs)
+  if (prev) {
+    const original = new Map(prev.runs.filter(r => r.raw).map(r => [r.raw,r]))
+    for (const [i,run] of runs.entries()) if (run.raw) runs[i] = original.get(run.raw) ?? run
+  }
   const p: Para = prev ? { ...prev, runs } : emptyPara()
   p.id = el.getAttribute('data-id') || p.id
   // read alignment/indent back from the element style (execCommand justify sets it)
@@ -201,10 +210,10 @@ export function syncBlock(el: HTMLElement, doc: Doc, prev?: Block): Block {
   if (el.tagName.toLowerCase() === 'table') {
     const prevT = prev && prev.kind === 'tbl' ? prev : undefined
     const widths: number[] = Array.from(el.querySelectorAll('col')).map((c) => parseInt((c as HTMLElement).style.width) || 100)
-    const rows: Cell[][] = Array.from(el.querySelectorAll(':scope > tbody > tr, :scope > tr')).map((tr) =>
-      Array.from((tr as HTMLElement).querySelectorAll(':scope > td, :scope > th')).map((td) => {
+    const rows: Cell[][] = Array.from(el.querySelectorAll(':scope > tbody > tr, :scope > tr')).map((tr,i) =>
+      Array.from((tr as HTMLElement).querySelectorAll(':scope > td, :scope > th')).map((td,j) => {
         const cellEl = td as HTMLElement
-        const paras: Para[] = Array.from(cellEl.querySelectorAll(':scope > .p')).map((p) => syncPara(p as HTMLElement))
+        const paras: Para[] = Array.from(cellEl.querySelectorAll(':scope > .p')).map((p,k) => syncPara(p as HTMLElement,prevT?.rows[i]?.[j]?.paras[k]))
         if (!paras.length) paras.push(emptyPara())
         const cell: Cell = { paras }
         const span = cellEl.getAttribute('colspan')

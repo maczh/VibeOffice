@@ -21,7 +21,7 @@ export const leaves = (url, base) => !/^about:/.test(url) && new URL(url).origin
 
 export async function openPage(app, options = {}) {
   const cdp = process.env.CDP || 'http://127.0.0.1:9222';
-  const base = process.env.BASE || 'http://127.0.0.1:8760';
+  const base = options.base || process.env.BASE || 'http://127.0.0.1:8760';
   const target = await (await fetch(cdp + '/json/new?about:blank', { method: 'PUT' })).json();
   // errors: exceptions, console errors and CSP refusals; windows: pages it opened; navigations: to other sites
   const ws = new WebSocket(target.webSocketDebuggerUrl), pending = new Map(), errors = [], requests = [], windows = [], navigations = [];
@@ -75,7 +75,7 @@ export async function openPage(app, options = {}) {
     // the UI in English unless asked otherwise (options.lang: 'ja', 'qps'…; common/i18n.js), whatever the browser's language
     const lang = 'lang=' + (options.lang || 'en');
     await send('Page.navigate', { url: app ? base + '/' + app + '/?new&' + lang : base + '/?' + lang });
-    const ready = app ? '!!window.__corpusHooks' : "document.readyState === 'complete' && !!window.VO";
+    const ready = options.ready || (app ? '!!window.__corpusHooks' : "document.readyState === 'complete' && !!window.VO");
     for (let i = 0; i < 200; i++) {
       if (await evaluate(ready).catch(() => false)) return { evaluate, close, errors, requests, windows, navigations, send };
       await pause(100);

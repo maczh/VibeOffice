@@ -1,7 +1,7 @@
 /* model → DOCX. Regenerates the main document part; every other part of the source
  * package is written back unchanged. New pictures/hyperlinks get parts/relationships. */
 import { Package, NS, formats, newPackage, xmlPart, type FormatInfo } from '@voffice/shared'
-import { esc, escText } from '@voffice/shared'
+import { esc, escText, parseXml, serializeXml, resolveTarget } from '@voffice/shared'
 import {
   type Doc, type Para, type Run, type RPr, type PPr, type Table, type Block,
   isPara, isTable, defaultSection,
@@ -33,8 +33,8 @@ function rPrXml(r: RPr | undefined): string {
 function pPrXml(p: PPr | undefined): string {
   if (!p) return ''
   let s = ''
-  if (p.pageBreakBefore) s += '<w:pageBreakBefore/>'
   if (p.style) s += `<w:pStyle w:val="${esc(p.style)}"/>`
+  if (p.pageBreakBefore) s += '<w:pageBreakBefore/>'
   if (p.numId != null) s += `<w:numPr><w:ilvl w:val="${p.ilvl || 0}"/><w:numId w:val="${p.numId}"/></w:numPr>`
   if (p.spaceBefore != null || p.spaceAfter != null || p.line != null) {
     const before = p.spaceBefore != null ? ` w:before="${tw(p.spaceBefore)}"` : ''
@@ -49,6 +49,12 @@ function pPrXml(p: PPr | undefined): string {
     s += `<w:ind${left}${hang}/>`
   }
   if (p.align) s += `<w:jc w:val="${p.align === 'justify' ? 'both' : p.align}"/>`
+  if (p.markRaw) s += p.markRaw
+  else if (p.mark?.localId != null) {
+    const {kind,localId,author,date} = p.mark
+    s += `<w:rPr><w:${kind} w:id="${localId}" w:author="${esc(author)}" w:date="${esc(date)}"/></w:rPr>`
+  }
+  if (p.sectionRaw) s += p.sectionRaw
   return s ? `<w:pPr>${s}</w:pPr>` : ''
 }
 
@@ -82,14 +88,17 @@ async function ensureImage(ctx: WriteCtx, img: NonNullable<Run['image']>): Promi
   const part = folder + name
   ctx.pkg.addPart(part, bytes)
   const rId = ctx.pkg.addRel(ctx.part, NS.rel + '/image', 'media/' + name)
-  img.part = part
-  img.rId = rId
   return rId
 }
 
 async function runXml(ctx: WriteCtx, r: Run): Promise<string> {
   if (r.raw != null) return r.raw
   const rPr = rPrXml(r.rPr)
+  if (r.review?.localId != null) {
+    const {kind,localId,text,author,date} = r.review
+    const tag = kind === 'del' ? 'delText' : 't'
+    return `<w:${kind} w:id="${localId}" w:author="${esc(author)}" w:date="${esc(date)}"><w:r>${rPr}<w:${tag} xml:space="preserve">${escText(text)}</w:${tag}></w:r></w:${kind}>`
+  }
   if (r.image) {
     const rId = await ensureImage(ctx, r.image)
     const cx = Math.round(r.image.w * EMU); const cy = Math.round(r.image.h * EMU)
@@ -157,13 +166,48 @@ function sectXml(doc: Doc): string {
     `<w:cols w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>`
 }
 
+function sectionXml(ctx: WriteCtx, doc: Doc, original?: ReturnType<typeof parseXml>) {
+  const section = parseXml(original ? serializeXml(original) : sectXml(doc).replace('<w:sectPr>', `<w:sectPr ${ROOT_NS}>`))
+  const s = doc.section
+  for (const kind of ['header','footer'] as const) {
+    const text = s[kind], source = kind === 'header' ? s.sourceHeader : s.sourceFooter
+    if (text == null || (original && (source === text || s[kind === 'header' ? 'headerLocked' : 'footerLocked']))) continue
+    const folder = ctx.part.slice(0, ctx.part.lastIndexOf('/') + 1)
+    let i = 1
+    while (ctx.pkg.has(`${folder}${kind}${i}.xml`)) i++
+    const name = `${kind}${i}.xml`, tag = kind === 'header' ? 'hdr' : 'ftr'
+    const content = text.split(/\r\n?|\n/).map(line => `<w:p><w:r><w:t xml:space="preserve">${escText(line)}</w:t></w:r></w:p>`).join('')
+    const xml = `<w:${tag} ${ROOT_NS}>${content}</w:${tag}>`
+    const old = section.children.find(el => el.localName === kind + 'Reference' && el.getAttributeNS(NS.w,'type') === 'default')
+    const oldId = old?.getAttributeNS(NS.r,'id')
+    const rel = oldId && ctx.pkg.rel(ctx.part,oldId)
+    if (rel && rel.type === NS.rel + '/' + kind && rel.mode !== 'External' && section.children.filter(el => el.getAttributeNS(NS.r,'id') === oldId).length === 1) {
+      ctx.pkg.setPart(resolveTarget(ctx.part,rel.target),xml)
+      continue
+    }
+    ctx.pkg.addPart(folder + name, xml, `application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml`)
+    const rid = ctx.pkg.addRel(ctx.part, NS.rel + '/' + kind, name)
+    const ref = parseXml(`<w:${kind}Reference ${ROOT_NS} w:type="default" r:id="${rid}"/>`)
+    const after = section.children.find(el => !['headerReference','footerReference'].includes(el.localName))
+    if (old) old.replaceWith(ref)
+    else if (after) after.replaceWith(ref, after.cloneNode(true))
+    else section.appendChild(ref)
+  }
+  for (const el of section.children) {
+    if (el.localName === 'pgSz') { el.setAttribute('w:w', s.pageW); el.setAttribute('w:h', s.pageH) }
+    if (el.localName === 'pgMar') for (const [name, v] of Object.entries(s.margins)) el.setAttribute('w:' + name, v)
+  }
+  section.setAttribute('xmlns:w',NS.w)
+  return serializeXml(section)
+}
+
 async function bodyXml(ctx: WriteCtx, doc: Doc): Promise<string> {
   const out: string[] = []
   for (const b of doc.blocks) {
     if (isPara(b)) out.push(await paraXml(ctx, b))
     else if (isTable(b)) out.push(await tableXml(ctx, b))
   }
-  return out.join('') + sectXml(doc)
+  return out.join('')
 }
 
 const STYLES_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml'
@@ -190,13 +234,44 @@ const SETTINGS_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\
 
 export interface WriteOpts { pkg?: Package; part?: string; format?: string }
 
+function writeComments({pkg, part}: WriteCtx, doc: Doc) {
+  const added = doc.comments?.filter(c => c.added)
+  if (!added?.length) return
+  const type = NS.rel + '/comments'
+  let target = pkg.related(part,type)[0]
+  if (!target) {
+    let name = 'comments.xml', n = 1
+    while (pkg.has(resolveTarget(part,name))) name = `comments${n++}.xml`
+    target = resolveTarget(part,name)
+    pkg.addRel(part,type,name)
+  }
+  const root = pkg.has(target) ? pkg.xml(target) : parseXml(`<w:comments ${ROOT_NS}/>`)
+  const ids = new Set(root.children.map(c => c.getAttributeNS(NS.w,'id')))
+  for (const c of added) {
+    if (ids.has(c.id)) continue
+    const paras = c.text.split(/\r\n?|\n/).map(line => `<w:p><w:r><w:t xml:space="preserve">${escText(line)}</w:t></w:r></w:p>`).join('')
+    root.appendChild(parseXml(`<w:comment xmlns:w="${NS.w}" w:id="${esc(c.id)}" w:author="${esc(c.author)}" w:date="${esc(c.date)}">${paras}</w:comment>`))
+  }
+  pkg.addPart(target,xmlPart(root),'application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml')
+}
+
 export async function writeDocx(doc: Doc, opts: WriteOpts = {}): Promise<Blob> {
   const fmt: FormatInfo = formats[opts.format || doc.format || 'docx'] || formats.docx
   const part = opts.part || opts.pkg?.main || 'word/document.xml'
-  const pkg = opts.pkg || newPackage(part, '', fmt)
+  const pkg = opts.pkg?.fork() || newPackage(part, '', fmt)
   const ctx: WriteCtx = { pkg, part, picId: 100, linkIds: new Map(), newImages: [] }
-  const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<w:document ${ROOT_NS}><w:body>${await bodyXml(ctx, doc)}</w:body></w:document>`
-  pkg.setPart(part, xml)
+  const root = opts.pkg && pkg.has(part) ? pkg.xml(part) : undefined
+  const body = root?.children.find(el => el.localName === 'body')
+  const original = body?.children.find(el => el.localName === 'sectPr')
+  const section = sectionXml(ctx, doc, original)
+  writeComments(ctx,doc)
+  if (root && body && doc.sourceBlocks === JSON.stringify(doc.blocks)) {
+    if (original) original.replaceWith(parseXml(section)); else body.appendChild(parseXml(section))
+    pkg.setPart(part, xmlPart(root))
+  } else {
+    const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<w:document ${ROOT_NS}><w:body>${await bodyXml(ctx, doc)}${section}</w:body></w:document>`
+    pkg.setPart(part, xml)
+  }
   if (!opts.pkg) {
     // a brand-new document: add the styles and settings parts Word expects
     pkg.addPart('word/styles.xml', stylesXml(doc), STYLES_CT)
