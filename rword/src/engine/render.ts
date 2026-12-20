@@ -312,6 +312,59 @@ export function syncPara(el: HTMLElement, prev?: Para): Para {
   return p
 }
 
+export function syncEditorBlocks(surfaces: HTMLElement[], doc: Doc, rendered: WeakMap<Element, string>): Block[] {
+  const previous = new Map(doc.blocks.map(block => [block.id, block]))
+  const seen = new Set<string>()
+  const blocks: Block[] = []
+
+  function paragraph(el: HTMLElement, old?: Para): Para {
+    if (old && !seen.has(old.id) && rendered.get(el) === el.outerHTML) {
+      seen.add(old.id)
+      return old
+    }
+    // Chromium clones data-id on Enter, but the new paragraph owns a distinct identity.
+    const base = old && !seen.has(old.id) ? old : emptyPara(old?.pPr)
+    seen.add(base.id)
+    el.dataset.id = base.id
+    el.classList.add('p')
+    const next = syncPara(el, base)
+    if (el.childNodes.length === 1 && el.firstChild?.nodeName === 'BR') next.runs = []
+    delete next.raw
+    rendered.set(el, el.outerHTML)
+    return next
+  }
+
+  for (const surface of surfaces) {
+    for (const el of surface.querySelectorAll<HTMLElement>(':scope > *')) {
+      const old = previous.get(el.dataset.id || '')
+      if (el instanceof HTMLTableElement && old?.kind === 'tbl') {
+        const rows = old.rows.map((row, r) => row.map((cell, c) => {
+          const td = el.rows[r]?.cells[c]
+          if (!td) return cell
+          const elements = td.querySelectorAll<HTMLElement>(':scope > .p, :scope > div, :scope > p')
+          if (!elements.length) {
+            const para = syncPara(td, cell.paras[0])
+            if (!td.textContent && !td.querySelector('img,.raw')) para.runs = []
+            delete para.raw
+            return { ...cell, paras: [para] }
+          }
+          const paras = Array.from(elements, p => paragraph(p, cell.paras.find(prev => prev.id === p.dataset.id)))
+          return { ...cell, paras }
+        }))
+        blocks.push({ ...old, rows })
+      } else if (el instanceof HTMLDivElement || el instanceof HTMLParagraphElement) {
+        blocks.push(paragraph(el, old?.kind === 'p' ? old : undefined))
+      }
+    }
+    if (!surface.children.length || surface.firstElementChild?.tagName === 'BR') {
+      const p = syncPara(surface)
+      if (!surface.textContent) p.runs = []
+      blocks.push(p)
+    }
+  }
+  return blocks.length ? blocks : [emptyPara()]
+}
+
 export function syncBlock(el: HTMLElement, doc: Doc, prev?: Block): Block {
   const id = el.getAttribute('data-id') || undefined
   if (el.tagName.toLowerCase() === 'table') {

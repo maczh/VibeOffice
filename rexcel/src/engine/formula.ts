@@ -1,6 +1,6 @@
 /* Formula engine: tokenizer → Pratt parser → evaluator, with a function library and
  * dependency-ordered recalculation. Values: number | string | boolean | Err | array (range). */
-import { parseAddr, colIndex } from './model'
+import { parseAddr, colIndex, colName } from './model'
 
 export class Err {
   constructor(public code: string) {}
@@ -30,7 +30,7 @@ export type Node =
   | { k: 'call'; name: string; args: Node[] }
 
 /* ---------- tokenizer ---------- */
-interface Tok { t: string; v: string }
+interface Tok { t: string; v: string; start?: number }
 function tokenize(src: string): Tok[] {
   const out: Tok[] = []
   let i = 0
@@ -49,11 +49,19 @@ function tokenize(src: string): Tok[] {
       if (src[i] === 'e' || src[i] === 'E') { s += src[i++]; if (src[i] === '+' || src[i] === '-') s += src[i++]; while (i < n && /[0-9]/.test(src[i])) s += src[i++] }
       out.push({ t: 'num', v: s }); continue
     }
-    if (/[A-Za-z_$]/.test(ch)) {
-      let s = ''
-      while (i < n && /[A-Za-z0-9_.$!]/.test(src[i])) s += src[i++]
-      // sheet-qualified or range
-      out.push({ t: 'ident', v: s }); continue
+    if (/[A-Za-z_$']/.test(ch)) {
+      const start = i
+      if (ch === "'") {
+        i++
+        while (i < n) {
+          if (src[i++] !== "'") continue
+          if (src[i] !== "'") break
+          i++
+        }
+        if (src[i++] !== '!') throw REF()
+      }
+      while (i < n && /[A-Za-z0-9_.$!]/.test(src[i])) i++
+      out.push({ t: 'ident', v: src.slice(start, i), start }); continue
     }
     if (ch === '<' && src[i + 1] === '>') { out.push({ t: 'op', v: '<>' }); i += 2; continue }
     if (ch === '<' && src[i + 1] === '=') { out.push({ t: 'op', v: '<=' }); i += 2; continue }
@@ -73,7 +81,7 @@ function parseIdent(v: string): Node | null {
   let sheet: string | undefined
   let body = v
   const bang = v.lastIndexOf('!')
-  if (bang >= 0) { sheet = v.slice(0, bang).replace(/^'(.*)'$/, '$1'); body = v.slice(bang + 1) }
+  if (bang >= 0) { sheet = v.slice(0, bang).replace(/^'(.*)'$/, '$1').replace(/''/g, "'"); body = v.slice(bang + 1) }
   const clean = body.replace(/\$/g, '')
   const m = /^([A-Za-z]+)(\d+)$/.exec(clean)
   if (m) return { k: 'ref', ref: { r: +m[2] - 1, c: colIndex(m[1]), sheet } }
@@ -84,7 +92,33 @@ function parseIdent(v: string): Node | null {
 const PREC: Record<string, number> = { '=': 1, '<>': 1, '<': 1, '>': 1, '<=': 1, '>=': 1, '&': 2, '+': 3, '-': 3, '*': 4, '/': 4, '^': 5 }
 
 export function parseFormula(src: string): Node {
-  const toks = tokenize(src)
+  return parseTokens(tokenize(src))
+}
+
+export function shiftFormula(src: string, owner: string, target: string, axis: 'r' | 'c', index: number): string {
+  const tokens = tokenize(src)
+  parseTokens(tokens)
+  let result = '', offset = 0, rangeSheet = owner
+  for (const [i, token] of tokens.entries()) {
+    if (token.t !== 'ident' || tokens[i + 1]?.t === 'lp') continue
+    const node = parseIdent(token.v)
+    if (node?.k !== 'ref') continue
+    const { ref } = node
+    if (tokens[i - 1]?.t !== 'colon') rangeSheet = ref.sheet ?? owner
+    else if (ref.sheet && ref.sheet.toLowerCase() !== rangeSheet.toLowerCase()) throw REF()
+    if (rangeSheet.toLowerCase() !== target.toLowerCase() || ref[axis] < index) continue
+    const parts = /^(\$?)([A-Za-z]{1,3})(\$?)(\d+)$/.exec(token.v.slice(token.v.lastIndexOf('!') + 1))
+    if (!parts || ref.r < 0 || ref.c < 0) throw REF()
+    ref[axis]++
+    if (ref.r >= 1048576 || ref.c >= 16384) throw REF()
+    const end = token.start! + token.v.length
+    result += src.slice(offset, end - parts[0].length) + parts[1] + (axis === 'c' ? colName(ref.c) : parts[2]) + parts[3] + (ref.r + 1)
+    offset = end
+  }
+  return result + src.slice(offset)
+}
+
+function parseTokens(toks: Tok[]): Node {
   let p = 0
   const peek = () => toks[p]
   const next = () => toks[p++]

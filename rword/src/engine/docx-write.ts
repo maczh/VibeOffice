@@ -1,6 +1,6 @@
 /* model → DOCX. Regenerates the main document part; every other part of the source
  * package is written back unchanged. New pictures/hyperlinks get parts/relationships. */
-import { Package, NS, formats, newPackage, xmlPart, type FormatInfo } from '@voffice/react-shared'
+import { Package, NS, formats, newPackage, parseXml, serializeXml, type FormatInfo } from '@voffice/react-shared'
 import { esc, escText } from '@voffice/react-shared'
 import {
   type Doc, type Para, type Run, type RPr, type PPr, type Table, type Block,
@@ -223,6 +223,45 @@ function stylesXml(doc: Doc): string {
 const SETTINGS_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' +
   `<w:settings ${ROOT_NS}><w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/><w:characterSpacingControl w:val="doNotCompress"/></w:settings>`
 
+function writeNumbering({ pkg, part }: WriteCtx, doc: Doc) {
+  const ids = new Set<number>()
+  for (const block of doc.blocks) {
+    const paras = isPara(block) ? [block] : block.rows.flatMap(row => row.flatMap(cell => cell.paras))
+    for (const p of paras) if (p.pPr?.numId) ids.add(p.pPr.numId)
+  }
+  if (!ids.size) return
+  const path = 'word/numbering.xml'
+  const original = pkg.has(path) ? pkg.xml(path) : null
+  const abstractIds = new Set<number>()
+  for (const child of original?.children ?? []) {
+    if (child.localName === 'num') ids.delete(Number(child.getAttributeNS(NS.w, 'numId')))
+    if (child.localName === 'abstractNum') abstractIds.add(Number(child.getAttributeNS(NS.w, 'abstractNumId')))
+  }
+  if (!ids.size) return
+  const root = original?.cloneNode(true) ?? parseXml(`<w:numbering xmlns:w="${NS.w}"/>`)
+  root.setAttribute('xmlns:w', NS.w)
+  for (const id of ids) {
+    let index = 0
+    while (abstractIds.has(index)) index++
+    abstractIds.add(index)
+    const bullet = (doc.numbering?.[id] ?? 'bullet') === 'bullet'
+    const definition = parseXml(`<w:abstractNum w:abstractNumId="${index}"><w:multiLevelType w:val="singleLevel"/>` +
+      `<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="${bullet ? 'bullet' : 'decimal'}"/>` +
+      `<w:lvlText w:val="${bullet ? '•' : '%1.'}"/><w:lvlJc w:val="left"/>` +
+      '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>')
+    const instance = parseXml(`<w:num w:numId="${id}"><w:abstractNumId w:val="${index}"/></w:num>`)
+    // Word requires all abstract definitions before the first numbering instance.
+    const first = root.children.find(child => child.localName === 'num' || child.localName === 'numIdMac')
+    if (first) first.replaceWith(definition, first.cloneNode(true))
+    else root.appendChild(definition)
+    const last = root.children.find(child => child.localName === 'numIdMac')
+    if (last) last.replaceWith(instance, last.cloneNode(true))
+    else root.appendChild(instance)
+  }
+  pkg.addPart(path, serializeXml(root), 'application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml')
+  if (!original) pkg.addRel(part, NS.rel + '/numbering', 'numbering.xml')
+}
+
 export interface WriteOpts { pkg?: Package; part?: string; format?: string }
 
 export async function writeDocx(doc: Doc, opts: WriteOpts = {}): Promise<Blob> {
@@ -232,6 +271,7 @@ export async function writeDocx(doc: Doc, opts: WriteOpts = {}): Promise<Blob> {
   const ctx: WriteCtx = { pkg, part, picId: 100, linkIds: new Map(), newImages: [] }
   const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<w:document ${ROOT_NS}><w:body>${await bodyXml(ctx, doc)}</w:body></w:document>`
   pkg.setPart(part, xml)
+  writeNumbering(ctx, doc)
   if (!opts.pkg) {
     // a brand-new document: add the styles and settings parts Word expects
     pkg.addPart('word/styles.xml', stylesXml(doc), STYLES_CT)

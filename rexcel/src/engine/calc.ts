@@ -6,7 +6,7 @@ interface FCell { key: string; sheet: number; r: number; c: number; ast: ReturnT
 
 function sheetIndex(wb: Workbook, name?: string, fallback = 0): number {
   if (!name) return fallback
-  const i = wb.sheets.findIndex((s) => s.name === name)
+  const i = wb.sheets.findIndex((s) => s.name.toLowerCase() === name.toLowerCase())
   return i >= 0 ? i : fallback
 }
 

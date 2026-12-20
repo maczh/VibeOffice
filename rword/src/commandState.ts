@@ -60,20 +60,13 @@ export interface CommandState {
   showMarks: boolean
   /** the document map shows (the original's `A.opts.docMap`) */
   docMap: boolean
-  /** the reviewing pane shows (the original's `!L.$('#revpane').hidden`) */
-  reviewingPane: boolean
-  /** the outline shows the first line only (the original's `L.outline.firstLine`) */
-  outlineFirstLine: boolean
-  /** the outline hides the text formatting (the original's `L.outline.plain`) */
-  outlinePlain: boolean
-  /** the table drawing tool (the original's `L.tables.tool`) */
-  tableTool: string
-  /** the object selection mode is on (the original's `A.selectObjectsMode`) */
-  selectObjects: boolean
-  /** the format painter is armed (the original's `A.painter.on`) */
-  painterOn: boolean
-  /** the highlighter is armed (the original's `A.highlighter.on`) */
-  highlighterOn: boolean
+  reviewingPane?: boolean
+  outlineFirstLine?: boolean
+  outlinePlain?: boolean
+  tableTool?: string
+  selectObjects?: boolean
+  painterOn?: boolean
+  highlighterOn?: boolean
   /** which toolbars show (the original's `A.tbShown`) */
   toolbars: Record<string, boolean>
 }
@@ -82,6 +75,33 @@ export interface CommandState {
  *
  * `canEdit` covers every command that changes the document; the rest need a
  * selection, a table, an object, the header and footer, or a data source. */
+export function selectionState(surfaces: HTMLDivElement[], selectedImageKey?: string) {
+  const selection = surfaces.length ? window.getSelection() : null
+  const anchor = selection?.anchorNode
+  const inside = !!anchor && surfaces.some(surface => surface?.contains(anchor))
+  const el = inside ? (anchor instanceof Element ? anchor : anchor.parentElement) : null
+  const para = el?.closest<HTMLElement>('.p')
+  const style = para && getComputedStyle(para)
+  const alignment = style?.textAlign
+  const align: CommandState['align'] = alignment === 'right' || alignment === 'center' || alignment === 'justify' ? alignment : 'left'
+  const range = inside && selection?.rangeCount ? selection.getRangeAt(0) : null
+  const selected = range && range.startContainer === range.endContainer && range.endOffset === range.startOffset + 1
+    ? range.startContainer.childNodes[range.startOffset] : null
+  const imgSel = selected?.nodeName === 'IMG' || Boolean(selectedImageKey)
+  return {
+    id: para?.dataset.id, align, hasSel: inside && !selection?.isCollapsed,
+    inTable: !!el?.closest('td,th'), imgSel, objSel: imgSel, wordartSel: !!el?.closest('[data-wordart]'),
+    bold: inside && document.queryCommandState('bold'), italic: inside && document.queryCommandState('italic'),
+    underline: inside && document.queryCommandState('underline'),
+  }
+}
+
+type HistoryState = Pick<CommandState, 'canUndo' | 'canRedo' | 'view' | 'readOnly'>
+
+export function historyEnabled(id: 'undo' | 'redo', s: HistoryState): boolean {
+  return !s.readOnly && !isReading(s) && (id === 'undo' ? s.canUndo : s.canRedo)
+}
+
 export function commandEnabled(id: string, s: CommandState): boolean {
   switch (id) {
     /* the document itself */
@@ -89,13 +109,12 @@ export function commandEnabled(id: string, s: CommandState): boolean {
     case 'saveAs':
     case 'saveWeb':
     case 'hfFormatPageNum':
-      return true
+      return s.canEdit
 
     /* the undo history */
     case 'undo':
-      return s.canUndo && !isReading(s)
     case 'redo':
-      return s.canRedo && !isReading(s)
+      return historyEnabled(id, s)
 
     /* cutting and copying */
     case 'cut':
@@ -112,13 +131,13 @@ export function commandEnabled(id: string, s: CommandState): boolean {
 
     /* the view */
     case 'replace':
-      return !isReading(s)
+      return s.canEdit
     case 'links':
       return false
     case 'editObject':
       return s.wordartSel
     case 'insertComment':
-      return !isReading(s)
+      return s.canEdit
 
     /* inserting content */
     case 'insertClipArt':
@@ -166,7 +185,7 @@ export function commandEnabled(id: string, s: CommandState): boolean {
 
     /* the reviewing toolbar */
     case 'trackChanges':
-      return !s.readOnly
+      return s.canEdit
     case 'reviewingPane':
     case 'prevChange':
     case 'nextChange':
@@ -185,6 +204,19 @@ export function commandEnabled(id: string, s: CommandState): boolean {
     case 'drawTable':
     case 'eraser':
       return s.canEdit
+    case 'insertTable':
+    case 'bulletsDlg':
+    case 'insertSymbol':
+      return s.canEdit
+    case 'insertCells':
+    case 'deleteCells':
+    case 'rowAbove':
+    case 'rowBelow':
+    case 'colLeft':
+    case 'colRight':
+    case 'deleteRows':
+    case 'deleteCols':
+    case 'deleteTable':
     case 'mergeCells':
       return s.canEdit && s.inTable
     case 'splitCells':
@@ -204,9 +236,9 @@ export function commandEnabled(id: string, s: CommandState): boolean {
     case 'hfPrev':
     case 'hfNext':
     case 'hfClose':
-      return s.hfOnly
+      return s.hfOnly && (id === 'hfClose' || s.canEdit)
     case 'hfLinkPrev':
-      return s.hfOnly
+      return s.hfOnly && s.canEdit
     case 'pageSetup':
       return true
 
@@ -235,13 +267,13 @@ export function commandEnabled(id: string, s: CommandState): boolean {
     case 'picLessBright':
     case 'picCrop':
     case 'picReset':
-      return s.imgSel
+      return s.canEdit && s.imgSel
     case 'picRotate':
     case 'fillColor':
     case 'lineColor':
       return s.canEdit && s.objSel
     case 'formatObject':
-      return s.objSel
+      return s.canEdit && s.objSel
     case 'wordartEdit':
     case 'wordartGallery':
       return s.canEdit && s.wordartSel
@@ -257,12 +289,12 @@ export function commandEnabled(id: string, s: CommandState): boolean {
  *
  * `undefined` means the command has no `checked` predicate, so the original
  * leaves `aria-pressed` off it. */
-export function commandChecked(id: string, s: CommandState): boolean | undefined {
+export function viewChecked(id: string, s: Pick<CommandState, 'view' | 'docMap' | 'showMarks' | 'trackChanges'>): boolean | undefined {
   switch (id) {
     case 'printPreview':
       return s.view === 'preview'
-    case 'painter':
-      return s.painterOn
+    case 'trackChanges':
+      return s.trackChanges
     case 'docMap':
       return s.docMap
     case 'showMarks':
@@ -277,6 +309,13 @@ export function commandChecked(id: string, s: CommandState): boolean | undefined
       return s.view === 'print'
     case 'viewOutline':
       return s.view === 'outline'
+  }
+}
+
+export function commandChecked(id: string, s: CommandState): boolean | undefined {
+  switch (id) {
+    case 'painter':
+      return s.painterOn
     case 'bold':
       return s.bold
     case 'italic':
@@ -298,17 +337,15 @@ export function commandChecked(id: string, s: CommandState): boolean | undefined
     case 'highlightBtn':
       return s.highlighterOn
     case 'drawTable':
-      return s.tableTool === 'draw'
+      return s.tableTool === undefined ? undefined : s.tableTool === 'draw'
     case 'eraser':
-      return s.tableTool === 'erase'
-    case 'trackChanges':
-      return s.trackChanges
+      return s.tableTool === undefined ? undefined : s.tableTool === 'erase'
     case 'reviewingPane':
       return s.reviewingPane
     case 'olFirstLine':
       return s.outlineFirstLine
     case 'olFormatting':
-      return !s.outlinePlain
+      return s.outlinePlain === undefined ? undefined : !s.outlinePlain
     case 'hfShowText':
       return s.hfShowText
     case 'hfLinkPrev':
@@ -319,7 +356,7 @@ export function commandChecked(id: string, s: CommandState): boolean | undefined
       return s.selectObjects
     default:
       if (id.startsWith('tb_')) return !!s.toolbars[id.slice(3)]
-      return undefined
+      return viewChecked(id, s)
   }
 }
 
@@ -327,10 +364,10 @@ export function commandChecked(id: string, s: CommandState): boolean | undefined
  *  an unset alignment counts as left, and `both` also answers to `distribute`. */
 function alignIs(jc: string, value: string): boolean {
   if (jc === 'left') return value === 'left' || value === 'start'
-  if (jc === 'both') return value === 'both' || value === 'distribute'
+  if (jc === 'both') return value === 'justify' || value === 'both' || value === 'distribute'
   return value === jc
 }
 
-function isReading(s: CommandState): boolean {
+function isReading(s: Pick<CommandState, 'view'>): boolean {
   return s.view === 'reading' || s.view === 'preview'
 }

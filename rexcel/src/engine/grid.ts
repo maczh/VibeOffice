@@ -25,12 +25,8 @@ export function cellRect(layout: Layout, sheet: Sheet, r: number, c: number): { 
 }
 
 export function pointToCell(layout: Layout, x: number, y: number): { r: number; c: number } | null {
-  if (x < HDR_W || y < HDR_H) return null
-  let c = 0
-  while (c < layout.nw && layout.xs[c + 1] < x) c++
-  let r = 0
-  while (r < layout.nh && layout.ys[r + 1] < y) r++
-  return { r, c }
+  if (x < HDR_W || y < HDR_H || x >= layout.xs[layout.nw] || y >= layout.ys[layout.nh]) return null
+  return { c: lowerBound(layout.xs, Math.floor(x) + 1) - 1, r: lowerBound(layout.ys, Math.floor(y) + 1) - 1 }
 }
 
 export interface DrawState {
@@ -58,8 +54,8 @@ export function drawGrid(canvas: HTMLCanvasElement, st: DrawState): void {
   ctx.setTransform(dpr * st.zoom, 0, 0, dpr * st.zoom, 0, 0)
   ctx.clearRect(0, 0, W / st.zoom, H / st.zoom)
   const { layout, sheet, wb, sel } = st
-  const ox = HDR_W - st.scrollX
-  const oy = HDR_H - st.scrollY
+  const ox = -st.scrollX
+  const oy = -st.scrollY
   const vw = W / st.zoom, vh = H / st.zoom
 
   const gridLine = css('--sheet-grid', '#c0c0c0')
@@ -134,6 +130,44 @@ export function drawGrid(canvas: HTMLCanvasElement, st: DrawState): void {
   ctx.strokeRect(ar.x + 1, ar.y + 1, ar.w - 2, ar.h - 2)
 
   ctx.restore()
+
+  const frozen = sheet.frozen
+  if (frozen && (frozen.rows || frozen.cols)) {
+    const fr = Math.max(0, Math.min(layout.nh, frozen.rows))
+    const fc = Math.max(0, Math.min(layout.nw, frozen.cols))
+    const rows = new Set<number>(), cols = new Set<number>()
+    for (let r = 0; r < fr; r++) rows.add(r)
+    for (let r = r0; r <= r1; r++) rows.add(r)
+    for (let c = 0; c < fc; c++) cols.add(c)
+    for (let c = c0; c <= c1; c++) cols.add(c)
+    ctx.save()
+    ctx.beginPath(); ctx.rect(HDR_W, HDR_H, vw - HDR_W, vh - HDR_H); ctx.clip()
+    ctx.textBaseline = 'middle'
+    for (const r of rows) for (const c of cols) {
+      if (r >= fr && c >= fc) continue
+      const rect = cellRect(layout, sheet, r, c)
+      const x = (c < fc ? rect.x : rect.x + ox), y = (r < fr ? rect.y : rect.y + oy)
+      const cell = sheet.cells.get(addr(r, c))
+      const style = cell?.s != null ? wb.styles[cell.s] : undefined
+      if (style?.fill) { ctx.fillStyle = style.fill; ctx.fillRect(x, y, rect.w, rect.h) }
+      if (st.showGrid) { ctx.strokeStyle = gridLine; ctx.lineWidth = 1 / st.zoom; ctx.strokeRect(x + 0.5, y + 0.5, rect.w, rect.h) }
+      if (cell && cell.v != null && cell.v !== '') {
+        const f = style?.font, size = f?.size || 11
+        ctx.font = `${f?.italic ? 'italic ' : ''}${f?.bold ? 'bold ' : ''}${size}px ${f?.name || 'Calibri'}, Carlito, sans-serif`
+        ctx.fillStyle = f?.color || css('--ink', '#000')
+        const text = cell.t === 'e' ? String(cell.v) : formatValue(cell.v, style?.numFmt)
+        const align = style?.align?.h || (typeof cell.v === 'number' ? 'right' : 'left')
+        const pad = 3; let tx = x + pad; ctx.textAlign = 'left'
+        if (align === 'right') { tx = x + rect.w - pad; ctx.textAlign = 'right' }
+        else if (align === 'center') { tx = x + rect.w / 2; ctx.textAlign = 'center' }
+        ctx.save(); ctx.beginPath(); ctx.rect(x, y, rect.w, rect.h); ctx.clip(); ctx.fillText(text, tx, y + rect.h / 2); ctx.restore()
+      }
+    }
+    ctx.strokeStyle = hdrLine; ctx.lineWidth = 1 / st.zoom
+    if (fc) { const x = layout.xs[fc]; ctx.beginPath(); ctx.moveTo(x, HDR_H); ctx.lineTo(x, vh); ctx.stroke() }
+    if (fr) { const y = layout.ys[fr]; ctx.beginPath(); ctx.moveTo(HDR_W, y); ctx.lineTo(vw, y); ctx.stroke() }
+    ctx.restore()
+  }
 
   // headers
   ctx.save()

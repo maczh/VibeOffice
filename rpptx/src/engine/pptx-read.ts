@@ -78,13 +78,62 @@ function readFillLine(spPr: El | undefined): { fill: Shape['fill']; line: Shape[
   return { fill, line }
 }
 
-function readShape(el: El, pkg: Package, part: string): Shape | null {
+function readPlaceholder(el: El | undefined): Shape['placeholder'] {
+  const nvPr = el && kid(el, 'nvPr')
+  const ph = nvPr && kid(nvPr, 'ph')
+  if (!ph) return undefined
+  const type = at(ph, 'type') || 'obj'
+  const idx = at(ph, 'idx')
+  return idx === null ? { type } : { type, idx: +idx }
+}
+
+type Geometry = ReturnType<typeof readXfrm>
+
+function layoutGeometry(pkg: Package, slide: string, cache: Map<string, Map<number, Geometry>>) {
+  function related(part: string, kind: string) {
+    const target = pkg.relsOf(part).find(r => r.type.endsWith('/' + kind))?.target
+    if (!target) return
+    const path = target.startsWith('/') ? target.slice(1) : resolve(part, target)
+    if (pkg.has(path)) return path
+  }
+  function placeholders(part: string) {
+    const content = kid(pkg.xml(part), 'cSld')
+    const tree = content && kid(content, 'spTree')
+    return (tree?.children ?? []).flatMap(el => {
+      const ph = readPlaceholder(kid(el, 'nvSpPr') ?? kid(el, 'nvPicPr'))
+      const props = kid(el, 'spPr')
+      return ph ? [{ ph, geometry: props && kid(props, 'xfrm') ? readXfrm(props) : undefined }] : []
+    })
+  }
+  const layout = related(slide, 'slideLayout')
+  if (!layout) return
+  const cached = cache.get(layout)
+  if (cached) return cached
+  const master = related(layout, 'slideMaster')
+  const parents = master ? placeholders(master) : []
+  const result = new Map<number, Geometry>()
+  for (const { ph, geometry } of placeholders(layout)) {
+    // Slides match layouts by index; layouts match masters by role.
+    const role = ph.type === 'ctrTitle' ? 'title' : ['obj', 'subTitle'].includes(ph.type) ? 'body' : ph.type
+    const base = geometry ?? parents.find(p => p.ph.type === role)?.geometry
+    if (base) result.set(ph.idx ?? 0, base)
+  }
+  cache.set(layout, result)
+  return result
+}
+
+function readShape(el: El, pkg: Package, part: string, layout?: Map<number, Geometry>): Shape | null {
   const tag = el.localName
   const nv = kid(el, 'nvSpPr') || kid(el, 'nvPicPr') || kid(el, 'nvCxnSpPr') || kid(el, 'nvGraphicFramePr')
   const cNvPr = nv && kid(nv, 'cNvPr')
   const name = at(cNvPr, 'name') || ''
   const spPr = kid(el, 'spPr')
+  const placeholder = readPlaceholder(nv)
   const geo = readXfrm(spPr)
+  if (placeholder && !(spPr && kid(spPr, 'xfrm'))) {
+    placeholder.inherited = layout?.get(placeholder.idx ?? 0) ?? { ...geo }
+    Object.assign(geo, placeholder.inherited)
+  }
   if (tag === 'pic') {
     const blip = deep(el, 'blip')
     const rId = blip ? (blip.getAttributeNS(R, 'embed') || at(blip, 'r:embed') || '') : ''
@@ -99,7 +148,7 @@ function readShape(el: El, pkg: Package, part: string): Shape | null {
         image = { part: target, rId, url: URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime })) }
       }
     }
-    return { id: uid('sh'), kind: 'pic', ...geo, image, name }
+    return { id: uid('sh'), kind: 'pic', ...geo, image, name, placeholder }
   }
   if (tag === 'sp' || tag === 'cxnSp') {
     const prst = spPr && kid(spPr, 'prstGeom')
@@ -107,7 +156,7 @@ function readShape(el: El, pkg: Package, part: string): Shape | null {
     const shape: Shape = {
       id: uid('sh'), kind: tag === 'cxnSp' ? 'cxnSp' : 'sp', ...geo,
       preset: at(prst, 'prst') || (tag === 'cxnSp' ? 'line' : 'rect'),
-      fill, line, name,
+      fill, line, name, placeholder,
       text: readText(kid(el, 'txBody')),
     }
     return shape
@@ -137,6 +186,7 @@ export async function readPptx(bytes: Uint8Array | ArrayBuffer): Promise<PptxRea
   const sldIdLst = kid(presRoot, 'sldIdLst')
   const slideParts: string[] = []
   const ids = sldIdLst ? kids(sldIdLst, 'sldId') : []
+  const layouts = new Map<string, Map<number, Geometry>>()
   for (const sid of ids) {
     const rid = sid.getAttributeNS(R, 'id') || at(sid, 'r:id') || ''
     const rel = rels.find((r) => r.id === rid)
@@ -152,9 +202,10 @@ export async function readPptx(bytes: Uint8Array | ArrayBuffer): Promise<PptxRea
       const bgFill = bg && deep(bg, 'srgbClr')
       if (bgFill) slide.background = ('#' + at(bgFill, 'val')).toLowerCase()
       const spTree = cSld && kid(cSld, 'spTree')
+      const layout = layoutGeometry(pkg, part, layouts)
       if (spTree) for (const child of spTree.children) {
         if (['sp', 'pic', 'cxnSp', 'graphicFrame'].includes(child.localName)) {
-          const sh = readShape(child, pkg, part)
+          const sh = readShape(child, pkg, part, layout)
           if (sh) slide.shapes.push(sh)
         }
       }

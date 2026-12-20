@@ -1,34 +1,315 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { ContextMenu, Dialog, ErrorBoundary, MenuBar, OnlineDialog, Ribbon, StatusBar, Toolbar, downloadBlob, fetchOnline, saveOnline, useDirtyGuard, type MenuDef, type OfficeApi, type OfficeProps, type OpenInput, type SaveTarget, type Package } from '@voffice/react-shared'
-import { addr, getCell, newSheet, newWorkbook, recalc, setCell, type Workbook } from './engine'
-import { readXlsx, writeXlsx } from './engine'
+import {
+  ContextMenu, Dialog, ErrorBoundary, MenuBar, OnlineDialog, Ribbon, StatusBar, Toolbar,
+  downloadBlob, fetchOnline, saveOnline, useDirtyGuard, useI18n,
+  type MenuDef, type OfficeApi, type OfficeProps, type OpenInput, type SaveTarget, type Package,
+} from '@voffice/react-shared'
+import {
+  addr, cloneWorkbook, getCell, newSheet, newWorkbook, normSel, parseAddr, parseCsv, readXlsx,
+  recalc, setCell, shiftFormula, styleIndex, writeXlsx, type Cell, type Sheet, type Workbook,
+} from './engine'
+import { SheetGrid, origin } from './SheetGrid'
 import '../../rshared/src/style.css'
+
 export type { OfficeApi, OfficeProps, OpenInput, SaveTarget }
-export interface RExcelProps extends OfficeProps { onReady?: () => void; onChange?: (dirty: boolean) => void; onSave?: (blob: Blob, name: string) => void; onError?: (error: Error) => void }
-function workbookText(wb: Workbook): string { const sheet = wb.sheets[wb.active]; return [...sheet.cells.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, cell]) => `${key}\t${cell.f ? '=' + cell.f : String(cell.v ?? '')}`).join('\n') }
-function workbookFromText(value: string): Workbook { const wb = newWorkbook(); const sheet = wb.sheets[0]; value.split(/\r?\n/).forEach((line, row) => line.split('\t').forEach((part, col) => { if (part.startsWith('=')) setCell(sheet, row, col, { f: part.slice(1) }); else if (part !== '') { const num = Number(part); setCell(sheet, row, col, Number.isFinite(num) && part.trim() !== '' ? { v: num, t: 'n' } : { v: part, t: 's' }) } })); recalc(wb); return wb }
-export const RExcel = forwardRef<OfficeApi, RExcelProps>(function RExcel({ src, fileName = 'Book1.xlsx', readonly, onReady, onChange, onSave, onError }, ref) {
-  const [name, setName] = useState(fileName); const [dirty, setDirty] = useState(false); const [busy, setBusy] = useState(''); const [text, setText] = useState(''); const [context, setContext] = useState<{ x: number; y: number } | null>(null); const [dialog, setDialog] = useState<'open' | 'save' | 'about' | null>(null)
-  const wbRef = useRef<Workbook>(newWorkbook()); const pkgRef = useRef<Package | null>(null); const partsRef = useRef<string[]>([]); const sourceRef = useRef<OpenInput | null>(null)
-  const history = useRef<string[]>([]); const future = useRef<string[]>([])
-  const mark = (value: boolean) => { setDirty(value); onChange?.(value) }
+export interface RExcelProps extends OfficeProps {
+  onReady?: () => void
+  onChange?: (dirty: boolean) => void
+  onSave?: (blob: Blob, name: string) => void
+  onError?: (error: Error) => void
+}
+
+function inputCell(value: string, s?: number): Cell {
+  if (!value) return { s }
+  if (value.startsWith('=') && value.length > 1) return { s, f: value.slice(1) }
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(+value)) return { s, t: 'n', v: +value }
+  return { s, t: 's', v: value }
+}
+
+function insertDimension(sheet: Sheet, axis: 'r' | 'c', index: number) {
+  const shift = (n: number) => n >= index ? n + 1 : n
+  const moved = new Map<string, Cell>()
+  for (const [key, cell] of sheet.cells) {
+    const pos = parseAddr(key)!
+    pos[axis] = shift(pos[axis])
+    moved.set(addr(pos.r, pos.c), cell)
+  }
+  sheet.cells = moved
+  const sizes = axis === 'r' ? 'rowHeights' : 'colWidths'
+  sheet[sizes] = new Map(Array.from(sheet[sizes], ([i, size]) => [shift(i), size]))
+  for (const m of sheet.merges) {
+    if (axis === 'r') { m.r1 = shift(m.r1); m.r2 = shift(m.r2) }
+    else { m.c1 = shift(m.c1); m.c2 = shift(m.c2) }
+  }
+}
+
+export const RExcel = forwardRef<OfficeApi, RExcelProps>(function RExcel(
+  { src, fileName = 'Book1.xlsx', readonly = false, onReady, onChange, onSave, onError }, ref,
+) {
+  const { t } = useI18n()
+  const [name, setName] = useState(fileName)
+  const [wb, setWorkbook] = useState(newWorkbook)
+  const [saved, setSaved] = useState(wb.sheets)
+  const [cursor, select] = useState(origin)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [showGrid, setShowGrid] = useState(true)
+  const [zoom, setZoom] = useState(1)
+  const [context, setContext] = useState<{ x: number; y: number } | null>(null)
+  const [dialog, setDialog] = useState<'open' | 'save' | 'about' | null>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const pkg = useRef<Package | null>(null)
+  const parts = useRef<string[]>([])
+  const source = useRef<OpenInput | null>(null)
+  const history = useRef<Workbook[]>([])
+  const future = useRef<Workbook[]>([])
+  const dirty = wb.sheets !== saved
+  const locked = readonly || busy
+  const sheet = wb.sheets[wb.active]
+  const { r, c } = cursor
+  const cell = getCell(sheet, r, c)
+  const cellStyle = wb.styles[cell?.s ?? 0]
   useDirtyGuard(dirty)
-  const open = async (input: OpenInput, requestedName?: string): Promise<void> => { try { setBusy('Opening…'); const file = input instanceof Blob ? { blob: input, name: requestedName ?? (input instanceof File ? input.name : 'Book1.xlsx') } : await fetchOnline(typeof input === 'string' ? { kind: 'http', url: input } : input); const result = await readXlsx(new Uint8Array(await file.blob.arrayBuffer())); wbRef.current = result.wb; pkgRef.current = result.pkg; partsRef.current = result.sheetParts; sourceRef.current = input; setText(workbookText(result.wb)); setName(file.name); mark(false); onReady?.() } catch (error) { onError?.(error instanceof Error ? error : new Error(String(error))) } finally { setBusy('') } }
-  const getBlob = async (): Promise<Blob> => writeXlsx(wbRef.current, { pkg: pkgRef.current ?? undefined, sheetParts: partsRef.current, format: 'xlsx' })
-  const saveAs = async (requestedName = name): Promise<Blob> => { const blob = await getBlob(); const output = /\.[a-z0-9]+$/i.test(requestedName) ? requestedName : `${requestedName}.xlsx`; downloadBlob(blob, output); mark(false); return blob }
-  const save = async (): Promise<void> => { const blob = await getBlob(); const source = sourceRef.current; if (source && typeof source !== 'string' && 'kind' in source && source.kind !== 'http') await saveOnline(source as SaveTarget, blob, name); else onSave?.(blob, name); mark(false) }
-  const newDocument = () => { wbRef.current = newWorkbook(); pkgRef.current = null; partsRef.current = []; sourceRef.current = null; history.current = []; future.current = []; setText(''); setName('Book1.xlsx'); mark(false) }
-  useImperativeHandle(ref, () => ({ open, newDocument, getBlob, save, saveAs, saveTo: async (target, requestedName) => saveOnline(target, await getBlob(), requestedName ?? name), get name() { return name }, get dirty() { return dirty } }), [name, dirty, text])
-  useEffect(() => { if (src) void open(src) }, [])
-  useEffect(() => { const onKey = (event: KeyboardEvent) => { if (!(event.ctrlKey || event.metaKey)) return; const key = event.key.toLowerCase(); if (key === 's') { event.preventDefault(); void save() } else if (key === 'z') { event.preventDefault(); event.shiftKey ? redo() : undo() } else if (key === 'y') { event.preventDefault(); redo() } else if (key === 'n') { event.preventDefault(); newDocument() } else if (key === 'o') { event.preventDefault(); document.querySelector<HTMLInputElement>('#rexcel-file')?.click() } }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey) }, [text, name, dirty])
-  const updateText = (value: string) => { if (value !== text) { history.current.push(text); future.current = []; if (history.current.length > 50) history.current.shift() }; setText(value); wbRef.current = workbookFromText(value); mark(true) }
-  const undo = () => { const previous = history.current.pop(); if (previous === undefined) return; future.current.push(text); setText(previous); wbRef.current = workbookFromText(previous); mark(true) }
-  const redo = () => { const next = future.current.pop(); if (next === undefined) return; history.current.push(text); setText(next); wbRef.current = workbookFromText(next); mark(true) }
-  const addSheet = () => { const sheet = newSheet(`Sheet${wbRef.current.sheets.length + 1}`); wbRef.current.sheets.push(sheet); mark(true) }
-  const insertRows = () => updateText(`\n${text}`)
-  const insertCols = () => updateText(text.split(/\r?\n/).map((line) => `\t${line}`).join('\n'))
-  const menus: MenuDef[] = [{ label: 'File', items: [{ label: 'New', run: newDocument }, { label: 'Open…', run: () => document.querySelector<HTMLInputElement>('#rexcel-file')?.click() }, { sep: true, label: '' }, { label: 'Save', run: save }, { label: 'Save As…', run: async () => { await saveAs() } }, { label: 'Print…', run: () => window.print() }] }, { label: 'Edit', items: [{ label: 'Undo', disabled: true }, { label: 'Redo', disabled: true }, { sep: true, label: '' }, { label: 'Clear Contents', run: () => updateText('') }] }, { label: 'View', items: [{ label: 'Gridlines', checked: true }, { label: 'Zoom In' }, { label: 'Zoom Out' }] }, { label: 'Insert', items: [{ label: 'Rows' }, { label: 'Columns' }, { label: 'Sheet' }] }, { label: 'Format', items: [{ label: 'Bold' }, { label: 'Italic' }, { label: 'Currency' }] }, { label: 'Data', items: [{ label: 'Sort Ascending' }, { label: 'Sort Descending' }] }, { label: 'Help', items: [{ label: 'About Ledger' }] }]
-  const tools = [{ id: 'new', label: 'New', run: newDocument }, { id: 'open', label: 'Open', run: () => document.querySelector<HTMLInputElement>('#rexcel-file')?.click() }, { id: 'online-open', label: 'Online Open', run: () => setDialog('open') }, { id: 'save', label: 'Save', run: save }, { id: 'undo', label: 'Undo', run: undo }, { id: 'redo', label: 'Redo', run: redo }, { id: 'online-save', label: 'Online Save', run: () => setDialog('save') }, { id: 'about', label: 'About', run: () => setDialog('about') }, { id: 'rows', label: 'Insert Rows', run: insertRows }, { id: 'cols', label: 'Insert Columns', run: insertCols }, { id: 'sheet', label: 'New Sheet', run: addSheet }, { id: 'print', label: 'Print', run: () => window.print() }]
-  return <ErrorBoundary><div className="vo-office"><div className="vo-title">Ledger — {name}{dirty ? ' *' : ''}</div><input id="rexcel-file" hidden type="file" accept=".xlsx,.xlsm,.xltx,.xltm,.csv,.txt" onChange={(event) => { const file = event.target.files?.[0]; if (file) void open(file) }} /><MenuBar menus={menus} /><Toolbar items={tools} /><Ribbon tabs={[{ id: 'home', label: 'Home', items: tools }, { id: 'insert', label: 'Insert', items: [{ id: 'rows', label: 'Rows' }, { id: 'cols', label: 'Columns' }, { id: 'sheet', label: 'Sheet' }] }, { id: 'data', label: 'Data', items: [{ id: 'asc', label: 'A→Z' }, { id: 'desc', label: 'Z→A' }] }]} /><main className="vo-editor"><textarea readOnly={readonly} value={text} onContextMenu={(event) => { event.preventDefault(); setContext({ x: event.clientX, y: event.clientY }) }} onChange={(event) => updateText(event.target.value)} aria-label="Spreadsheet editor" /></main><StatusBar>{busy || 'Ready'}</StatusBar>{context && <ContextMenu x={context.x} y={context.y} onClose={() => setContext(null)} items={[{ label: 'Cut', run: () => { void document.execCommand('cut') } }, { label: 'Copy', run: () => { void document.execCommand('copy') } }, { label: 'Paste', run: () => { void document.execCommand('paste') } }, { sep: true, label: '' }, { label: 'Clear Contents', run: () => updateText('') }, { label: 'Insert Rows', disabled: true }, { label: 'Insert Columns', disabled: true }]} />}{dialog === 'open' && <OnlineDialog mode="open" onClose={() => setDialog(null)} onSubmit={(url) => { setDialog(null); void open(url) }} />}{dialog === 'save' && <OnlineDialog mode="save" fileName={name} onClose={() => setDialog(null)} onSubmit={(url) => { setDialog(null); void saveOnline({ kind: 'presigned', url, putUrl: url }, getBlob(), name) }} />}{dialog === 'about' && <Dialog title="About Ledger" onClose={() => setDialog(null)}><p>Ledger is the VibeOffice spreadsheet editor.</p></Dialog>}</div></ErrorBoundary>
+  useEffect(() => { onChange?.(dirty) }, [dirty])
+
+  function reset(book: Workbook, filename: string, input: OpenInput | null, original: Package | null, sheetParts: string[]) {
+    source.current = input
+    pkg.current = original
+    parts.current = sheetParts
+    history.current = []
+    future.current = []
+    setWorkbook(book)
+    setSaved(book.sheets)
+    select(origin)
+    setName(filename)
+    setMessage('')
+  }
+
+  async function open(input: OpenInput, requestedName?: string) {
+    try {
+      setBusy(true)
+      const file = input instanceof Blob
+        ? { blob: input, name: requestedName ?? (input instanceof File ? input.name : 'Book1.xlsx') }
+        : await fetchOnline(typeof input === 'string' ? { kind: 'http', url: input } : input)
+      const filename = requestedName ?? file.name
+      if (/\.(csv|txt|tsv)$/i.test(filename)) {
+        const book = parseCsv(await file.blob.text(), /\.csv$/i.test(filename) ? ',' : '\t')
+        reset(book, filename.replace(/\.[^.]+$/, '.xlsx'), null, null, [])
+      } else {
+        const result = await readXlsx(new Uint8Array(await file.blob.arrayBuffer()))
+        recalc(result.wb)
+        reset(result.wb, filename, input, result.pkg, result.sheetParts)
+      }
+      onReady?.()
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error))
+      setMessage(failure.message)
+      onError?.(failure)
+    } finally { setBusy(false) }
+  }
+
+  const getBlob = () => writeXlsx(wb, { pkg: pkg.current ?? undefined, sheetParts: parts.current, format: name.split('.').pop()?.toLowerCase() })
+  async function saveAs(requestedName = name) {
+    const blob = await getBlob()
+    downloadBlob(blob, /\.[a-z0-9]+$/i.test(requestedName) ? requestedName : `${requestedName}.xlsx`)
+    setSaved(wb.sheets)
+    return blob
+  }
+  async function save() {
+    const target = source.current
+    const blob = await getBlob()
+    if (target && typeof target !== 'string' && target.kind && target.kind !== 'http') await saveOnline(target, blob, name)
+    else (onSave ?? downloadBlob)(blob, name)
+    setSaved(wb.sheets)
+  }
+  const newDocument = () => reset(newWorkbook(), 'Book1.xlsx', null, null, [])
+  const confirmReplace = () => !dirty || window.confirm(t('Discard unsaved changes in {0}?', name))
+  const create = () => { if (confirmReplace()) newDocument() }
+  const browse = () => picker.current?.click()
+  useImperativeHandle(ref, () => ({ open, newDocument, getBlob, save, saveAs, name, dirty,
+    saveTo: async (target, filename) => saveOnline(target, await getBlob(), filename ?? name),
+  }))
+  const loaded = useRef<OpenInput | undefined>(undefined)
+  useEffect(() => {
+    if (src && src !== loaded.current) { loaded.current = src; void open(src) }
+  }, [src])
+
+  function change(apply: (next: Workbook, sheet: Sheet) => void, continuing = false) {
+    if (locked) return
+    const next = cloneWorkbook(wb)
+    apply(next, next.sheets[next.active])
+    recalc(next)
+    if (!continuing || wb.sheets === saved) {
+      history.current.push(wb)
+      if (history.current.length > 50) history.current.shift()
+    }
+    future.current = []
+    setMessage('')
+    setWorkbook(next)
+  }
+
+  function restore(from: Workbook[], to: Workbook[]) {
+    if (locked) return
+    const next = from.pop()
+    if (!next) return
+    to.push(wb)
+    setWorkbook(next)
+    select(origin)
+  }
+  const undo = () => restore(history.current, future.current)
+  const redo = () => restore(future.current, history.current)
+  const edit = (value: string, continuing: boolean) => change((_, target) => {
+    value.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').forEach((line, row) => {
+      line.split('\t').forEach((part, col) => {
+        const style = getCell(target, r + row, c + col)?.s
+        setCell(target, r + row, c + col, inputCell(part, style))
+      })
+    })
+  }, continuing)
+  const range = normSel(cursor)
+  const clear = () => change((_, target) => {
+    for (const [key, cell] of target.cells) {
+      const pos = parseAddr(key)!
+      if (pos.r >= range.r1 && pos.r <= range.r2 && pos.c >= range.c1 && pos.c <= range.c2) {
+        setCell(target, pos.r, pos.c, { s: cell.s })
+      }
+    }
+  })
+  function copy() {
+    const lines: string[] = []
+    for (let row = range.r1; row <= range.r2; row++) {
+      const values: string[] = []
+      for (let col = range.c1; col <= range.c2; col++) {
+        values.push(String(getCell(sheet, row, col)?.v ?? ''))
+      }
+      lines.push(values.join('\t'))
+    }
+    return lines.join('\n')
+  }
+  function switchSheet(active: number) {
+    setWorkbook({ ...wb, active })
+    select(origin)
+  }
+  function addSheet() {
+    change(next => {
+      let n = next.sheets.length + 1
+      while (next.sheets.some(s => s.name.toLowerCase() === `sheet${n}`)) n++
+      next.active = next.sheets.push(newSheet(`Sheet${n}`)) - 1
+    })
+    select(origin)
+  }
+  function insert(axis: 'r' | 'c') {
+    const last = axis === 'r' ? 1048575 : 16383
+    if (Array.from(sheet.cells.keys()).some(key => parseAddr(key)![axis] >= last) ||
+        sheet.merges.some(m => (axis === 'r' ? m.r2 : m.c2) >= last)) {
+      setMessage(t('There is no room to shift cells at the edge of the worksheet.'))
+      return
+    }
+    try {
+      change((next, target) => {
+        for (const owner of next.sheets) {
+          for (const cell of owner.cells.values()) {
+            if (cell.f != null) cell.f = shiftFormula(cell.f, owner.name, target.name, axis, cursor[axis])
+          }
+        }
+        insertDimension(target, axis, cursor[axis])
+      })
+    } catch {
+      setMessage(t('Cannot insert rows or columns without updating formula references.'))
+    }
+  }
+  function format(key: 'bold' | 'italic' | 'currency') {
+    change((next, target) => {
+      const style = key === 'currency'
+        ? { ...cellStyle, numFmt: '$#,##0.00' }
+        : { ...cellStyle, font: { ...cellStyle?.font, [key]: !cellStyle?.font?.[key] } }
+      setCell(target, r, c, { ...cell, s: styleIndex(next, style) })
+    })
+  }
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (busy || dialog || !(event.ctrlKey || event.metaKey)) return
+      const key = event.key.toLowerCase()
+      if (!['s', 'z', 'y', 'n', 'o'].includes(key)) return
+      event.preventDefault()
+      if (event.target instanceof HTMLInputElement) event.target.blur()
+      if (key === 's') void save()
+      else if (key === 'z' && !event.shiftKey) undo()
+      else if (key === 'y' || key === 'z') redo()
+      else if (key === 'n') create()
+      else browse()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const inserts = [
+    { id: 'rows', label: t('Insert Rows'), run: () => insert('r') },
+    { id: 'cols', label: t('Insert Columns'), run: () => insert('c') },
+    { id: 'sheet', label: t('New Sheet'), run: addSheet },
+  ]
+  const formats = [
+    { id: 'bold', label: t('Bold'), checked: cellStyle?.font?.bold, run: () => format('bold') },
+    { id: 'italic', label: t('Italic'), checked: cellStyle?.font?.italic, run: () => format('italic') },
+    { id: 'currency', label: t('Currency'), run: () => format('currency') },
+  ]
+  const view = [
+    { id: 'grid', label: t('Gridlines'), checked: showGrid, run: () => setShowGrid(!showGrid) },
+    { id: 'in', label: t('Zoom In'), run: () => setZoom(Math.min(2, zoom + 0.1)) },
+    { id: 'out', label: t('Zoom Out'), run: () => setZoom(Math.max(0.5, zoom - 0.1)) },
+  ]
+  const about = () => setDialog('about')
+  const menus: MenuDef[] = [
+    { label: t('File'), items: [
+      { label: t('New'), run: create }, { label: t('Open…'), run: browse }, { sep: true, label: '' },
+      { label: t('Save'), run: save }, { label: t('Save As…'), run: async () => { await saveAs() } },
+      { label: t('Print…'), run: () => window.print() },
+    ] },
+    { label: t('Edit'), items: [
+      { label: t('Undo'), run: undo, disabled: locked || !history.current.length },
+      { label: t('Redo'), run: redo, disabled: locked || !future.current.length },
+      { label: t('Clear Contents'), run: clear, disabled: locked },
+    ] },
+    { label: t('View'), items: view },
+    { label: t('Insert'), items: inserts.map(item => ({ ...item, disabled: locked })) },
+    { label: t('Format'), items: formats.map(item => ({ ...item, disabled: locked })) },
+    { label: t('Help'), items: [{ label: t('About Ledger'), run: about }] },
+  ]
+  const tools = [
+    { id: 'new', label: t('New'), run: create }, { id: 'open', label: t('Open'), run: browse },
+    { id: 'online-open', label: t('Online Open'), run: () => setDialog('open') },
+    { id: 'save', label: t('Save'), run: save }, { id: 'undo', label: t('Undo'), run: undo },
+    { id: 'redo', label: t('Redo'), run: redo }, { id: 'online-save', label: t('Online Save'), run: () => setDialog('save') },
+    { id: 'about', label: t('About'), run: about }, ...inserts, { id: 'print', label: t('Print'), run: () => window.print() },
+  ]
+  return <ErrorBoundary><div className="vo-office">
+    <div className="vo-title">Ledger — {name}{dirty ? ' *' : ''}</div>
+    <input id="rexcel-file" ref={picker} hidden type="file" accept=".xlsx,.xlsm,.xltx,.xltm,.csv,.tsv,.txt" onChange={event => {
+      const file = event.target.files?.[0]
+      if (file && confirmReplace()) void open(file)
+      event.target.value = ''
+    }} />
+    <MenuBar menus={menus} /><Toolbar items={tools} />
+    <Ribbon tabs={[{ id: 'home', label: t('Home'), items: [...tools, ...formats] }, { id: 'insert', label: t('Insert'), items: inserts }, { id: 'view', label: t('View'), items: view }]} />
+    <SheetGrid key={wb.active} wb={wb} cursor={cursor} select={select} readonly={locked} edit={edit} undo={undo} copy={copy} clear={clear}
+      zoom={zoom} showGrid={showGrid} switchSheet={switchSheet} context={setContext} />
+    <StatusBar>{busy ? t('Opening…') : message || `${sheet.name} · ${addr(r, c)} · ${cell?.v ?? ''}`}</StatusBar>
+    {context && <ContextMenu {...context} onClose={() => setContext(null)} items={[
+      { label: t('Cut'), disabled: locked, run: async () => { await navigator.clipboard.writeText(copy()); clear() } },
+      { label: t('Copy'), run: () => navigator.clipboard.writeText(copy()) },
+      { label: t('Paste'), disabled: locked, run: async () => edit(await navigator.clipboard.readText(), false) },
+      { label: t('Clear Contents'), run: clear, disabled: locked }, ...inserts.map(item => ({ ...item, disabled: locked })),
+    ]} />}
+    {dialog === 'open' && <OnlineDialog mode="open" onClose={() => setDialog(null)} onSubmit={url => {
+      setDialog(null)
+      if (confirmReplace()) void open(url)
+    }} />}
+    {dialog === 'save' && <OnlineDialog mode="save" fileName={name} onClose={() => setDialog(null)} onSubmit={url => {
+      setDialog(null)
+      void saveOnline({ kind: 'presigned', url, putUrl: url }, getBlob(), name)
+    }} />}
+    {dialog === 'about' && <Dialog title={t('About Ledger')} onClose={() => setDialog(null)}><p>{t('Ledger is the VibeOffice spreadsheet editor.')}</p></Dialog>}
+  </div></ErrorBoundary>
 })
 export default RExcel

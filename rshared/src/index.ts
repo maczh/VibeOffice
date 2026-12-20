@@ -1,6 +1,6 @@
 import { Component, createElement, type ReactNode, type ErrorInfo } from 'react'
-import { getS3, putS3 } from './online/s3'
-import { getWebDav, putWebDav } from './online/webdav'
+import { getS3, putS3, listS3 } from './online/s3'
+import { getWebDav, putWebDav, listWebDav } from './online/webdav'
 import { getHttp, postFile } from './online/http'
 import type { S3Source as CoreS3Source, WebDavSource as CoreWebDavSource, HttpSource as CoreHttpSource, HttpPostTarget as CorePostTarget } from './online/types'
 export * from './office-core'
@@ -16,6 +16,7 @@ export type OnlineSource = WebDavSource | S3Source | PresignedSource | HttpSourc
 export type SaveTarget = WebDavSource | S3Source | PresignedSource | HttpPostTarget
 export type OpenInput = (File & { kind?: undefined }) | (Blob & { kind?: undefined }) | string | OnlineSource
 export interface OnlineFile { blob: Blob; name: string }
+export interface WebDavEntry { name: string; href: string; isDir: boolean; size?: number; modified?: string }
 export interface OfficeApi { open(input: OpenInput, name?: string): Promise<void>; newDocument(): void; getBlob(): Promise<Blob>; save(): Promise<void>; saveAs(name?: string): Promise<Blob>; saveTo(target: SaveTarget, name?: string): Promise<void>; readonly name: string; readonly dirty: boolean }
 export interface OfficeProps { src?: OpenInput; fileName?: string; readonly?: boolean }
 export function nameFromUrl(url: string): string { try { return decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || 'document') } catch { return 'document' } }
@@ -34,6 +35,13 @@ export async function saveOnline(target: SaveTarget, blob: Blob | Promise<Blob>,
   if (target.kind === 'webdav') return putWebDav(target as CoreWebDavSource, blob)
   if (!target.putUrl) throw new Error('The online source is read-only')
   const r = await fetch(target.putUrl, { method: 'PUT', headers: { 'Content-Type': blob.type || 'application/octet-stream' }, body: blob }); if (!r.ok) throw new Error(`Upload failed: ${r.status} ${r.statusText}`)
+}
+export async function listOnline(source: WebDavSource | S3Source, pathOrPrefix = ''): Promise<WebDavEntry[]> {
+  if (source.kind === 'webdav') {
+    const url = pathOrPrefix ? new URL(pathOrPrefix, source.url).toString() : source.url
+    return listWebDav({ ...source, url })
+  }
+  return listS3(source, pathOrPrefix)
 }
 export function downloadBlob(blob: Blob, name: string): void { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 0) }
 export class ErrorBoundary extends Component<{children: ReactNode}, {error: Error | null}> { state = { error: null as Error | null }; static getDerivedStateFromError(error: Error) { return { error } }; componentDidCatch(error: Error, info: ErrorInfo) { console.error(error, info) }; render() { return this.state.error ? createElement('div', { role:'alert', className:'vo-error' }, this.state.error.message) : this.props.children } }

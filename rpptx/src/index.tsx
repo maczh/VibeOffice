@@ -1,33 +1,305 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { ContextMenu, Dialog, ErrorBoundary, MenuBar, OnlineDialog, Ribbon, StatusBar, Toolbar, downloadBlob, fetchOnline, saveOnline, useDirtyGuard, type MenuDef, type OfficeApi, type OfficeProps, type OpenInput, type SaveTarget, type Package } from '@voffice/react-shared'
-import { newPresentation, newSlide, newTextShape, type Presentation } from './engine'
-import { readPptx, writePptx } from './engine'
+import { emu, newPresentation, newSlide, newTextShape, readPptx, writePptx, type Para, type Presentation, type Shape } from './engine'
+import { SlideView, editable, placeholderPrompt } from './SlideView'
 import '../../rshared/src/style.css'
 export type { OfficeApi, OfficeProps, OpenInput, SaveTarget }
 export interface RPptxProps extends OfficeProps { onReady?: () => void; onChange?: (dirty: boolean) => void; onSave?: (blob: Blob, name: string) => void; onError?: (error: Error) => void }
-function presentationText(pres: Presentation): string { return pres.slides.map((slide, i) => `Slide ${i + 1}\n${slide.shapes.flatMap((shape) => shape.text ?? []).flatMap((para) => para.runs.map((run) => run.text)).join('')}`).join('\n\n') }
-function presentationFromText(value: string): Presentation { const pres = newPresentation(); const parts = value.split(/\n\s*\n/); pres.slides = parts.map((part, index) => { const slide = index === 0 ? pres.slides[0] : newSlide(); slide.shapes = [newTextShape(914400, 914400, 10058400, 4572000, part.replace(/^Slide \d+\n/, ''))]; return slide }); return pres }
+
+type Snapshot = { pres: Presentation; slideIndex: number; textIndex: number }
+type Change = { before: Snapshot; after: Snapshot }
+const lineText = (p: Para) => p.runs.map(r => r.text).join('')
+const shapeText = (s: Shape) => s.text?.map(lineText).join('\n') ?? ''
+const textBox = (p: Presentation) => newTextShape(p.slideW / 12, p.slideH / 8, p.slideW * 5 / 6, p.slideH * 3 / 4)
+function blank() {
+  const pres = newPresentation()
+  pres.slides[0].shapes.push(textBox(pres))
+  return pres
+}
+
+// Replace only the changed span. Text outside it keeps its original run formatting.
+function editLine(p: Para, value: string): Para {
+  const old = lineText(p)
+  if (old === value) return p
+  let start = 0, end = old.length, nextEnd = value.length
+  while (start < end && old[start] === value[start]) start++
+  while (end > start && nextEnd > start && old[end - 1] === value[nextEnd - 1]) { end--; nextEnd-- }
+  const inserted = value.slice(start, nextEnd)
+  let offset = 0
+  const runs = p.runs.flatMap((run, i) => {
+    const left = offset
+    offset += run.text.length
+    if (offset < start || left > end) return [run]
+    const anchor = (left <= start && start < offset) || (start === old.length && i === p.runs.length - 1)
+    const text = run.text.slice(0, Math.max(0, start - left)) + (anchor ? inserted : '') + run.text.slice(Math.max(0, end - left))
+    return text ? [{ ...run, text }] : []
+  })
+  return { ...p, runs: runs.length ? runs : [{ ...p.runs[0], text: value }] }
+}
+
+function editParagraphs(paras: Para[], value: string): Para[] {
+  const lines = value.split('\n')
+  // Match the unchanged tail before assigning styles to inserted lines.
+  let from = paras.length, to = lines.length
+  while (from && to && lineText(paras[from - 1]) === lines[to - 1]) { from--; to-- }
+  const changed = lines.slice(0, to).map((line, i) => {
+    if (i < from) return editLine(paras[i], line)
+    const template = paras[Math.max(0, from - 1)]
+    return { ...template, runs: [{ ...template?.runs.at(-1), text: line }] }
+  })
+  return changed.concat(paras.slice(from))
+}
+
 export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fileName = 'Presentation.pptx', readonly, onReady, onChange, onSave, onError }, ref) {
-  const [name, setName] = useState(fileName); const [dirty, setDirty] = useState(false); const [busy, setBusy] = useState(''); const [text, setText] = useState(''); const [context, setContext] = useState<{ x: number; y: number } | null>(null); const [dialog, setDialog] = useState<'open' | 'save' | 'about' | null>(null); const [show, setShow] = useState(false)
-  const presRef = useRef<Presentation>(newPresentation()); const pkgRef = useRef<Package | null>(null); const partsRef = useRef<string[]>([]); const sourceRef = useRef<OpenInput | null>(null)
-  const history = useRef<string[]>([]); const future = useRef<string[]>([])
-  const mark = (value: boolean) => { setDirty(value); onChange?.(value) }
+  const [name, setName] = useState(fileName)
+  const [busy, setBusy] = useState('')
+  const [context, setContext] = useState<{ x: number; y: number } | null>(null)
+  const [dialog, setDialog] = useState<'open' | 'save' | 'about' | null>(null)
+  const [show, setShow] = useState<number | null>(null)
+  const [current, setCurrent] = useState<Snapshot>(() => ({ pres: blank(), slideIndex: 0, textIndex: 0 }))
+  const { pres, slideIndex, textIndex } = current
+  // Imperative callers can request a blob immediately after awaiting open(), before React commits.
+  const modelRef = useRef(pres)
+  const [saved, setSaved] = useState(pres)
+  const dirty = pres !== saved
   useDirtyGuard(dirty)
-  const open = async (input: OpenInput, requestedName?: string): Promise<void> => { try { setBusy('Opening…'); const file = input instanceof Blob ? { blob: input, name: requestedName ?? (input instanceof File ? input.name : 'Presentation.pptx') } : await fetchOnline(typeof input === 'string' ? { kind: 'http', url: input } : input); const result = await readPptx(new Uint8Array(await file.blob.arrayBuffer())); presRef.current = result.pres; pkgRef.current = result.pkg; partsRef.current = result.slideParts; sourceRef.current = input; setText(presentationText(result.pres)); setName(file.name); mark(false); onReady?.() } catch (error) { onError?.(error instanceof Error ? error : new Error(String(error))) } finally { setBusy('') } }
-  const getBlob = async (): Promise<Blob> => writePptx(presRef.current, { pkg: pkgRef.current ?? undefined, slideParts: partsRef.current, format: presRef.current.format })
-  const saveAs = async (requestedName = name): Promise<Blob> => { const blob = await getBlob(); const output = /\.[a-z0-9]+$/i.test(requestedName) ? requestedName : `${requestedName}.pptx`; downloadBlob(blob, output); mark(false); return blob }
-  const save = async (): Promise<void> => { const blob = await getBlob(); const source = sourceRef.current; if (source && typeof source !== 'string' && 'kind' in source && source.kind !== 'http') await saveOnline(source as SaveTarget, blob, name); else onSave?.(blob, name); mark(false) }
-  const newDocument = () => { presRef.current = newPresentation(); pkgRef.current = null; partsRef.current = []; sourceRef.current = null; history.current = []; future.current = []; setText(''); setName('Presentation.pptx'); mark(false) }
-  useImperativeHandle(ref, () => ({ open, newDocument, getBlob, save, saveAs, saveTo: async (target, requestedName) => saveOnline(target, await getBlob(), requestedName ?? name), get name() { return name }, get dirty() { return dirty } }), [name, dirty, text])
-  useEffect(() => { if (src) void open(src) }, [])
-  useEffect(() => { if (!show) return; const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setShow(false) }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey) }, [show])
-  useEffect(() => { const onKey = (event: KeyboardEvent) => { if (!(event.ctrlKey || event.metaKey)) return; const key = event.key.toLowerCase(); if (key === 's') { event.preventDefault(); void save() } else if (key === 'z') { event.preventDefault(); event.shiftKey ? redo() : undo() } else if (key === 'y') { event.preventDefault(); redo() } else if (key === 'n') { event.preventDefault(); newDocument() } else if (key === 'o') { event.preventDefault(); document.querySelector<HTMLInputElement>('#rpptx-file')?.click() } }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey) }, [text, name, dirty])
-  const updateText = (value: string) => { if (value !== text) { history.current.push(text); future.current = []; if (history.current.length > 50) history.current.shift() }; setText(value); presRef.current = presentationFromText(value); mark(true) }
-  const undo = () => { const previous = history.current.pop(); if (previous === undefined) return; future.current.push(text); setText(previous); presRef.current = presentationFromText(previous); mark(true) }
-  const redo = () => { const next = future.current.pop(); if (next === undefined) return; history.current.push(text); setText(next); presRef.current = presentationFromText(next); mark(true) }
-  const menus: MenuDef[] = [{ label: 'File', items: [{ label: 'New', run: newDocument }, { label: 'Open…', run: () => document.querySelector<HTMLInputElement>('#rpptx-file')?.click() }, { sep: true, label: '' }, { label: 'Save', run: save }, { label: 'Save As…', run: async () => { await saveAs() } }] }, { label: 'Edit', items: [{ label: 'Undo', disabled: true }, { label: 'Redo', disabled: true }, { sep: true, label: '' }, { label: 'Delete Shape', disabled: true }] }, { label: 'View', items: [{ label: 'Fit to Window' }, { label: 'Zoom In' }, { label: 'Slide Show' }] }, { label: 'Insert', items: [{ label: 'New Slide' }, { label: 'Duplicate Slide' }, { label: 'Text Box' }, { label: 'Picture…' }, { label: 'Shape' }] }, { label: 'Format', items: [{ label: 'Bold' }, { label: 'Italic' }, { label: 'Shape Fill' }, { label: 'Slide Background…' }] }, { label: 'Slide Show', items: [{ label: 'From Beginning' }, { label: 'From Current Slide' }] }, { label: 'Help', items: [{ label: 'About Lectern' }] }]
-  const addSlide = () => { updateText(`${text}\n\nSlide ${presRef.current.slides.length + 1}\n`); mark(true) }
-  const tools = [{ id: 'new', label: 'New', run: newDocument }, { id: 'open', label: 'Open', run: () => document.querySelector<HTMLInputElement>('#rpptx-file')?.click() }, { id: 'online-open', label: 'Online Open', run: () => setDialog('open') }, { id: 'save', label: 'Save', run: save }, { id: 'undo', label: 'Undo', run: undo }, { id: 'redo', label: 'Redo', run: redo }, { id: 'online-save', label: 'Online Save', run: () => setDialog('save') }, { id: 'about', label: 'About', run: () => setDialog('about') }, { id: 'slide', label: 'New Slide', run: addSlide }, { id: 'show', label: 'Slide Show', run: () => setShow(true) }]
-  return <ErrorBoundary><div className="vo-office"><div className="vo-title">Lectern — {name}{dirty ? ' *' : ''}</div><input id="rpptx-file" hidden type="file" accept=".pptx,.pptm,.ppsx,.ppsm,.potx,.potm" onChange={(event) => { const file = event.target.files?.[0]; if (file) void open(file) }} /><MenuBar menus={menus} /><Toolbar items={tools} /><Ribbon tabs={[{ id: 'home', label: 'Home', items: tools }, { id: 'insert', label: 'Insert', items: [{ id: 'slide', label: 'New Slide' }, { id: 'picture', label: 'Picture' }, { id: 'shape', label: 'Shapes' }, { id: 'text', label: 'Text Box' }] }, { id: 'show', label: 'Slide Show', items: [{ id: 'start', label: 'From Start' }, { id: 'current', label: 'Current' }] }]} /><main className="vo-editor"><textarea readOnly={readonly} value={text} onContextMenu={(event) => { event.preventDefault(); setContext({ x: event.clientX, y: event.clientY }) }} onChange={(event) => updateText(event.target.value)} aria-label="Presentation editor" /></main><StatusBar>{busy || 'Ready'}</StatusBar>{context && <ContextMenu x={context.x} y={context.y} onClose={() => setContext(null)} items={[{ label: 'Cut', disabled: true }, { label: 'Copy', disabled: true }, { label: 'Paste', disabled: true }, { sep: true, label: '' }, { label: 'Delete Shape', disabled: true }, { label: 'New Slide', disabled: true }]} />}{dialog === 'open' && <OnlineDialog mode="open" onClose={() => setDialog(null)} onSubmit={(url) => { setDialog(null); void open(url) }} />}{dialog === 'save' && <OnlineDialog mode="save" fileName={name} onClose={() => setDialog(null)} onSubmit={(url) => { setDialog(null); void saveOnline({ kind: 'presigned', url, putUrl: url }, getBlob(), name) }} />}{dialog === 'about' && <Dialog title="About Lectern" onClose={() => setDialog(null)}><p>Lectern is the VibeOffice presentation editor.</p></Dialog>}{show && <div className="vo-show" role="dialog" aria-label="Slide show" onClick={() => setShow(false)}><pre>{presentationText(presRef.current)}</pre><span>Click or press Escape to exit</span></div>}</div></ErrorBoundary>
+  const slide = pres.slides[slideIndex]
+  const shapes = slide.shapes.filter(editable)
+  const shape = shapes[textIndex]
+  const history = useRef<Change[]>([])
+  const future = useRef<Change[]>([])
+  const pkgRef = useRef<Package | null>(null)
+  const partsRef = useRef<string[]>([])
+  const sourceRef = useRef<OpenInput | null>(null)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const pictureInput = useRef<HTMLInputElement>(null)
+  const shapeInput = useRef<HTMLSelectElement>(null)
+  const canvas = useRef<HTMLDivElement>(null)
+  const chooseFile = () => fileInput.current?.click()
+  const choosePicture = () => pictureInput.current?.click()
+  const reset = (model: Presentation, filename: string, source: OpenInput | null, pkg: Package | null, parts: string[]) => {
+    modelRef.current = model
+    pkgRef.current = pkg
+    partsRef.current = parts
+    sourceRef.current = source
+    history.current = []
+    future.current = []
+    setCurrent({ pres: model, slideIndex: 0, textIndex: 0 })
+    setSaved(model)
+    setName(filename)
+    onChange?.(false)
+  }
+  const newDocument = () => reset(blank(), 'Presentation.pptx', null, null, [])
+  const open = async (input: OpenInput, requestedName?: string): Promise<void> => {
+    try {
+      setBusy('Opening…')
+      const file = input instanceof Blob ? { blob: input, name: requestedName ?? (input instanceof File ? input.name : 'Presentation.pptx') } : await fetchOnline(typeof input === 'string' ? { kind: 'http', url: input } : input)
+      const result = await readPptx(new Uint8Array(await file.blob.arrayBuffer()))
+      reset(result.pres, file.name, input, result.pkg, result.slideParts)
+      onReady?.()
+    } catch (error) { onError?.(error instanceof Error ? error : new Error(String(error))) }
+    finally { setBusy('') }
+  }
+  const getBlob = (): Promise<Blob> => writePptx(modelRef.current, { pkg: pkgRef.current ?? undefined, slideParts: partsRef.current, format: modelRef.current.format })
+  const markSaved = (model: Presentation) => {
+    if (modelRef.current !== model) return
+    setSaved(model)
+    onChange?.(false)
+  }
+  const saveAs = async (requestedName = name): Promise<Blob> => {
+    const model = modelRef.current
+    const blob = await getBlob()
+    const output = /\.[a-z0-9]+$/i.test(requestedName) ? requestedName : `${requestedName}.pptx`
+    downloadBlob(blob, output)
+    markSaved(model)
+    return blob
+  }
+  const save = async (): Promise<void> => {
+    const source = sourceRef.current
+    const model = modelRef.current
+    const blob = await getBlob()
+    if (source && typeof source !== 'string' && 'kind' in source && source.kind !== 'http') await saveOnline(source as SaveTarget, blob, name)
+    else (onSave ?? downloadBlob)(blob, name)
+    markSaved(model)
+  }
+  useImperativeHandle(ref, () => ({ open, newDocument, getBlob, save, saveAs, saveTo: async (target, requestedName) => saveOnline(target, await getBlob(), requestedName ?? name), get name() { return name }, get dirty() { return dirty } }))
+  // Activity reconnects effects when shown. Do not reload an already edited source.
+  const loaded = useRef<OpenInput | undefined>(undefined)
+  useEffect(() => {
+    if (src && src !== loaded.current) void open(src)
+    loaded.current = src
+  }, [src])
+
+  const apply = (next: Snapshot) => {
+    modelRef.current = next.pres
+    setCurrent(next)
+    onChange?.(next.pres !== saved)
+  }
+  const commit = (after: Snapshot) => {
+    if (readonly || busy) return
+    history.current.push({ before: current, after })
+    if (history.current.length > 50) history.current.shift()
+    future.current = []
+    apply(after)
+  }
+  const undo = () => {
+    if (readonly || busy) return
+    const change = history.current.pop()
+    if (!change) return
+    future.current.push(change)
+    apply(change.before)
+  }
+  const redo = () => {
+    if (readonly || busy) return
+    const change = future.current.pop()
+    if (!change) return
+    history.current.push(change)
+    apply(change.after)
+  }
+  const updateShapes = (next: Shape[], index = textIndex) => {
+    const slides = pres.slides.slice()
+    slides[slideIndex] = { ...slide, shapes: next }
+    commit({ ...current, textIndex: index, pres: { ...pres, slides } })
+  }
+  const editShape = (target: Shape, patch: Partial<Shape>) => {
+    updateShapes(slide.shapes.map(s => s === target ? { ...s, ...patch } : s), shapes.indexOf(target))
+  }
+  const updateText = (value: string) => {
+    if (!shape?.text || value === shapeText(shape)) return
+    editShape(shape, { text: editParagraphs(shape.text, value) })
+  }
+  const insertTextBox = () => {
+    const y = pres.slideH * (0.25 + (shapes.length % 4) * 0.12)
+    updateShapes([...slide.shapes, newTextShape(pres.slideW / 4, y, pres.slideW / 2, pres.slideH / 8)], shapes.length)
+  }
+  const insertPicture = async (file: File) => {
+    const url = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsDataURL(file)
+    })
+    const image = new Image()
+    image.src = url
+    await image.decode().catch(() => undefined)
+    const naturalW = image.naturalWidth || 640, naturalH = image.naturalHeight || 360
+    const scale = Math.min(1, (pres.slideW * 0.7) / emu(naturalW), (pres.slideH * 0.7) / emu(naturalH))
+    const w = Math.max(emu(24), Math.round(emu(naturalW) * scale)), h = Math.max(emu(24), Math.round(emu(naturalH) * scale))
+    const ext = file.name.split('.').pop()?.toLowerCase() || 'png'
+    if (modelRef.current !== pres) return
+    updateShapes([...slide.shapes, { id: `pic_${Date.now().toString(36)}`, kind: 'pic', x: (pres.slideW - w) / 2, y: (pres.slideH - h) / 2, w, h, image: { part: `ppt/media/image.${ext}`, rId: '', url }, name: file.name }], shapes.length)
+    canvas.current?.focus()
+  }
+  const deleteShape = () => {
+    if (shape) updateShapes(slide.shapes.filter(s => s !== shape), Math.max(0, textIndex - 1))
+  }
+  const nextSlide = () => setShow(index => index === null || index + 1 >= pres.slides.length ? null : index + 1)
+  const addSlide = () => {
+    const added = newSlide()
+    added.shapes.push(textBox(pres))
+    commit({ pres: { ...pres, slides: [...pres.slides, added] }, slideIndex: pres.slides.length, textIndex: 0 })
+  }
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || dialog) return
+      if (event.key === 'F5' && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault()
+        setShow(event.shiftKey ? slideIndex : 0)
+        return
+      }
+      if (show !== null) {
+        if (event.key === 'Escape') setShow(null)
+        else if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].includes(event.key)) nextSlide()
+        else if (['ArrowLeft', 'ArrowUp', 'PageUp'].includes(event.key)) setShow(Math.max(0, show - 1))
+        else if (event.key === 'Home') setShow(0)
+        else if (event.key === 'End') setShow(pres.slides.length - 1)
+        else return
+        event.preventDefault()
+        return
+      }
+      if (event.key === 'Delete' && shape && !readonly && !busy &&
+          (event.target === shapeInput.current || event.target === canvas.current)) {
+        event.preventDefault()
+        deleteShape()
+        return
+      }
+      if (!(event.ctrlKey || event.metaKey)) return
+      switch (event.key.toLowerCase()) {
+        case 's': event.preventDefault(); void save(); break
+        case 'z': event.preventDefault(); event.shiftKey ? redo() : undo(); break
+        case 'y': event.preventDefault(); redo(); break
+        case 'n': event.preventDefault(); newDocument(); break
+        case 'o': event.preventDefault(); chooseFile(); break
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+  const insertSlide = { id: 'slide', label: 'New Slide', run: addSlide, disabled: !!readonly || !!busy }
+  const textTool = { id: 'text', label: 'Text Box', run: insertTextBox, disabled: !!readonly || !!busy }
+  const pictureTool = { id: 'picture', label: 'Picture…', run: choosePicture, disabled: !!readonly || !!busy }
+  const rotateTool = {
+    id: 'rotatePicture', label: 'Rotate Right 90°', disabled: !!readonly || !!busy || shape?.kind !== 'pic',
+    run: () => { if (shape?.kind === 'pic') editShape(shape, { rot: ((shape.rot ?? 0) + 90) % 360 }) },
+  }
+  const removeTool = { label: 'Delete Shape', run: deleteShape, disabled: !!readonly || !!busy || !shape }
+  const fromStart = { id: 'start', label: 'From Beginning', key: 'F5', run: () => setShow(0) }
+  const fromCurrent = { id: 'current', label: 'From Current Slide', key: 'Shift+F5', run: () => setShow(slideIndex) }
+  const menus: MenuDef[] = [
+    { label: 'File', items: [{ label: 'New', run: newDocument }, { label: 'Open…', run: chooseFile }, { sep: true, label: '' }, { label: 'Save', run: save }, { label: 'Save As…', run: async () => { await saveAs() } }] },
+    { label: 'Edit', items: [{ label: 'Undo', run: undo, disabled: readonly || !history.current.length }, { label: 'Redo', run: redo, disabled: readonly || !future.current.length }, { sep: true, label: '' }, removeTool] },
+    { label: 'View', items: [{ label: 'Fit to Window', disabled: true }, { label: 'Zoom In', disabled: true }, { label: 'Slide Show', run: fromStart.run }] },
+    { label: 'Insert', items: [insertSlide, { label: 'Duplicate Slide', disabled: true }, textTool, pictureTool, { label: 'Shape', disabled: true }] },
+    { label: 'Format', items: [rotateTool, { label: 'Bold' }, { label: 'Italic' }, { label: 'Shape Fill' }, { label: 'Slide Background…' }] },
+    { label: 'Slide Show', items: [fromStart, fromCurrent] },
+    { label: 'Help', items: [{ label: 'About Lectern', run: () => setDialog('about') }] }
+  ]
+  const tools = [{ id: 'new', label: 'New', run: newDocument }, { id: 'open', label: 'Open', run: chooseFile }, { id: 'online-open', label: 'Online Open', run: () => setDialog('open') }, { id: 'save', label: 'Save', run: save }, { id: 'undo', label: 'Undo', run: undo }, { id: 'redo', label: 'Redo', run: redo }, { id: 'online-save', label: 'Online Save', run: () => setDialog('save') }, { id: 'about', label: 'About', run: () => setDialog('about') }, insertSlide, textTool, pictureTool, rotateTool, { id: 'show', label: 'Slide Show', run: fromStart.run }]
+  return <ErrorBoundary><div className="vo-office">
+    <div className="vo-title">Lectern — {name}{dirty ? ' *' : ''}</div>
+    <input ref={pictureInput} id="rpptx-picture" hidden type="file" accept="image/*" onChange={event => {
+      const file = event.target.files?.[0]
+      event.target.value = ''
+      if (file) void insertPicture(file)
+    }} />
+    <input ref={fileInput} id="rpptx-file" hidden type="file" accept=".pptx,.pptm,.ppsx,.ppsm,.potx,.potm" onChange={event => {
+      const file = event.target.files?.[0]
+      event.target.value = ''
+      if (file) void open(file)
+    }} />
+    <MenuBar menus={menus} /><Toolbar items={tools} />
+    <Ribbon tabs={[{ id: 'home', label: 'Home', items: tools }, { id: 'insert', label: 'Insert', items: [insertSlide, textTool, pictureTool] }, { id: 'show', label: 'Slide Show', items: [fromStart, fromCurrent] }]} />
+    <main className="vo-editor">
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', margin: '0 auto 14px', maxWidth: '8.5in' }}>
+        <label>Slide <select aria-label="Slide" value={slideIndex} onChange={e => setCurrent({ pres, slideIndex: +e.target.value, textIndex: 0 })}>
+          {pres.slides.map((s, i) => <option key={s.id} value={i}>Slide {i + 1}</option>)}
+        </select></label>
+        <label>Shape <select ref={shapeInput} aria-label="Shape" disabled={!shape} style={{ maxWidth: '45vw' }} value={textIndex} onChange={e => setCurrent({ ...current, textIndex: +e.target.value })}>
+          {!shape && <option value={0}>No text shapes</option>}
+          {shapes.map((s, i) => <option key={s.id} value={i}>{i + 1}. {s.kind === 'pic' ? (s.name || 'Picture') : (s.name || 'Text Box')} — {s.kind === 'pic' ? 'Picture' : shapeText(s).slice(0, 32)}</option>)}
+        </select></label>
+        <button type="button" disabled={insertSlide.disabled} onClick={addSlide}>New Slide</button>
+      </div>
+      <div ref={canvas} tabIndex={0} onPointerDownCapture={() => canvas.current?.focus()} style={{ width: `min(100%, ${Math.max(1, pres.slideW / pres.slideH) * 48}vh)`, aspectRatio: `${pres.slideW} / ${pres.slideH}`, margin: '0 auto 12px' }}>
+        <SlideView key={slide.id} pres={pres} index={slideIndex} selected={shape}
+          select={s => setCurrent({ ...current, textIndex: shapes.indexOf(s) })}
+          move={readonly || busy ? undefined : (target, x, y) => editShape(target, { x, y })}
+          resize={readonly || busy ? undefined : editShape} />
+      </div>
+      <textarea key={shape?.id ?? slide.id} readOnly={readonly || !!busy || !shape?.text} value={shape ? shapeText(shape) : ''} placeholder={shape ? (readonly ? '' : placeholderPrompt(shape)) : 'This slide has no editable shapes.'}
+        style={{ minHeight: 60, height: '12vh', boxSizing: 'border-box', padding: 8 }}
+        onContextMenu={event => { event.preventDefault(); setContext({ x: event.clientX, y: event.clientY }) }}
+        onChange={event => updateText(event.target.value)} aria-label="Presentation editor" />
+    </main>
+    <StatusBar>{busy || `Slide ${slideIndex + 1} of ${pres.slides.length} · Shape ${shape ? textIndex + 1 : 0} of ${shapes.length}`}</StatusBar>
+    {context && <ContextMenu x={context.x} y={context.y} onClose={() => setContext(null)} items={[{ label: 'Cut', disabled: true }, { label: 'Copy', disabled: true }, { label: 'Paste', disabled: true }, { sep: true, label: '' }, removeTool, insertSlide]} />}
+    {dialog === 'open' && <OnlineDialog mode="open" onClose={() => setDialog(null)} onSubmit={url => { setDialog(null); void open(url) }} />}
+    {dialog === 'save' && <OnlineDialog mode="save" fileName={name} onClose={() => setDialog(null)} onSubmit={url => { setDialog(null); void saveOnline({ kind: 'presigned', url, putUrl: url }, getBlob(), name) }} />}
+    {dialog === 'about' && <Dialog title="About Lectern" onClose={() => setDialog(null)}><p>Lectern is the VibeOffice presentation editor.</p></Dialog>}
+    {show !== null && <div className="vo-show" role="dialog" aria-modal="true" aria-label="Slide show" tabIndex={-1}
+      ref={el => { el?.focus() }} onClick={nextSlide}>
+      <SlideView pres={pres} index={show} />
+    </div>}
+  </div></ErrorBoundary>
 })
 export default RPptx

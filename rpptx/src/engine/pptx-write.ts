@@ -39,33 +39,41 @@ function txBodyXml(text: Para[] | undefined): string {
   const paras = (text && text.length ? text : [{ runs: [] } as Para]).map(paraXml).join('')
   return `<p:txBody><a:bodyPr wrap="square"><a:normAutofit/></a:bodyPr><a:lstStyle/>${paras}</p:txBody>`
 }
-function xfrmXml(s: Shape): string {
+function xfrmXml(s: Shape, keepLayout: boolean): string {
+  const base = keepLayout && s.placeholder?.inherited
+  if (base && s.x === base.x && s.y === base.y && s.w === base.w && s.h === base.h && s.rot === base.rot) return ''
   return `<a:xfrm${s.rot ? ` rot="${Math.round(s.rot * 60000)}"` : ''}><a:off x="${Math.round(s.x)}" y="${Math.round(s.y)}"/><a:ext cx="${Math.round(s.w)}" cy="${Math.round(s.h)}"/></a:xfrm>`
 }
 
+function placeholderXml(s: Shape): string {
+  const ph = s.placeholder
+  if (!ph) return '<p:nvPr/>'
+  return `<p:nvPr><p:ph type="${esc(ph.type)}"${ph.idx !== undefined ? ` idx="${ph.idx}"` : ''}/></p:nvPr>`
+}
+
 let shapeId = 1
-function shapeXml(s: Shape, pkg: Package, part: string): string {
+function shapeXml(s: Shape, keepLayout: boolean): string {
   const id = ++shapeId
   if (s.raw != null) return s.raw
   if (s.kind === 'pic' && s.image) {
     const rId = s.image.rId
-    return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${esc(s.name || 'Picture')}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
+    return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${esc(s.name || 'Picture')}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>${placeholderXml(s)}</p:nvPicPr>` +
       `<p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
-      `<p:spPr>${xfrmXml(s)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`
+      `<p:spPr>${xfrmXml(s, keepLayout)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`
   }
   const tag = s.kind === 'cxnSp' ? 'p:cxnSp' : 'p:sp'
   const nvTag = s.kind === 'cxnSp' ? 'p:nvCxnSpPr' : 'p:nvSpPr'
   const cNvTag = s.kind === 'cxnSp' ? 'p:cNvCxnSpPr' : 'p:cNvSpPr'
   const geom = `<a:prstGeom prst="${esc(s.preset || 'rect')}"><a:avLst/></a:prstGeom>`
   const tx = s.kind === 'cxnSp' ? '' : txBodyXml(s.text)
-  return `<${tag}><${nvTag}><p:cNvPr id="${id}" name="${esc(s.name || 'Shape')}"/><${cNvTag}/><p:nvPr/></${nvTag}>` +
-    `<p:spPr>${xfrmXml(s)}${geom}${fillXml(s.fill)}${lineXml(s.line)}</p:spPr>${tx}</${tag}>`
+  return `<${tag}><${nvTag}><p:cNvPr id="${id}" name="${esc(s.name || 'Shape')}"/><${cNvTag}/>${placeholderXml(s)}</${nvTag}>` +
+    `<p:spPr>${xfrmXml(s, keepLayout)}${geom}${fillXml(s.fill)}${lineXml(s.line)}</p:spPr>${tx}</${tag}>`
 }
 
-function slideXml(slide: Slide, pkg: Package, part: string): string {
+function slideXml(slide: Slide, keepLayout: boolean): string {
   shapeId = 1
   const bg = slide.background ? `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${hex(slide.background)}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` : ''
-  const shapes = slide.shapes.map((s) => shapeXml(s, pkg, part)).join('')
+  const shapes = slide.shapes.map((s) => shapeXml(s, keepLayout)).join('')
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<p:sld ${SLIDE_NS}><p:cSld>${bg}<p:spTree>` +
     `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
     `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
@@ -111,7 +119,7 @@ export async function writePptx(pres: Presentation, opts: PptxWriteOpts = {}): P
   }
   pres.slides.forEach((s, i) => {
     const part = parts[i]
-    pkg.addPart(part, slideXml(s, pkg, part), CT.slide)
+    pkg.addPart(part, slideXml(s, !!opts.pkg && s.part === part), CT.slide)
     if (!opts.pkg) pkg.addRel(part, NS.rel + '/slideLayout', '../slideLayouts/slideLayout1.xml')
   })
   if (!opts.pkg) {

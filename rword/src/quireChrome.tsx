@@ -161,7 +161,7 @@ function QMenuPopup({ items, x, y, onClose, cls }: { items: QItem[]; x: number; 
     const at = usable.indexOf(active ?? -1)
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive(usable[(at + 1) % usable.length]) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(usable[(at - 1 + usable.length) % usable.length]) }
-    else if (e.key === 'Enter' && active != null) { e.preventDefault(); const it = items[active]; if (it.sub?.length) return; onClose(); void it.run?.() }
+    else if (e.key === 'Enter' && active != null) { e.preventDefault(); const it = items[active]; if (it.disabled || it.sub?.length) return; onClose(); void it.run?.() }
     else if (e.key === 'ArrowLeft') onClose()
   }
   /* the original lets a menu carry a class (a grid or colour panel's menu) */
@@ -228,9 +228,9 @@ export function QToolButton({ item }: { item: QTool }): ReactNode {
   </div>
   const face = <>{item.icon || item.id ? <QIcon name={item.icon || iconFor(item.id || '')} /> : null}{item.label ? <span className="tb-lbl" dangerouslySetInnerHTML={ampHTML(item.label)} /> : null}</>
   /* split button: the action, then a separate arrow that opens the menu */
-  if (item.split) return <div className="tb-split" data-cmd={item.id}>
-    <button className="tb-btn" type="button" title={tip} data-tip={tip} data-cmd={item.id} aria-label={aria} disabled={item.disabled} onMouseDown={(e) => e.preventDefault()} onClick={() => void item.run?.()}>{face}</button>
-    <button className="tb-dd" type="button" aria-label={t('More options')} data-tip={splitArrowTip(item)} onMouseDown={(e) => e.preventDefault()} onClick={(e) => {
+  if (item.split) return <div className={`tb-split${item.disabled ? ' dis' : ''}`} data-cmd={item.id}>
+    <button className={`tb-btn${item.disabled ? ' dis' : ''}${item.checked ? ' on' : ''}`} aria-pressed={item.checked} type="button" title={tip} data-tip={tip} data-cmd={item.id} aria-label={aria} disabled={item.disabled} onMouseDown={(e) => e.preventDefault()} onClick={() => void item.run?.()}>{face}</button>
+    <button className="tb-dd" disabled={item.disabled} type="button" aria-label={t('More options')} data-tip={splitArrowTip(item)} onMouseDown={(e) => e.preventDefault()} onClick={(e) => {
       /* the original opens no menu when the list is empty (the undo history, say) */
       if (!item.split!.items.length) return
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setDropPos({ x: r.left, y: r.bottom }); setDrop((v) => !v)
@@ -245,7 +245,7 @@ export function QToolButton({ item }: { item: QTool }): ReactNode {
     {face}<span className="dd-arrow" />
     {drop && <QMenuPopup x={dropPos.x} y={dropPos.y} onClose={() => setDrop(false)} items={item.drop} />}
   </button>
-  return <button className={`tb-btn${item.checked ? ' on' : ''}`} type="button" title={tip} data-tip={tip} data-cmd={item.id} aria-label={aria}
+  return <button className={`tb-btn${item.checked ? ' on' : ''}${item.disabled ? ' dis' : ''}`} aria-pressed={item.checked} type="button" title={tip} data-tip={tip} data-cmd={item.id} aria-label={aria}
     disabled={item.disabled} onMouseDown={(e) => e.preventDefault()} onClick={() => void item.run?.()}>{face}</button>
 }
 
@@ -296,7 +296,8 @@ export function QDialog({ title, children, onClose, wide }: { title: string; chi
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    document.addEventListener('keydown', key); ref.current?.focus()
+    document.addEventListener('keydown', key)
+    if (!ref.current?.contains(document.activeElement)) ref.current?.focus()
     return () => document.removeEventListener('keydown', key)
   }, [onClose])
   return <div className="dlg-overlay" role="presentation">

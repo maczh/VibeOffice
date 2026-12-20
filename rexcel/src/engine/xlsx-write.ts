@@ -28,7 +28,7 @@ function cellXml(ctx: WriteCtx, r: number, c: number, cell: Cell): string {
   if (cell.t === 'b') return `<c r="${ref}"${sAttr} t="b"><v>${cell.v ? 1 : 0}</v></c>`
   if (typeof cell.v === 'string') return `<c r="${ref}"${sAttr} t="s"><v>${strIndex(ctx, cell.v)}</v></c>`
   if (typeof cell.v === 'number') return `<c r="${ref}"${sAttr}><v>${cell.v}</v></c>`
-  return ''
+  return sAttr ? `<c r="${ref}"${sAttr}/>` : ''
 }
 
 function sheetXml(ctx: WriteCtx, sheet: Sheet): string {

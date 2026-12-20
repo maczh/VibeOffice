@@ -1,13 +1,15 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import { ErrorBoundary, downloadBlob, fetchOnline, saveOnline, useDirtyGuard, type OfficeApi, type OfficeProps, type OpenInput, type SaveTarget } from '@voffice/react-shared'
 import type { Package } from '@voffice/react-shared'
 import {
   docText, emptyPara, htmlToText, imageRun, insertTable, newDoc, readMarkdown, renderBlock, resolveMarkers,
-  syncBlock, textToHtml, writeMarkdown, wordCount, type Block, type Doc,
+  textToHtml, writeMarkdown, wordCount, type Doc,
 } from './engine'
+import { syncEditorBlocks } from './engine/render'
 import { readDocx, writeDocx } from './engine'
-import { replaceAll } from './find'
+import { replaceInDoc } from './find'
 import { buildWelcomeDoc } from './welcome'
+import { commandChecked, commandEnabled, historyEnabled, selectionState, type CommandState } from './commandState'
 import { documentCommands, fallbackLocation, locate, type CommandEnv, type CommandFn } from './services/documentCommands'
 import { recordInsertion, reviewCommands } from './services/reviewCommands'
 import { auxiliaryCommands, loadMergeSource } from './services/fieldCommands'
@@ -118,21 +120,6 @@ function outlineLevelOf(doc: Doc, paraId: string | undefined): number {
   return 0
 }
 
-function replaceInDoc(doc: Doc, find: string, replace: string): number {
-  let count = 0
-  const visit = (runs: { text?: string }[]) => {
-    for (const run of runs) if (run.text) {
-      const parts = run.text.split(find)
-      count += parts.length - 1
-      run.text = parts.join(replace)
-    }
-  }
-  for (const block of doc.blocks) {
-    if (block.kind === 'p') visit(block.runs)
-    else for (const row of block.rows) for (const cell of row) for (const para of cell.paras) visit(para.runs)
-  }
-  return count
-}
 
 export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   { src, fileName = 'Document.docx', readonly, onReady, onChange, onSave, onError }, ref,
@@ -182,6 +169,8 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   const [outlineShow, setOutlineShow] = useState(0)
   const [picModeState, setPicModeState] = useState('')
   const [wrapModeState, setWrapModeState] = useState('inline')
+  const [selectedImageKey, setSelectedImageKey] = useState<string | undefined>()
+  const [hfEdit, setHfEdit] = useState<'header' | 'footer' | null>(null)
 
   const docRef = useRef<Doc>(newDoc())
   const pkgRef = useRef<Package | null>(null)
@@ -197,12 +186,13 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   const thumbBoxRef = useRef<HTMLDivElement>(null)
   const prevViewRef = useRef<typeof view>('print')
   const pvZoomRef = useRef(1)
-  const history = useRef<string[]>([])
-  const future = useRef<string[]>([])
-  /* The undo and redo histories carry a label each, so the split buttons can show
-   * the list of actions the original shows. */
-  const undoLabels = useRef<string[]>([])
-  const redoLabels = useRef<string[]>([])
+  const snapshot = useRef('')
+  const savedSnapshot = useRef('')
+  const history = useRef<{ doc: string; label: string }[]>([])
+  const future = useRef<{ doc: string; label: string }[]>([])
+  const historyState = { view, readOnly: !!readonly, canUndo: !!history.current.length, canRedo: !!future.current.length }
+  const canUndo = historyEnabled('undo', historyState)
+  const canRedo = historyEnabled('redo', historyState)
   const caret = useRef<{ node: Node; offset: number } | null>(null)
 
   const mark = useCallback((value: boolean) => { setDirty(value); onChange?.(value) }, [onChange])
@@ -215,16 +205,25 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   useDirtyGuard(dirty)
 
   /* Keep the document model authoritative; the editing surface is rendered from it. */
-  const commit = useCallback((options?: { history?: boolean; label?: string }) => {
-    if (options?.history !== false) {
-      history.current.push(JSON.stringify(docRef.current))
-      undoLabels.current.push(options?.label || t('Edit'))
+  const commit = useCallback((options?: { mode?: 'reset' | 'restore'; label?: string; keepSurface?: boolean }) => {
+    const next = JSON.stringify(docRef.current)
+    if (options?.mode === 'reset') {
+      history.current = []
       future.current = []
-      redoLabels.current = []
+      savedSnapshot.current = next
+    } else if (options?.mode !== 'restore') {
+      if (next === snapshot.current) return
+      history.current.push({ doc: snapshot.current, label: options?.label || t('Edit') })
+      if (history.current.length > 100) history.current.shift()
+      future.current = []
     }
+    snapshot.current = next
     setVersion((v) => v + 1)
-    setSurfaceVersion((v) => v + 1)
-    mark(true)
+    if (!options?.keepSurface) {
+      setPageGroups([])
+      setSurfaceVersion((v) => v + 1)
+    }
+    mark(next !== savedSnapshot.current)
   }, [mark])
 
   const open = useCallback(async (input: OpenInput, requestedName?: string): Promise<void> => {
@@ -252,13 +251,10 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
       }
       sourceRef.current = input
       surfaceRefs.current = []
-      setPageGroups([])
       setLayoutHeight(0)
       setLayoutPageCount(1)
       setName(file.name)
-      history.current = []; future.current = []
-      commit({ history: false })
-      mark(false)
+      commit({ mode: 'reset' })
       onReady?.()
     } catch (error) {
       onError?.(error instanceof Error ? error : new Error(String(error)))
@@ -274,83 +270,61 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   }, [name])
 
   const saveAs = useCallback(async (requestedName = name): Promise<Blob> => {
+    const saving = snapshot.current
     const blob = await getBlob()
     const output = /\.[a-z0-9]+$/i.test(requestedName) ? requestedName : `${requestedName}.docx`
     downloadBlob(blob, output)
-    mark(false)
+    savedSnapshot.current = saving
+    mark(snapshot.current !== saving)
     return blob
   }, [getBlob, name, mark])
 
   const save = useCallback(async (): Promise<void> => {
+    const saving = snapshot.current
     const blob = await getBlob()
     const source = sourceRef.current
     if (source && typeof source !== 'string' && 'kind' in source && source.kind !== 'http') await saveOnline(source as SaveTarget, blob, name)
-    else onSave?.(blob, name)
-    mark(false)
+    else if (onSave) onSave(blob, name)
+    else downloadBlob(blob, name)
+    savedSnapshot.current = saving
+    mark(snapshot.current !== saving)
   }, [getBlob, name, onSave, mark])
 
   const newDocument = useCallback((welcome = false) => {
     docRef.current = welcome ? buildWelcomeDoc() : newDoc()
     surfaceRefs.current = []
-    setPageGroups([])
     setLayoutHeight(0)
     setLayoutPageCount(1)
     pkgRef.current = null
     sourceRef.current = null
-    history.current = []; future.current = []
     setName('Document.docx')
-    commit({ history: false })
-    mark(false)
-  }, [commit, mark])
-
-  const undo = useCallback(() => {
-    const previous = history.current.pop()
-    if (previous === undefined) return
-    future.current.push(JSON.stringify(docRef.current))
-    const label = undoLabels.current.pop() || t('Edit')
-    redoLabels.current.push(label)
-    docRef.current = JSON.parse(previous) as Doc
-    commit({ history: false })
+    commit({ mode: 'reset' })
   }, [commit])
 
-  const redo = useCallback(() => {
-    const next = future.current.pop()
-    if (next === undefined) return
-    history.current.push(JSON.stringify(docRef.current))
-    const label = redoLabels.current.pop() || t('Edit')
-    undoLabels.current.push(label)
-    docRef.current = JSON.parse(next) as Doc
-    commit({ history: false })
-  }, [commit])
+  useImperativeHandle(ref, () => ({
+    open, newDocument: () => newDocument(), getBlob, save, saveAs, name, dirty,
+    saveTo: async (target, requestedName) => saveOnline(target, await getBlob(), requestedName ?? name),
+  }), [open, newDocument, getBlob, save, saveAs, name, dirty])
 
+  const moveHistory = useCallback((direction: 'undo' | 'redo') => {
+    const [from, to] = direction === 'undo' ? [history, future] : [future, history]
+    if (direction === 'undo' ? !canUndo : !canRedo) return
+    const entry = from.current.pop()
+    if (!entry) return
+    to.current.push({ doc: snapshot.current, label: entry.label })
+    docRef.current = JSON.parse(entry.doc) as Doc
+    commit({ mode: 'restore' })
+  }, [commit, canUndo, canRedo])
+  const undo = useCallback(() => moveHistory('undo'), [moveHistory])
+  const redo = useCallback(() => moveHistory('redo'), [moveHistory])
+
+  const renderedParagraphs = useRef(new WeakMap<Element, string>())
   const syncSurface = useCallback(() => {
     const surfaces = surfaceRefs.current.filter(Boolean)
     if (!surfaces.length) return
-    const elements = surfaces.flatMap((surface) => Array.from(surface.children))
-    const previous = docRef.current.blocks
-    const byId = new Map(previous.map((block) => [block.id, block]))
-    const changed = new Map<string, Block>()
-    elements.forEach((element) => {
-      const html = element as HTMLElement
-      const id = html.dataset.id
-      if (!id) return
-      const old = byId.get(id)
-      if (old) {
-        const next = syncBlock(html, docRef.current, old)
-        // A browser formatting command must never turn a populated table into
-        // an empty table. This can happen when a selection is inside a cell
-        // and the browser temporarily restructures the table DOM.
-        if (old.kind === 'tbl' && next.kind === 'tbl') {
-          const oldText = old.rows.flat().flatMap((cell) => cell.paras).flatMap((para) => para.runs).map((run) => run.text || '').join('')
-          const nextText = next.rows.flat().flatMap((cell) => cell.paras).flatMap((para) => para.runs).map((run) => run.text || '').join('')
-          if (oldText.trim() && nextText.length < oldText.length) return
-        }
-        changed.set(id, next)
-      }
-    })
-    const blocks = previous.map((block) => changed.get(block.id) || block)
+    const blocks = syncEditorBlocks(surfaces, docRef.current, renderedParagraphs.current)
     docRef.current = { ...docRef.current, blocks }
-    commit()
+    commit({ keepSurface: true })
   }, [commit])
 
   const insertDocTable = useCallback((rows: number, cols: number) => {
@@ -382,45 +356,88 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     flash(t('Picture inserted.'))
   }, [commit, flash])
 
+  const canEdit = !readonly && view !== 'preview' && view !== 'reading'
+  const pasteText = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
+    if (!canEdit) return
+    event.preventDefault()
+    const text = event.clipboardData.getData('text/plain')
+    if (text) document.execCommand('insertText', false, text)
+    syncSurface()
+  }, [canEdit, syncSurface])
   const replaceDocumentText = useCallback((all: boolean) => {
-    if (!findText) return
-    const options = { text: findText, replace: replaceText, matchCase }
-    if (all) {
-      const result = replaceAll(docText(docRef.current), options)
-      if (result.count) { docRef.current = docFromText(result.value, docRef.current.format); commit(); flash(`Replaced ${result.count} occurrence(s).`) }
-    } else {
-      const count = replaceInDoc(docRef.current, findText, replaceText)
-      if (count) { commit(); flash('Replaced 1 occurrence.') }
-    }
-  }, [findText, replaceText, matchCase, commit, flash])
+    if (!findText || !canEdit) return
+    const count = replaceInDoc(docRef.current, { text: findText, replace: replaceText, matchCase }, all)
+    if (count) commit({ label: t(all ? 'Replace All' : 'Replace') })
+    flash(t('Replaced {0} occurrence(s).', count))
+  }, [findText, replaceText, matchCase, commit, flash, canEdit])
 
+  const [selectionInfo, setSelectionInfo] = useState(() => selectionState([]))
+  const refreshSelection = useCallback(() => {
+    const next = selectionState(surfaceRefs.current, selectedImageKey)
+    setSelectionInfo(old => Object.keys(next).every(k => old[k as keyof typeof next] === next[k as keyof typeof next]) ? old : next)
+  }, [selectedImageKey])
+  useEffect(() => {
+    document.addEventListener('selectionchange', refreshSelection)
+    return () => document.removeEventListener('selectionchange', refreshSelection)
+  }, [refreshSelection])
+  useEffect(() => { refreshSelection() }, [selectedImageKey, refreshSelection])
   const exec = useCallback((command: string, value?: string) => {
+    if (!canEdit && command !== 'copy' && command !== 'selectAll') return
     const selection = window.getSelection()
     const hasEditorSelection = Boolean(selection?.rangeCount && selection.anchorNode &&
-      Array.from(document.querySelectorAll<HTMLElement>('.pg-col')).some((surface) => surface.contains(selection.anchorNode)))
+      surfaceRefs.current.some(surface => surface?.contains(selection.anchorNode)))
     if (!hasEditorSelection) surfaceRef.current?.focus()
-    const alignment: Record<string, string> = {
+    const alignment: Record<string, CommandState['align']> = {
       justifyLeft: 'left', justifyCenter: 'center', justifyRight: 'right', justifyFull: 'justify',
     }
-    if (alignment[command]) {
-      let node: Node | null = selection?.anchorNode || null
-      if (node && node.nodeType !== Node.ELEMENT_NODE) node = node.parentElement
-      const element = node instanceof HTMLElement ? node.closest<HTMLElement>('.p,td,th') : null
-      if (element) {
-        element.style.textAlign = alignment[command]
-        /* Keep the model in step so alignment survives a rebuild and is saved
-         * with the document. The DOM patch above stays authoritative for the
-         * visible surface until the next rebuild (re-rendering immediately
-         * after a selection inside a table would replace its cell DOM before
-         * the selection has been committed). */
-        const id = element.getAttribute('data-id') ||
-          element.querySelector<HTMLElement>('.p[data-id]')?.getAttribute('data-id')
-        const located = locate(docRef.current, id)
-        if (located?.para) {
-          located.para.pPr = { ...located.para.pPr, align: alignment[command] as 'left' | 'center' | 'right' | 'justify' }
-        }
-        mark(true)
+    const format = command === 'insertOrderedList' ? 'decimal' : command === 'insertUnorderedList' ? 'bullet' : null
+    if (alignment[command] || format || command === 'indent' || command === 'outdent') {
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+      const surfaces = surfaceRefs.current.filter(Boolean)
+      const all = surfaces.flatMap(surface => Array.from(surface.querySelectorAll<HTMLElement>('.p[data-id]')))
+      const selected = range ? all.filter(p => range.intersectsNode(p)) : []
+      if (!selected.length && all.length) selected.push(all[0])
+      const doc = docRef.current
+      const paras = selected.map(el => ({ el, para: locate(doc, el.dataset.id)?.para }))
+      const numbering = doc.numbering ?? {}
+      const remove = format && paras.every(({ para }) => numbering[para?.pPr?.numId ?? 0] === format)
+      let numId = 1
+      if (format && !remove) {
+        while (numbering[numId] && numbering[numId] !== format) numId++
+        numbering[numId] = format
+        doc.numbering = numbering
       }
+      for (const { el, para } of paras) {
+        if (!para) continue
+        const props = { ...para.pPr }
+        if (format) {
+          el.querySelector(':scope > .lm')?.remove()
+          if (remove) { delete props.numId; delete props.ilvl }
+          else {
+            props.numId = numId
+            props.ilvl = 0
+            const marker = document.createElement('span')
+            marker.className = 'lm'
+            marker.contentEditable = 'false'
+            marker.dataset.num = String(numId)
+            marker.dataset.ilvl = '0'
+            el.prepend(marker)
+          }
+        } else if (alignment[command]) {
+          props.align = alignment[command]
+          el.style.textAlign = props.align
+        } else {
+          props.indent = Math.max(0, (props.indent ?? 0) + (command === 'indent' ? 48 : -48))
+          el.style.paddingLeft = `${props.indent}px`
+        }
+        para.pPr = props
+      }
+      for (const surface of surfaces) {
+        if (format) resolveMarkers(surface, doc)
+        for (const p of surface.querySelectorAll('.p')) renderedParagraphs.current.set(p, p.outerHTML)
+      }
+      commit({ keepSurface: true })
+      refreshSelection()
       return
     }
     document.execCommand(command, false, value)
@@ -432,7 +449,8 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
       recordInsertion(docRef.current, element?.dataset.id, value.replace(/<[^>]*>/g, ''))
     }
     syncSurface()
-  }, [syncSurface, trk])
+    refreshSelection()
+  }, [syncSurface, trk, commit, canEdit, refreshSelection])
 
   const doFindNext = useCallback(() => {
     if (!findText) return
@@ -460,6 +478,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
 
   useEffect(() => { if (src) void open(src) }, [src]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
+    if (snapshot.current) return
     newDocument(true)
     /* Quire fits the whole page into a narrow window before the first paint. */
     if (window.innerWidth < 820) setZoom(Math.max(0.4, (window.innerWidth - 40) / 816))
@@ -503,6 +522,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     surfaces.forEach((surface, pageIndex) => {
       surface.innerHTML = (groups[pageIndex] || []).map((index) => renderBlock(docRef.current.blocks[index], docRef.current)).join('')
       resolveMarkers(surface, docRef.current)
+      for (const p of surface.querySelectorAll('.p')) renderedParagraphs.current.set(p, p.outerHTML)
     })
     const surface = surfaces[0]
     if (caret.current) {
@@ -547,6 +567,13 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     return () => observer.disconnect()
   }, [surfaceVersion, pageGroups])
 
+  const selectImage = useCallback((event: MouseEvent<HTMLDivElement>) => {
+    const image = (event.target as Element).closest<HTMLImageElement>('img.img')
+    if (image) setSelectedImageKey(`${image.dataset.part || ''}|${image.dataset.rid || ''}|${image.src}`)
+    else if ((event.target as Element).closest('.pg-col')) setSelectedImageKey(undefined)
+    refreshSelection()
+  }, [refreshSelection])
+
   const captureCaret = useCallback(() => {
     const sel = window.getSelection()
     if (sel && sel.rangeCount && sel.anchorNode && surfaceRef.current?.contains(sel.anchorNode)) {
@@ -567,13 +594,16 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   const runCommand = useCallback((id: string, arg?: string): boolean => {
     const fn: CommandFn | undefined = documentCommands[id] || reviewCommands[id] || auxiliaryCommands[id] || toolbarCommands[id]
     if (!fn) return false
+    if (id === 'headerFooter') { setHfEdit('header'); setToolbars(current => ({ ...current, headerFooter: true })) }
+    if (id === 'hfClose') { setHfEdit(null); setToolbars(current => ({ ...current, headerFooter: false })) }
+    if (id === 'hfSwitch') setHfEdit(current => current === 'header' ? 'footer' : 'header')
     if (arg === undefined && COMMAND_DIALOGS[id]) {
       setCommandArg('')
       setPendingCommand(id)
       setDialog(COMMAND_DIALOGS[id]!)
       return true
     }
-    const env: CommandEnv = { doc: docRef.current, loc: activeLocation(), selection: selectionText(), arg }
+    const env: CommandEnv = { doc: docRef.current, loc: activeLocation(), selection: selectionText(), selectedImageKey, headerFooterMode: hfEdit || undefined, arg }
     const result = fn(env)
     if (typeof result === 'string' && result.startsWith('__LOCATE__')) {
       const target = result.slice('__LOCATE__'.length)
@@ -583,7 +613,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     commit({ label: plainAmp(t(COMMAND_LABELS[id] || labelFor(id))) })
     if (result) flash(t(result))
     return true
-  }, [activeLocation, selectionText, commit, flash])
+  }, [activeLocation, selectionText, selectedImageKey, hfEdit, commit, flash])
 
   const acceptCommandDialog = useCallback(() => {
     const id = pendingCommand
@@ -727,7 +757,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     clearFormats: () => exec('removeFormat'), clearContents: () => exec('delete'),
     wordCount: () => setDialog('wordcount'),
     spelling: () => { setSpellOn((s) => !s); flash('Spelling check toggled.') },
-    trackChanges: () => setTrk((s) => !s),
+    trackChanges: () => { if (canEdit) setTrk((s) => !s) },
     insertTable: () => setDialog('table'), drawTable: () => setDialog('table'),
     insertPicture: () => imageRef.current?.click(),
     insertClipArt: () => { setPane('getting-started'); setTaskPane(true) },
@@ -799,8 +829,21 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   }
   const A = actions
   const toggleToolbar = (id: string) => setToolbars((current) => ({ ...current, [id]: !current[id] }))
+  const selectedPara = locate(docRef.current, selectionInfo.id)?.para
+  const listId = selectedPara?.pPr?.numId
+  const listType = listId ? docRef.current.numbering?.[listId] ?? 'bullet' : null
+  const commandState: CommandState = {
+    ...historyState, ...selectionInfo, canEdit, toolbars,
+    listBullet: listType === 'bullet', listNumber: !!listType && listType !== 'bullet',
+    trackChanges: trk, docMap: docMapOpen, showMarks: marks,
+    hfOnly: hfEdit !== null, hfLinked: !!docRef.current.headerFooter?.linkPrev,
+    hfShowText: !!docRef.current.headerFooter?.showText, hasData: !!docRef.current.merge?.rows?.length,
+    mmPreview: false,
+  }
   const item = (id: string, key?: string, checked?: boolean): QItem => ({
-    id, label: COMMAND_LABELS[id] || labelFor(id), icon: iconFor(id), key, checked,
+    id, label: COMMAND_LABELS[id] || labelFor(id), icon: iconFor(id), key,
+    disabled: !commandEnabled(id, commandState),
+    checked: checked ?? commandChecked(id, commandState),
     run: () => {
       const run = A[id]
       if (typeof run === 'function') run()
@@ -883,6 +926,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   ]
   menusRef.current = menus
 
+  const drawingTools: QTool[] = []
   const standardTools: QTool[] = []
   const formattingTools: QTool[] = []
   const hiddenToolbars: { id: string; label: string; items: QTool[] }[] = []
@@ -910,8 +954,8 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
       mergeRecords: docRef.current.merge?.rows?.length || 0,
       picMode: picModeState,
       wrapMode: wrapModeState,
-      undoLabels: undoLabels.current,
-      redoLabels: redoLabels.current,
+      undoLabels: history.current.map(entry => entry.label),
+      redoLabels: future.current.map(entry => entry.label),
     }
     const bars = buildToolbars(env)
     standardTools.push(...bars.standard)
@@ -925,33 +969,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
       { id: 'mailMerge', label: 'Mail Merge', items: bars.mailMerge },
       { id: 'wordart', label: 'LettersArt', items: bars.wordart },
     )
-  }
-
-  const drawingTools: QTool[] = []
-  {
-    const env: ToolbarEnv = {
-      run: (id) => {
-        const fn = A[id]
-        if (typeof fn === 'function') fn()
-        else if (!runCommand(id)) flash(t('{0} is not available in this build.', COMMAND_LABELS[id] || labelFor(id)))
-      },
-      runArg: (id, arg) => {
-        const fn = A[id]
-        if (typeof fn === 'function') fn(arg)
-        else if (!runCommand(id, arg)) flash(t('{0} is not available in this build.', COMMAND_LABELS[id] || labelFor(id)))
-      },
-      item,
-      zoom, style, font, size,
-      outlineLevel: outlineLevelOf(docRef.current, activeLocation()?.para?.id),
-      outlineShow: outlineShow,
-      mergeRecord: (docRef.current.merge?.index || 0) + 1,
-      mergeRecords: docRef.current.merge?.rows?.length || 0,
-      picMode: picModeState,
-      wrapMode: wrapModeState,
-      undoLabels: undoLabels.current,
-      redoLabels: redoLabels.current,
-    }
-    drawingTools.push(...buildToolbars(env).drawing)
+    drawingTools.push(...bars.drawing)
   }
 
   /* Print Preview toolbar — mirrors Quire's tb-preview. */
@@ -1002,10 +1020,14 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
 
   const pageCount = pageGroups.length || layoutPageCount
   const hf = docRef.current.headerFooter || {}
-  const showPageChrome = Boolean(hf.header || hf.footer || hf.showText)
+  const showPageChrome = Boolean(hf.header || hf.footer || hf.showText || hfEdit)
   const resolveFields = (value: string) => value.replace(/«PAGE»/g, '1').replace(/«NUMPAGES»/g, String(pageCount))
   const headerText = hf.header ? resolveFields(hf.header) : 'Quire'
   const footerText = hf.footer ? resolveFields(hf.footer) : t('Page {0} of {1}', 1, 1)
+  const editHeaderFooter = (kind: 'header' | 'footer', event: FormEvent<HTMLElement>) => {
+    docRef.current.headerFooter = { ...docRef.current.headerFooter, [kind]: event.currentTarget.innerText, showText: true }
+    commit({ keepSurface: true, label: t('Edit Header and Footer') })
+  }
 
   const pageStyle = {
     width: `${pageW}px`,
@@ -1168,13 +1190,13 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
                 <div className={`pages${columns > 1 ? ' multi' : ''}${marks ? ' marks' : ''}`} id="pages" style={{ width: '100%', transform: `scale(${zoom})` }}>
                   {(pageGroups.length ? pageGroups : [[]]).map((group, pageIndex) => <div className="pg" key={pageIndex} ref={pageIndex === 0 ? pageRef : undefined} style={{ ...pageStyle, height: `${pageH}px` }}>
                     {showPageChrome && <div className="pg-hdr" data-label={t('Header')} style={{ left: margin.left, top: margin.top / 2, right: margin.right, fontSize: 12 }}>
-                      <div className="p"><div className="pc"><span>{headerText}</span><span style={{ float: 'right' }}>{t('Sample document')}</span></div></div>
+                      <div className="p"><div className="pc" onDoubleClick={() => setHfEdit('header')}><span contentEditable={hfEdit === 'header'} suppressContentEditableWarning onInput={(event) => editHeaderFooter('header', event)}>{headerText}</span><span style={{ float: 'right' }}>{t('Sample document')}</span></div></div>
                     </div>}
                     <div className="pg-body" style={bodyStyle}>
                       <div className="pg-reg" style={{ width: '100%' }}>
                         <div className="pg-col" style={{ width: '100%', fontSize: '16px' }}
-                          ref={(element) => { surfaceRefs.current[pageIndex] = element as HTMLDivElement; if (pageIndex === 0) surfaceRef.current = element }} contentEditable={!readonly && view !== 'preview'} suppressContentEditableWarning
-                          onInput={syncSurface} onMouseUp={captureCaret} onKeyUp={captureCaret}
+                          ref={(element) => { surfaceRefs.current[pageIndex] = element as HTMLDivElement; if (pageIndex === 0) surfaceRef.current = element }} contentEditable={canEdit} suppressContentEditableWarning
+                          onInput={syncSurface} onPaste={pasteText} onClick={selectImage} onMouseUp={captureCaret} onKeyUp={captureCaret}
                           aria-label="Document editor" spellCheck={spellOn} />
                       </div>
                     </div>
@@ -1182,7 +1204,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
                       <div className="p"><div className="pc"><span>1</span> {t('Footnotes are numbered automatically and placed at the bottom of the page.')}</div></div>
                     </div>}
                     {showPageChrome && <div className="pg-ftr" data-label={t('Footer')} style={{ left: margin.left, right: margin.right, bottom: margin.bottom / 2, fontSize: 12 }}>
-                      <div className="p"><div className="pc"><span style={{ float: 'right' }}>{footerText}</span></div></div>
+                      <div className="p"><div className="pc" onDoubleClick={() => setHfEdit('footer')}><span contentEditable={hfEdit === 'footer'} suppressContentEditableWarning onInput={(event) => editHeaderFooter('footer', event)} style={{ float: 'right' }}>{footerText}</span></div></div>
                     </div>}
                     <div className="crop" />
                   </div>)}
@@ -1244,8 +1266,8 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
           <label className="ck"><input type="checkbox" checked={findAllFlag} onChange={(e) => setFindAllFlag(e.target.checked)} /> {t('Find all')}</label></div>
         <div className="tp-btns">
           <button className="btn" onClick={doFindNext}>{t('Find Next')}</button>
-          <button className="btn" onClick={() => replaceDocumentText(false)}>{t('Replace')}</button>
-          <button className="btn" onClick={() => replaceDocumentText(true)}>{t('Replace All')}</button>
+          <button className="btn" disabled={!canEdit || !findText} onClick={() => replaceDocumentText(false)}>{t('Replace')}</button>
+          <button className="btn" disabled={!canEdit || !findText} onClick={() => replaceDocumentText(true)}>{t('Replace All')}</button>
           <button className="btn" onClick={() => setDialog(null)}>{t('Cancel')}</button>
         </div>
       </QDialog>}

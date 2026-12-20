@@ -18,6 +18,8 @@ export interface CommandEnv {
   doc: Doc
   loc: Location | null
   selection: string
+  selectedImageKey?: string
+  headerFooterMode?: 'header' | 'footer'
   arg?: string
 }
 

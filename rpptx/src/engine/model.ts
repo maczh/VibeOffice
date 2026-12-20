@@ -7,6 +7,12 @@ export interface Para { align?: 'left' | 'center' | 'right'; runs: Run[]; bullet
 export interface Fill { color: string; alpha?: number }
 export interface Line { color: string; width?: number; dash?: string }
 
+export interface Placeholder {
+  type: string
+  idx?: number
+  inherited?: Pick<Shape, 'x' | 'y' | 'w' | 'h' | 'rot'>
+}
+
 export interface Shape {
   id: string
   kind: 'sp' | 'pic' | 'cxnSp' | 'graphicFrame'
@@ -18,6 +24,7 @@ export interface Shape {
   line?: Line | null
   text?: Para[]
   image?: { part: string; rId: string; url: string }
+  placeholder?: Placeholder
   raw?: string
   name?: string
 }

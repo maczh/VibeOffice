@@ -67,11 +67,12 @@ const TOOL_LABELS: Record<string, string> = {
 /** A toolbar button for a command id, carrying the original's icon and tip. */
 export function toolButton(env: ToolbarEnv, id: string, run?: () => void): QTool {
   const meta = META_BY_ID[id]
+  const { checked, disabled } = env.item(id)
   return {
     id,
     icon: meta?.icon,
     tip: meta?.tip || meta?.label || TOOL_LABELS[id],
-    label: undefined,
+    checked, disabled,
     run: run || (() => env.run(id)),
   }
 }
@@ -95,6 +96,8 @@ function splitButton(env: ToolbarEnv, id: string, items: QItem[], tip?: string):
     id,
     icon: meta?.icon,
     tip: tip || meta?.tip || meta?.label || TOOL_LABELS[id],
+    disabled: env.item(id).disabled,
+    checked: env.item(id).checked,
     run: () => env.run(id),
     split: { items },
   }
@@ -109,7 +112,7 @@ function historyPanel(env: ToolbarEnv, kind: 'undo' | 'redo'): QItem[] {
   if (!list.length) return []
   return [{
     panel: (
-      <HistoryList labels={list.slice(0, 40)} kind={kind}
+      <HistoryList labels={list.slice(-40).reverse()} kind={kind}
         onPick={(count) => { for (let i = 0; i < count; i++) env.run(kind) }} />
     ),
   }]

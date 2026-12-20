@@ -2,7 +2,7 @@
  * line spacing, table and column grids, and the drawing-object panels. They act
  * on the same model the rest of the editor uses, so the result survives a rebuild
  * and a save. */
-import { type Border, type BorderSet, type Cell, type ImageRef, type Para, isPara } from '../engine/model'
+import { type Block, type Border, type BorderSet, type Cell, type Doc, type ImageRef, type Para, isPara } from '../engine/model'
 import { SHAPE_BY_GEOM } from '../geometryData'
 import { type CommandEnv, type CommandFn } from './documentCommands'
 
@@ -156,16 +156,26 @@ export function setColumns(env: CommandEnv, count: number): string | undefined {
 /* ------------------------------------------------------------------ drawing */
 
 /** The picture the drawing and picture panels act on. */
-export function selectedImage(env: CommandEnv): ImageRef | null {
-  const runs = env.loc?.para?.runs || []
-  const found = runs.find((r) => r.image)?.image
-  if (found) return found
-  for (const block of env.doc.blocks) {
-    if (!isPara(block)) continue
-    const image = block.runs.find((r) => r.image)?.image
-    if (image) return image
+function imageKey(image: ImageRef): string {
+  return `${image.part}|${image.rId}|${image.url}`
+}
+
+function allImages(doc: Doc): ImageRef[] {
+  const images: ImageRef[] = []
+  const visit = (block: Block) => {
+    if (isPara(block)) {
+      for (const run of block.runs) if (run.image) images.push(run.image)
+      return
+    }
+    for (const row of block.rows) for (const cell of row) for (const para of cell.paras) visit(para)
   }
-  return null
+  for (const block of doc.blocks) visit(block)
+  return images
+}
+
+export function selectedImage(env: CommandEnv): ImageRef | null {
+  if (env.selectedImageKey) return allImages(env.doc).find((image) => imageKey(image) === env.selectedImageKey) || null
+  return env.loc?.para?.runs.find((r) => r.image)?.image || null
 }
 
 /** The text-wrapping modes the original offers, with their labels. */
@@ -267,6 +277,29 @@ export const toolbarCommands: Record<string, CommandFn> = {
     img.washout = env.arg === 'washout' ? true : undefined
     return undefined
   },
+  picMoreContrast: (env) => adjustPicture(env, 'contrast', 10),
+  picLessContrast: (env) => adjustPicture(env, 'contrast', -10),
+  picMoreBright: (env) => adjustPicture(env, 'brightness', 10),
+  picLessBright: (env) => adjustPicture(env, 'brightness', -10),
+  picRotate: (env) => {
+    const img = selectedImage(env)
+    if (!img) return 'Select a picture first.'
+    img.rotation = ((img.rotation || 0) + 90) % 360
+    return undefined
+  },
+  picReset: (env) => {
+    const img = selectedImage(env)
+    if (!img) return 'Select a picture first.'
+    delete img.contrast
+    delete img.brightness
+    delete img.crop
+    delete img.rotation
+    delete img.offset
+    delete img.gray
+    delete img.bw
+    delete img.washout
+    return undefined
+  },
   insertShape: (env) => {
     const para = env.loc?.para
     if (!para) return 'Place the cursor on the page first.'
@@ -299,6 +332,13 @@ export const toolbarCommands: Record<string, CommandFn> = {
   nudgeLeft: (env) => nudge(env, -4, 0),
   nudgeRight: (env) => nudge(env, 4, 0),
   setDefaults: () => undefined,
+}
+
+function adjustPicture(env: CommandEnv, key: 'contrast' | 'brightness', delta: number): string | undefined {
+  const img = selectedImage(env)
+  if (!img) return 'Select a picture first.'
+  img[key] = Math.max(10, Math.min(300, (img[key] ?? 100) + delta))
+  return undefined
 }
 
 /** Move the picture at the caret by a few pixels. */

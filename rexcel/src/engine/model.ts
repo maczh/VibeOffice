@@ -90,7 +90,7 @@ export function cellText(cell: Cell | undefined, wb: Workbook, fmt: (v: Cell['v'
 export const cloneWorkbook = (wb: Workbook): Workbook => ({
   sheets: wb.sheets.map((s) => ({
     ...s,
-    cells: new Map(s.cells),
+    cells: new Map(Array.from(s.cells, ([key, cell]) => [key, { ...cell }])),
     merges: s.merges.map((m) => ({ ...m })),
     colWidths: new Map(s.colWidths),
     rowHeights: new Map(s.rowHeights),

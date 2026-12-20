@@ -142,14 +142,21 @@ export const pictureCommands: Record<string, CommandFn> = {
   editObject: () => 'Double-click the object to edit it.',
 }
 
+function hfText(env: CommandEnv): { hf: NonNullable<Doc['headerFooter']>; key: 'header' | 'footer' } {
+  const hf = (env.doc.headerFooter ||= {})
+  const key = env.headerFooterMode || 'header'
+  return { hf, key }
+}
+
 export const headerFooterCommands: Record<string, CommandFn> = {
   headerFooter: (env) => { env.doc.headerFooter ||= {}; return undefined },
-  hfPageNum: (env) => { const hf = (env.doc.headerFooter ||= {}); hf.header = (hf.header || '') + ' «PAGE»'; return undefined },
-  hfNumPages: (env) => { const hf = (env.doc.headerFooter ||= {}); hf.header = (hf.header || '') + ' «NUMPAGES»'; return undefined },
-  hfFormatPageNum: (env) => { const hf = (env.doc.headerFooter ||= {}); hf.header = (hf.header || '').replace('«PAGE»', '1'); return undefined },
-  hfDate: (env) => { const hf = (env.doc.headerFooter ||= {}); hf.header = (hf.header || '') + ' ' + new Date().toLocaleDateString(); return undefined },
-  hfTime: (env) => { const hf = (env.doc.headerFooter ||= {}); hf.header = (hf.header || '') + ' ' + new Date().toLocaleTimeString(); return undefined },
-  hfAutoText: (env) => { const hf = (env.doc.headerFooter ||= {}); hf.header = (hf.header || '') + ' Quire'; return undefined },
+  hfPageNum: (env) => { const { hf, key } = hfText(env); hf[key] = (hf[key] || '') + ' «PAGE»'; return undefined },
+  hfNumPages: (env) => { const { hf, key } = hfText(env); hf[key] = (hf[key] || '') + ' «NUMPAGES»'; return undefined },
+  hfFormatPageNum: (env) => { const { hf, key } = hfText(env); hf[key] = (hf[key] || '').replace('«PAGE»', '1'); return undefined },
+  hfDate: (env) => { const { hf, key } = hfText(env); hf[key] = (hf[key] || '') + ' ' + new Date().toLocaleDateString(); return undefined },
+  hfTime: (env) => { const { hf, key } = hfText(env); hf[key] = (hf[key] || '') + ' ' + new Date().toLocaleTimeString(); return undefined },
+  hfAutoText: (env) => { const { hf, key } = hfText(env); hf[key] = (hf[key] || '') + ' Quire'; return undefined },
+
   hfShowText: (env) => { const hf = (env.doc.headerFooter ||= {}); hf.showText = !hf.showText; return undefined },
   hfLinkPrev: (env) => { const hf = (env.doc.headerFooter ||= {}); hf.linkPrev = !hf.linkPrev; return undefined },
   hfSwitch: (env) => {
