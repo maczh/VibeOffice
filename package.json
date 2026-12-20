@@ -18,7 +18,7 @@
     "build:react": "npm run build",
     "typecheck": "tsc --noEmit -p tsconfig.react.json",
     "test:react": "npm run build && node --test tests/react-packages.test.mjs tests/react-office-roundtrip.test.mjs",
-    "test:react-common": "node --test tests/react-packages.test.mjs tests/react-office-roundtrip.test.mjs"
+    "test:react-common": "npm run build && node --test tests/react-packages.test.mjs tests/react-office-roundtrip.test.mjs"
   },
   "dependencies": {
     "react": "^19.1.0",
