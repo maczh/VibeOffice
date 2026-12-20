@@ -1,0 +1,14 @@
+{
+ "commit": "1d67502377ca3b625e1c91b2316346e04f80902e",
+ "dirty": false,
+ "public": "0884b575c7234aaf115c8dd7114a9f424857745e",
+ "date": "2026-12-20T04:28:39.266Z",
+ "minutes": 22.1,
+ "tests": 573,
+ "pass": 571,
+ "fail": 1,
+ "todo": 1,
+ "failures": [
+  "Lectern: a link clicked in the slide show shows its address over the show, which goes on"
+ ]
+}
