@@ -1,8 +1,8 @@
 /* model → PPTX. Regenerates slide parts; keeps other source parts. A brand-new deck gets a
  * minimal but Office-valid master / layout / theme / presentation part set. */
 import { Package, NS, formats, newPackage, type FormatInfo } from '@voffice/react-shared'
-import { esc, escText } from '@voffice/react-shared'
-import { type Presentation, type Slide, type Shape, type Para } from './model'
+import { esc, escText, parseXml, serializeXml, mkEl, type El } from '@voffice/react-shared'
+import { eastAsianFont, styledParagraph, type Presentation, type Slide, type Shape, type Para } from './model'
 
 const P = NS.p, A = NS.a, R = NS.r
 const SLIDE_NS = `xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"`
@@ -18,37 +18,78 @@ function lineXml(l: Shape['line']): string {
   if (l && l.color) return `<a:ln w="${Math.round((l.width || 1) * 12700)}"><a:solidFill><a:srgbClr val="${hex(l.color)}"/></a:solidFill>${l.dash ? `<a:prstDash val="${l.dash}"/>` : ''}</a:ln>`
   return ''
 }
-function rPrXml(r: Para['runs'][number]['rPr']): string {
+function rPrXml(r: Para['runs'][number]['rPr'], keepLayout: boolean, tag = 'rPr', text = ''): string {
   if (!r) return ''
-  const attrs: string[] = ['lang="en-US"']
+  const attrs: string[] = []
+  if (r.lang) attrs.push(`lang="${esc(r.lang)}"`)
+  if (r.altLang) attrs.push(`altLang="${esc(r.altLang)}"`)
   if (r.size) attrs.push(`sz="${Math.round(r.size * 100)}"`)
-  if (r.bold) attrs.push('b="1"')
-  if (r.italic) attrs.push('i="1"')
-  if (r.underline) attrs.push('u="sng"')
+  if (r.bold !== undefined) attrs.push(`b="${+r.bold}"`)
+  if (r.italic !== undefined) attrs.push(`i="${+r.italic}"`)
+  if (r.underline !== undefined) attrs.push(`u="${r.underline ? 'sng' : 'none'}"`)
   let inner = ''
-  if (r.color) inner += `<a:solidFill><a:srgbClr val="${hex(r.color)}"/></a:solidFill>`
-  if (r.font) inner += `<a:latin typeface="${esc(r.font)}"/>`
-  return `<a:rPr ${attrs.join(' ')} dirty="0">${inner}</a:rPr>`
+  if (keepLayout && r.themeColor && r.color === r.themeColor.resolved) inner += r.themeColor.xml
+  else if (r.color) inner += `<a:solidFill><a:srgbClr val="${hex(r.color)}"/></a:solidFill>`
+  const font = keepLayout && r.themeFont && r.font === r.themeFont.resolved ? r.themeFont.token : r.font
+  if (font) inner += `<a:latin typeface="${esc(font)}"/>`
+  const ea = keepLayout ? r.ea?.face : eastAsianFont(r, text) ?? r.ea?.face
+  if (ea) inner += `<a:ea typeface="${esc(ea)}"/>`
+  attrs.push('dirty="0"')
+  return `<a:${tag} ${attrs.join(' ')}>${inner}</a:${tag}>`
 }
-function paraXml(p: Para): string {
-  const pPr = p.align || p.bullet ? `<a:pPr${p.align ? ` algn="${p.align === 'center' ? 'ctr' : p.align === 'right' ? 'r' : 'l'}"` : ''}>${p.bullet ? '<a:buChar char="•"/>' : '<a:buNone/>'}</a:pPr>` : ''
-  const runs = p.runs.map((r) => `<a:r>${rPrXml(r.rPr)}<a:t>${escText(r.text)}</a:t></a:r>`).join('')
+function paraXml(p: Para, keepLayout: boolean): string {
+  const align = p.align ? ` algn="${p.align === 'center' ? 'ctr' : p.align === 'right' ? 'r' : 'l'}"` : ''
+  const level = p.lvl === undefined ? '' : ` lvl="${p.lvl}"`
+  const bullet = p.bullet === undefined ? '' : p.bullet ? '<a:buChar char="•"/>' : '<a:buNone/>'
+  const defaults = rPrXml(p.defaults, keepLayout, 'defRPr')
+  const pPr = align || level || bullet || defaults ? `<a:pPr${level}${align}>${bullet}${defaults}</a:pPr>` : ''
+  const runs = p.runs.map((r) => `<a:r>${rPrXml(r.rPr, keepLayout, 'rPr', r.text)}<a:t>${escText(r.text)}</a:t></a:r>`).join('')
   return `<a:p>${pPr}${runs || '<a:endParaRPr lang="en-US"/>'}</a:p>`
 }
-function txBodyXml(text: Para[] | undefined): string {
-  const paras = (text && text.length ? text : [{ runs: [] } as Para]).map(paraXml).join('')
-  return `<p:txBody><a:bodyPr wrap="square"><a:normAutofit/></a:bodyPr><a:lstStyle/>${paras}</p:txBody>`
+function txBodyXml(s: Shape, keepLayout: boolean): string {
+  const text = s.text?.length ? s.text : [{ runs: [] }]
+  const paras = text.map(p => paraXml(keepLayout ? p : styledParagraph(p), keepLayout)).join('')
+  return `<p:txBody><a:bodyPr wrap="square"><a:normAutofit/></a:bodyPr>${s.listStyleXml ?? '<a:lstStyle/>'}${paras}</p:txBody>`
 }
 function xfrmXml(s: Shape, keepLayout: boolean): string {
   const base = keepLayout && s.placeholder?.inherited
-  if (base && s.x === base.x && s.y === base.y && s.w === base.w && s.h === base.h && s.rot === base.rot) return ''
-  return `<a:xfrm${s.rot ? ` rot="${Math.round(s.rot * 60000)}"` : ''}><a:off x="${Math.round(s.x)}" y="${Math.round(s.y)}"/><a:ext cx="${Math.round(s.w)}" cy="${Math.round(s.h)}"/></a:xfrm>`
+  const flips = (s.flipH ? ' flipH="1"' : '') + (s.flipV ? ' flipV="1"' : '')
+  if (base && !flips && s.x === base.x && s.y === base.y && s.w === base.w && s.h === base.h && s.rot === base.rot) return ''
+  return `<a:xfrm${flips}${s.rot ? ` rot="${Math.round(s.rot * 60000)}"` : ''}><a:off x="${Math.round(s.x)}" y="${Math.round(s.y)}"/><a:ext cx="${Math.round(s.w)}" cy="${Math.round(s.h)}"/></a:xfrm>`
 }
 
 function placeholderXml(s: Shape): string {
   const ph = s.placeholder
   if (!ph) return '<p:nvPr/>'
   return `<p:nvPr><p:ph type="${esc(ph.type)}"${ph.idx !== undefined ? ` idx="${ph.idx}"` : ''}/></p:nvPr>`
+}
+
+function pictureFill(s: Shape, rId: string): string {
+  const fill = s.blipFillXml ? parseXml(s.blipFillXml) : parseXml(`<p:blipFill ${SLIDE_NS}><a:blip/><a:stretch><a:fillRect/></a:stretch></p:blipFill>`)
+  const blip = fill.children.find(c => c.localName === 'blip')!
+  const embed = blip.attributes.find(a => a.localName === 'embed')
+  blip.setAttribute(embed?.name ?? 'r:embed', rId)
+  function effect(name: string, next?: El) {
+    const current = blip.children.find(c => c.localName === name)
+    if (!next) return current?.remove()
+    if (current) return current.replaceWith(next)
+    const ext = blip.children.find(c => c.localName === 'extLst')
+    if (ext) ext.replaceWith(next, ext.cloneNode(true))
+    else blip.appendChild(next)
+  }
+  effect('grayscl', s.grayscale ? mkEl('a:grayscl') : undefined)
+  effect('lum', s.brightness || s.contrast ? mkEl('a:lum', {
+    bright: Math.round((s.brightness ?? 0) * 1000), contrast: Math.round((s.contrast ?? 0) * 1000),
+  }) : undefined)
+  const rect = fill.children.find(c => c.localName === 'srcRect')
+  if (!s.crop) rect?.remove()
+  else if (!rect) blip.replaceWith(blip.cloneNode(true), mkEl('a:srcRect', s.crop))
+  else for (const [key, value] of Object.entries(s.crop)) {
+    const old = rect.getAttribute(key)
+    const current = old?.endsWith('%') ? Math.round(parseFloat(old) * 1000) : Number(old)
+    if (value !== current) rect.setAttribute(key, String(value))
+  }
+  return serializeXml(fill)
 }
 
 let shapeId = 1
@@ -58,26 +99,41 @@ function shapeXml(s: Shape, keepLayout: boolean): string {
   if (s.kind === 'pic' && s.image) {
     const rId = s.image.rId
     return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${esc(s.name || 'Picture')}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>${placeholderXml(s)}</p:nvPicPr>` +
-      `<p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+      pictureFill(s, rId) +
       `<p:spPr>${xfrmXml(s, keepLayout)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`
   }
   const tag = s.kind === 'cxnSp' ? 'p:cxnSp' : 'p:sp'
   const nvTag = s.kind === 'cxnSp' ? 'p:nvCxnSpPr' : 'p:nvSpPr'
   const cNvTag = s.kind === 'cxnSp' ? 'p:cNvCxnSpPr' : 'p:cNvSpPr'
   const geom = `<a:prstGeom prst="${esc(s.preset || 'rect')}"><a:avLst/></a:prstGeom>`
-  const tx = s.kind === 'cxnSp' ? '' : txBodyXml(s.text)
+  const tx = s.kind === 'cxnSp' ? '' : txBodyXml(s, keepLayout)
   return `<${tag}><${nvTag}><p:cNvPr id="${id}" name="${esc(s.name || 'Shape')}"/><${cNvTag}/>${placeholderXml(s)}</${nvTag}>` +
     `<p:spPr>${xfrmXml(s, keepLayout)}${geom}${fillXml(s.fill)}${lineXml(s.line)}</p:spPr>${tx}</${tag}>`
 }
 
-function slideXml(slide: Slide, keepLayout: boolean): string {
+function slideXml(slide: Slide, keepLayout: boolean, backgroundId?: string): string {
   shapeId = 1
-  const bg = slide.background ? `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${hex(slide.background)}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` : ''
+  const source = slide.sourceBackground
+  const mapping = keepLayout && slide.colorMapXml !== undefined ? slide.colorMapXml : '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>'
+  let bg = ''
+  if (keepLayout && source && source.color === slide.background) bg = source.xml
+  else if (slide.background) bg = `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${hex(slide.background)}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>`
+  else if (backgroundId && slide.backgroundImage) {
+    const fill = parseXml(slide.backgroundImage.fillXml)
+    const blip = fill.children.find(c => c.localName === 'blip')!
+    const embed = blip.attributes.find(a => a.localName === 'embed')
+    blip.setAttribute(embed?.name ?? 'r:embed', backgroundId)
+    bg = `<p:bg><p:bgPr>${serializeXml(fill)}<a:effectLst/></p:bgPr></p:bg>`
+  } else if (slide.gradient) {
+    const { angle, scaled, stops } = slide.gradient
+    const list = stops.map(stop => `<a:gs pos="${stop.pos}"><a:srgbClr val="${hex(stop.color)}"><a:alpha val="${stop.alpha}"/></a:srgbClr></a:gs>`).join('')
+    bg = `<p:bg><p:bgPr><a:gradFill><a:gsLst>${list}</a:gsLst><a:lin ang="${angle}" scaled="${+scaled}"/></a:gradFill><a:effectLst/></p:bgPr></p:bg>`
+  }
   const shapes = slide.shapes.map((s) => shapeXml(s, keepLayout)).join('')
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<p:sld ${SLIDE_NS}><p:cSld>${bg}<p:spTree>` +
     `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
     `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
-    shapes + `</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`
+    shapes + `</p:spTree></p:cSld>${mapping}</p:sld>`
 }
 
 /* ---------- minimal new-deck parts ---------- */
@@ -117,11 +173,26 @@ export async function writePptx(pres: Presentation, opts: PptxWriteOpts = {}): P
       }
     }
   }
-  pres.slides.forEach((s, i) => {
+  const backgrounds = new Map<string, string>()
+  for (const [i, slide] of pres.slides.entries()) {
     const part = parts[i]
-    pkg.addPart(part, slideXml(s, !!opts.pkg && s.part === part), CT.slide)
+    const keepLayout = !!opts.pkg && slide.part === part
+    const image = slide.backgroundImage
+    let backgroundId: string | undefined
+    if (image && !slide.background && !(keepLayout && slide.sourceBackground)) {
+      let name = backgrounds.get(image.part)
+      if (!name) {
+        const ext = image.part.split('.').pop()?.toLowerCase() || 'png'
+        name = pkg.nextMediaName(ext === 'jpg' ? 'jpeg' : ext)
+        const bytes = new Uint8Array(await (await fetch(image.url)).arrayBuffer())
+        pkg.addPart('ppt/media/' + name, bytes)
+        backgrounds.set(image.part, name)
+      }
+      backgroundId = pkg.addRel(part, NS.rel + '/image', '../media/' + name)
+    }
+    pkg.addPart(part, slideXml(slide, keepLayout, backgroundId), CT.slide)
     if (!opts.pkg) pkg.addRel(part, NS.rel + '/slideLayout', '../slideLayouts/slideLayout1.xml')
-  })
+  }
   if (!opts.pkg) {
     pkg.addPart('ppt/theme/theme1.xml', THEME, CT.theme)
     pkg.addPart('ppt/slideMasters/slideMaster1.xml', MASTER, CT.master)

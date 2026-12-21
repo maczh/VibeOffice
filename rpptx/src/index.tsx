@@ -66,6 +66,7 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
   const slide = pres.slides[slideIndex]
   const shapes = slide.shapes.filter(editable)
   const shape = shapes[textIndex]
+  const cropDialog = useRef<HTMLDialogElement>(null)
   const history = useRef<Change[]>([])
   const future = useRef<Change[]>([])
   const pkgRef = useRef<Package | null>(null)
@@ -201,7 +202,7 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
   }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || dialog) return
+      if (event.isComposing || dialog || cropDialog.current?.open) return
       if (event.key === 'F5' && !event.ctrlKey && !event.metaKey) {
         event.preventDefault()
         setShow(event.shiftKey ? slideIndex : 0)
@@ -238,10 +239,35 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
   const insertSlide = { id: 'slide', label: 'New Slide', run: addSlide, disabled: !!readonly || !!busy }
   const textTool = { id: 'text', label: 'Text Box', run: insertTextBox, disabled: !!readonly || !!busy }
   const pictureTool = { id: 'picture', label: 'Picture…', run: choosePicture, disabled: !!readonly || !!busy }
-  const rotateTool = {
-    id: 'rotatePicture', label: 'Rotate Right 90°', disabled: !!readonly || !!busy || shape?.kind !== 'pic',
-    run: () => { if (shape?.kind === 'pic') editShape(shape, { rot: ((shape.rot ?? 0) + 90) % 360 }) },
+  const pictureCommand = (id: string, label: string, patch: Partial<Shape>) => ({
+    id, label, disabled: !!readonly || !!busy || shape?.kind !== 'pic',
+    run: () => { if (shape?.kind === 'pic') editShape(shape, patch) },
+  })
+  const pictureTools = [
+    pictureCommand('rotatePicture', 'Rotate Right 90°', { rot: ((shape?.rot ?? 0) + 90) % 360 }),
+    pictureCommand('flipH', 'Flip Horizontal', { flipH: !shape?.flipH }),
+    pictureCommand('flipV', 'Flip Vertical', { flipV: !shape?.flipV }),
+    pictureCommand('resetOrientation', 'Reset Orientation', { rot: 0, flipH: false, flipV: false }),
+  ]
+  const adjustPicture = (key: 'brightness' | 'contrast', delta: number) => {
+    const value = shape?.[key] ?? 0
+    const next = Math.min(100, Math.max(-100, value + delta))
+    const label = `${delta > 0 ? 'More' : 'Less'} ${key === 'brightness' ? 'Brightness' : 'Contrast'}`
+    const tool = pictureCommand(key + (delta > 0 ? 'Up' : 'Down'), label, { [key]: next })
+    return { ...tool, disabled: tool.disabled || next === value }
   }
+  const corrections = [
+    { id: 'crop', label: 'Crop…', disabled: !!readonly || !!busy || shape?.kind !== 'pic', run: () => {
+      cropDialog.current?.querySelectorAll('input').forEach(input => input.setCustomValidity(''))
+      cropDialog.current?.querySelector('form')?.reset()
+      cropDialog.current?.showModal()
+    } },
+    { ...pictureCommand('resetCrop', 'Reset Crop', { crop: undefined }), disabled: !!readonly || !!busy || !shape?.crop },
+    adjustPicture('brightness', 10), adjustPicture('brightness', -10),
+    adjustPicture('contrast', 10), adjustPicture('contrast', -10),
+    pictureCommand('grayscale', 'Grayscale', { grayscale: !shape?.grayscale }),
+    pictureCommand('resetCorrections', 'Reset Corrections', { brightness: 0, contrast: 0, grayscale: false }),
+  ]
   const removeTool = { label: 'Delete Shape', run: deleteShape, disabled: !!readonly || !!busy || !shape }
   const fromStart = { id: 'start', label: 'From Beginning', key: 'F5', run: () => setShow(0) }
   const fromCurrent = { id: 'current', label: 'From Current Slide', key: 'Shift+F5', run: () => setShow(slideIndex) }
@@ -250,11 +276,11 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
     { label: 'Edit', items: [{ label: 'Undo', run: undo, disabled: readonly || !history.current.length }, { label: 'Redo', run: redo, disabled: readonly || !future.current.length }, { sep: true, label: '' }, removeTool] },
     { label: 'View', items: [{ label: 'Fit to Window', disabled: true }, { label: 'Zoom In', disabled: true }, { label: 'Slide Show', run: fromStart.run }] },
     { label: 'Insert', items: [insertSlide, { label: 'Duplicate Slide', disabled: true }, textTool, pictureTool, { label: 'Shape', disabled: true }] },
-    { label: 'Format', items: [rotateTool, { label: 'Bold' }, { label: 'Italic' }, { label: 'Shape Fill' }, { label: 'Slide Background…' }] },
+    { label: 'Format', items: [...pictureTools, ...corrections, { label: 'Bold' }, { label: 'Italic' }, { label: 'Shape Fill' }, { label: 'Slide Background…' }] },
     { label: 'Slide Show', items: [fromStart, fromCurrent] },
     { label: 'Help', items: [{ label: 'About Lectern', run: () => setDialog('about') }] }
   ]
-  const tools = [{ id: 'new', label: 'New', run: newDocument }, { id: 'open', label: 'Open', run: chooseFile }, { id: 'online-open', label: 'Online Open', run: () => setDialog('open') }, { id: 'save', label: 'Save', run: save }, { id: 'undo', label: 'Undo', run: undo }, { id: 'redo', label: 'Redo', run: redo }, { id: 'online-save', label: 'Online Save', run: () => setDialog('save') }, { id: 'about', label: 'About', run: () => setDialog('about') }, insertSlide, textTool, pictureTool, rotateTool, { id: 'show', label: 'Slide Show', run: fromStart.run }]
+  const tools = [{ id: 'new', label: 'New', run: newDocument }, { id: 'open', label: 'Open', run: chooseFile }, { id: 'online-open', label: 'Online Open', run: () => setDialog('open') }, { id: 'save', label: 'Save', run: save }, { id: 'undo', label: 'Undo', run: undo }, { id: 'redo', label: 'Redo', run: redo }, { id: 'online-save', label: 'Online Save', run: () => setDialog('save') }, { id: 'about', label: 'About', run: () => setDialog('about') }, insertSlide, textTool, pictureTool, ...pictureTools, { id: 'show', label: 'Slide Show', run: fromStart.run }]
   return <ErrorBoundary><div className="vo-office">
     <div className="vo-title">Lectern — {name}{dirty ? ' *' : ''}</div>
     <input ref={pictureInput} id="rpptx-picture" hidden type="file" accept="image/*" onChange={event => {
@@ -268,7 +294,36 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
       if (file) void open(file)
     }} />
     <MenuBar menus={menus} /><Toolbar items={tools} />
-    <Ribbon tabs={[{ id: 'home', label: 'Home', items: tools }, { id: 'insert', label: 'Insert', items: [insertSlide, textTool, pictureTool] }, { id: 'show', label: 'Slide Show', items: [fromStart, fromCurrent] }]} />
+    <Ribbon tabs={[{ id: 'home', label: 'Home', items: tools }, { id: 'insert', label: 'Insert', items: [insertSlide, textTool, pictureTool] }, { id: 'pictureFormat', label: 'Picture Format', items: [...pictureTools, ...corrections] }, { id: 'show', label: 'Slide Show', items: [fromStart, fromCurrent] }]} />
+    {shape?.kind === 'pic' && <dialog key={shape.id} ref={cropDialog} aria-label="Crop Picture">
+      <form method="dialog" onSubmit={event => {
+        const form = event.currentTarget
+        const data = new FormData(form)
+        const edge = (key: string) => Math.round(Number(data.get(key)) * 1000)
+        const crop = { l: edge('l'), t: edge('t'), r: edge('r'), b: edge('b') }
+        if (crop.l + crop.r >= 100000 || crop.t + crop.b >= 100000) {
+          event.preventDefault()
+          const field = form.querySelector<HTMLInputElement>(crop.l + crop.r >= 100000 ? '[name=r]' : '[name=b]')!
+          field.setCustomValidity('Opposite sides must total less than 100%.')
+          field.reportValidity()
+          return
+        }
+        if (!readonly && !busy) editShape(shape, { crop })
+      }}>
+        <fieldset style={{ display: 'grid', gap: 8 }}>
+          <legend>Crop from original (%)</legend>
+          {(['Left', 'Top', 'Right', 'Bottom'] as const).map(label => {
+            const key = label[0].toLowerCase() as 'l' | 't' | 'r' | 'b'
+            return <label key={key} style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>{label}
+              <input type="number" required name={key} min="-100" max="100" step="0.001" defaultValue={(shape.crop?.[key] ?? 0) / 1000}
+                onInput={e => e.currentTarget.form?.querySelectorAll('input').forEach(input => input.setCustomValidity(''))} />
+            </label>
+          })}
+        </fieldset>
+        <button type="submit">Apply</button>
+        <button type="button" onClick={() => cropDialog.current?.close()}>Cancel</button>
+      </form>
+    </dialog>}
     <main className="vo-editor">
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', margin: '0 auto 14px', maxWidth: '8.5in' }}>
         <label>Slide <select aria-label="Slide" value={slideIndex} onChange={e => setCurrent({ pres, slideIndex: +e.target.value, textIndex: 0 })}>

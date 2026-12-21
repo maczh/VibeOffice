@@ -1,5 +1,5 @@
 import { useRef, useState, type PointerEvent } from 'react'
-import { emu, presetSvg, px, type Presentation, type Shape } from './engine'
+import { emu, fontFamily, gradientCss, presetSvg, px, pictureBounds, pictureFilter, styledParagraph, type Presentation, type Shape } from './engine'
 
 interface SlideViewProps {
   pres: Presentation
@@ -31,17 +31,24 @@ function color(value?: string) {
 function ShapeContent({ shape }: { shape: Shape }) {
   const w = Math.max(1, px(shape.w)), h = Math.max(1, px(shape.h))
   if (shape.raw) return <rect width={w} height={h} fill="none" stroke="currentColor" strokeDasharray="5 4" />
-  if (shape.image?.url) return <image href={shape.image.url} width={w} height={h} preserveAspectRatio="none" />
+  if (shape.image?.url) {
+    const bounds = pictureBounds(shape)
+    return <svg width={w} height={h} overflow="hidden">
+      <image href={shape.image.url} style={{ filter: pictureFilter(shape) }} preserveAspectRatio="none"
+        x={bounds.x * w} y={bounds.y * h} width={bounds.width * w} height={bounds.height * h}
+        transform={`translate(${shape.flipH ? w : 0} ${shape.flipV ? h : 0}) scale(${shape.flipH ? -1 : 1} ${shape.flipV ? -1 : 1})`} />
+    </svg>
+  }
   const geometry = presetSvg(shape.preset || 'rect', w, h, color(shape.fill?.color), color(shape.line?.color), (shape.line?.width ?? 1) * 4 / 3)
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${geometry}</svg>`
   return <>
     <image width={w} height={h} href={`data:image/svg+xml,${encodeURIComponent(svg)}`} />
     {shape.text && <foreignObject width={w} height={h}>
       <div style={{ padding: '4px 9px', color: '#000', font: '18pt/1.15 Calibri, Carlito, sans-serif', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-        {shape.text.map((p, index) => <div key={index} style={{ textAlign: p.align, minHeight: '1em', paddingLeft: `${(p.lvl ?? 0) * 18}px` }}>
+        {shape.text.map(styledParagraph).map((p, index) => <div key={index} style={{ textAlign: p.align, minHeight: '1em', paddingLeft: `${(p.lvl ?? 0) * 18}px` }}>
           {p.bullet && '• '}
           {p.runs.map((run, i) => <span key={i} style={{
-            color: color(run.rPr?.color) ?? 'inherit', fontFamily: run.rPr?.font,
+            color: color(run.rPr?.color) ?? 'inherit', fontFamily: fontFamily(run.rPr, run.text),
             fontSize: run.rPr?.size ? `${run.rPr.size}pt` : undefined,
             fontWeight: run.rPr?.bold ? 'bold' : undefined, fontStyle: run.rPr?.italic ? 'italic' : undefined,
             textDecoration: run.rPr?.underline ? 'underline' : undefined,
@@ -65,6 +72,10 @@ export function SlideView({ pres, index, selected, select, move, resize }: Slide
   return <svg viewBox={`0 0 ${px(pres.slideW)} ${px(pres.slideH)}`} data-slide={index + 1}
     style={{ display: 'block', width: '100%', height: '100%', userSelect: 'none' }}>
     <rect width={px(pres.slideW)} height={px(pres.slideH)} fill={color(slide.background) ?? '#fff'} />
+    {!slide.background && slide.gradient && <foreignObject width="100%" height="100%">
+      <div style={{ height: '100%', backgroundImage: gradientCss(slide.gradient, pres) }} />
+    </foreignObject>}
+    {!slide.background && slide.backgroundImage && <image width="100%" height="100%" href={slide.backgroundImage.url} preserveAspectRatio="none" />}
     {slide.shapes.map(shape => {
       const bounds = resizeDrag?.shape === shape ? resizeDrag.bounds : shape
       const x = px(drag?.shape === shape ? drag.x : bounds.x), y = px(drag?.shape === shape ? drag.y : bounds.y)

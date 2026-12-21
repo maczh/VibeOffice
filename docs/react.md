@@ -23,7 +23,7 @@ return <RWord ref={ref} fileName="Letter.docx" onSave={(blob, name) => { /* pers
 
 Run a package with `npm run dev -w rword`, `npm run dev -w rexcel` or `npm run dev -w rpptx`. Run the integrated host with `npm run dev:react`. Build libraries with `npm run build -w rword` (and the matching package). `npm run build` builds all React workspaces, including the integrated host; `npm run build:react` is an alias.
 
-`npm run typecheck` checks the React sources. `npm run test:react` builds all five workspaces and runs seventeen tests: public exports, online connector request fixtures, DOCX/XLSX/PPTX round trips, Lectern image media, selected DOCX properties, numbering definitions and worksheet reference shifts. Export checks do not exercise component refs or editor commands.
+`npm run typecheck` checks the React sources. `npm run test:react` builds all five workspaces and runs eighteen tests: public exports, online connector request fixtures, DOCX/XLSX/PPTX round trips, Lectern image media, selected DOCX properties, numbering definitions and worksheet reference shifts. Export checks do not exercise component refs or editor commands.
 
 ## Replication progress (2026-12-20)
 
@@ -42,7 +42,10 @@ The reference is the classic implementation under `public/`. A matching command 
 - [x] Lectern: Chromium tests drag and resize a title, insert and resize a picture, rotate it 90°, undo/redo, resize again with a fixed opposite corner, and reopen the download. Delete edits text in the textarea and removes a selected object from the canvas or shape selector.
 - [x] Lectern: placeholder type/index and whole transforms inherited from layout or master are covered by package tests. Text edits keep inherited bounds, geometry edits override them, and exports without the source package materialize the resolved bounds.
 - [x] Lectern: empty title, subtitle, body and object placeholders offer editor-only prompts. Chromium exercises a title without a text body, slide show, input, undo/redo and save/reopen.
-- [ ] P1 — Lectern: partial transforms, inherited text styles, theme/background rendering and additional picture formatting remain.
+- [x] Lectern text: master text groups, master/layout placeholder lists, shape list levels, paragraph defaults and direct runs cascade into the editor, slide show and static preview. Supports alignment, basic bullets, size, bold, italic, underline, Latin theme fonts and scheme colors. Same-package saves retain inherited styles and direct theme references.
+- [x] Lectern backgrounds: slide, layout and master solid fills resolve theme color maps and solid background style references. Same-package saves preserve the original background XML; standalone exports use resolved RGB.
+- [x] Lectern Picture Format: flip horizontally/vertically, reset orientation, adjust brightness/contrast, toggle grayscale and reset corrections. Browser tests cover undo, CSS previews, downloaded DrawingML and unchanged image bytes. CSS filters approximate Office corrections.
+- [ ] P1 — Lectern: partial transforms, complex list numbering, East Asian theme fonts, gradient and picture backgrounds, crop editing and external Office validation remain.
 - [x] P2 — Add local-fixture request tests for HTTP, WebDAV, presigned PUT, multipart POST and S3 SigV4/list. Large-document history costs and bundle splitting remain open.
 
 After `npm run test:react`, run `node tools/react-ui.mjs` with `agent-browser` installed. It starts local Vite servers on ports 5194–5197 and runs seven Chromium tests for Quire, Ledger, Lectern and the integrated host. Set `AGENT_BROWSER_EXECUTABLE_PATH` to the local Chrome executable when needed. These tests reopen downloads with the React engines; they do not certify acceptance by external Office applications.
