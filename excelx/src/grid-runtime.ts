@@ -63,6 +63,34 @@ export function installExcelxGridRuntime(runtime: Window): void {
     G.canvas = canvas;
     G.input = inp;
     G.surfaceOwnedByReact = direct;
+    // React effects can detach and reconnect independently of the workbook.
+    // Only the engine mount owns the scrollbars and the rendered sheet.
+    let disposed = false, detach = null;
+    L.addMountCleanup(() => {
+      disposed = true;
+      detach?.();
+      delete G.reactMountInteractions;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      dirty = false;
+      vbar?.destroy(); hbar?.destroy();
+      clearTimeout(hoverTimer);
+      // The hold timer has its own abort handler. Do not unregister it while
+      // the mount signal is still dispatching cleanup callbacks.
+      clearInterval(autoTimer);
+      drag = null;
+      guide?.remove(); tipEl?.remove();
+      guide = tipEl = hoverTimer = hoverCm = autoTimer = selObj = lastFrame = null;
+      objEls.clear();
+      widgets = [];
+      if (layer) delete layer._sheet;
+      wrap = canvas = layer = vbar = hbar = inp = null;
+      G.wb = G.canvas = G.input = G.lastFill = null;
+      G._wx = G._wy = 0;
+      G.surfaceOwnedByReact = G.scrollLock = endMode = false;
+      curCls = 'cur-cell';
+      G.state = { marquee: null, hl: null, fillTo: null, dragTo: null, pages: null };
+    });
+    L.onLook(() => { L.render.lookColors(); G.paint(); });
     vbar = new Scrollbar(L.$('#vscroll'), 'v', (pos, how) => scrollTo('v', pos, how));
     hbar = new Scrollbar(L.$('#hscroll'), 'h', (pos, how) => scrollTo('h', pos, how));
     G.setWorkbook(wb);
@@ -72,40 +100,26 @@ export function installExcelxGridRuntime(runtime: Window): void {
     const onCut = (e) => { if (L.editor.active) return; e.preventDefault(); L.clip.copy(e, true); };
     const onPaste = (e) => { if (L.editor.active) return; e.preventDefault(); L.clip.paste(e); };
     const handlers = { pointerdown: onPointerDown, pointermove: onHover, dblclick: onDblClick, wheel: onWheel, contextmenu: onContext, focus: onFocus, keydown: onKey, input: onInput, compositionstart: onCompositionStart, copy: onCopy, cut: onCut, paste: onPaste };
-    if (direct) {
-      G.reactMountInteractions = () => {
-        if (!wrap || !inp) return () => {};
-        const resizeObserver = new ResizeObserver(() => G.paint(true));
-        resizeObserver.observe(wrap);
-        for (const [type, handler] of Object.entries(handlers)) (type === 'keydown' || type === 'input' || type === 'compositionstart' || type === 'copy' || type === 'cut' || type === 'paste' ? inp : wrap).addEventListener(type, handler, type === 'wheel' ? { passive: false } : undefined);
-        G.reactInteractionMounted = true;
-        return () => {
-          for (const [type, handler] of Object.entries(handlers)) (type === 'keydown' || type === 'input' || type === 'compositionstart' || type === 'copy' || type === 'cut' || type === 'paste' ? inp : wrap).removeEventListener(type, handler);
-          resizeObserver.disconnect();
-          if (raf) { cancelAnimationFrame(raf); raf = 0; }
-          dirty = false;
-          vbar.destroy(); hbar.destroy();
-          vbar = hbar = null;
-          clearTimeout(hoverTimer); hoverTimer = null; hoverCm = null;
-          clearLinkHoldTimer();
-          G.reactInteractionMounted = false;
-        };
+    const attach = () => {
+      if (disposed || detach) return () => {};
+      const inputEvents = new Set(['keydown', 'input', 'compositionstart', 'copy', 'cut', 'paste']);
+      const target = type => inputEvents.has(type) ? inp : wrap;
+      const resizeObserver = new ResizeObserver(() => { if (detach === release) G.paint(true); });
+      const release = () => {
+        if (detach !== release) return;
+        detach = null;
+        resizeObserver.disconnect();
+        for (const [type, handler] of Object.entries(handlers)) target(type).removeEventListener(type, handler);
+        G.reactInteractionMounted = false;
       };
-    } else {
-      wrap.addEventListener('pointerdown', onPointerDown);
-      wrap.addEventListener('pointermove', onHover);
-      wrap.addEventListener('dblclick', onDblClick);
-      wrap.addEventListener('wheel', onWheel, { passive: false });
-      wrap.addEventListener('contextmenu', onContext);
-      wrap.addEventListener('focus', onFocus);
-      inp.addEventListener('keydown', onKey);
-      inp.addEventListener('input', onInput);
-      inp.addEventListener('compositionstart', onCompositionStart);
-      inp.addEventListener('copy', onCopy);
-      inp.addEventListener('cut', onCut);
-      inp.addEventListener('paste', onPaste);
-      new ResizeObserver(() => G.paint(true)).observe(wrap);
-    }
+      detach = release;
+      resizeObserver.observe(wrap);
+      for (const [type, handler] of Object.entries(handlers)) target(type).addEventListener(type, handler, type === 'wheel' ? { passive: false } : undefined);
+      G.reactInteractionMounted = direct;
+      return release;
+    };
+    if (direct) G.reactMountInteractions = attach;
+    else attach();
     G.focus();
   };
   G.setWorkbook = function (wb) {
@@ -120,8 +134,8 @@ export function installExcelxGridRuntime(runtime: Window): void {
   G.refocus = G.focus;
 
   /* ------------------------------------------------------------ painting */
-  L.onLook(() => { L.render.lookColors(); G.paint(); });   /* headers and selection follow the look */
   G.paint = function (now) {
+    if (!G.wb) return;
     dirty = true;
     if (now === true) { draw(); return; }
     if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (dirty) draw(); });

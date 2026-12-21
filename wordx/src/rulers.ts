@@ -42,6 +42,14 @@ export function installWordxRulers(runtime: Window): void {
   };
   RU.mount = function (hEl, vEl, cEl) {
     H = hEl; V = vEl; corner = cEl;
+    L.addMountCleanup(() => {
+      H = V = corner = canvasRoot = verticalCanvasRoot = null;
+      eventRoot = verticalEventRoot = markerRoot = verticalMarkerRoot = null;
+      state = null;
+      reactMarkers = [];
+      reactVerticalMarkers = [];
+      tabKind = 0;
+    });
     if (directHost()) {
       canvasRoot = h('div', { id: 'react-wordx-ruler-canvas-root', style: 'display:contents' }); H.appendChild(canvasRoot);
       verticalCanvasRoot = h('div', { id: 'react-wordx-v-ruler-canvas-root', style: 'display:contents' }); V.appendChild(verticalCanvasRoot);

@@ -15,7 +15,8 @@
     "dev:suite": "npm run build && npm run dev --workspace=@vibeoffice/suite",
     "dev:host": "vite --config tests/vite/host.vite.config.ts",
     "typecheck": "tsc --build tsconfig.json",
-    "test:workspace": "node --test tests/vite/workspace-packages.test.mjs"
+    "test:workspace": "node --test tests/vite/workspace-packages.test.mjs",
+    "test:packed": "node --test tests/vite/packed-consumer.test.mjs"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

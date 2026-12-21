@@ -1,10 +1,13 @@
 import { createContext, useContext, type ReactNode } from 'react';
 
+import { useEngineRuntimeReady } from '@vibeoffice/core';
+
 const PptxHostContext = createContext<HTMLElement | null>(null);
 
 /** Binds React-owned presentation UI to the document that owns its mounted engine. */
 export function PptxHostProvider({ host, children }: { host: HTMLElement; children: ReactNode }) {
-  return <PptxHostContext.Provider value={host}>{children}</PptxHostContext.Provider>;
+  const ready = useEngineRuntimeReady(host);
+  return <PptxHostContext.Provider value={host}>{ready && children}</PptxHostContext.Provider>;
 }
 
 /** Resolve the legacy engine namespace from the editor instance hosting this React layer. */

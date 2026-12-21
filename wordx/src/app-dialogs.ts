@@ -4,6 +4,7 @@
  * Paste Special, About).
  */
 // @ts-nocheck -- application dialogs preserve existing Wordx file and formatting workflows.
+import { captureEngineMount } from '@vibeoffice/core';
 const installedWordxAppDialogs = new WeakSet<object>();
 export function installWordxAppDialogs(runtime: Window): void {
   const window = runtime as Window & { L?: any; VO?: any };
@@ -35,18 +36,20 @@ export function installWordxAppDialogs(runtime: Window): void {
     const title = isImg ? 'Format Picture' : isTb ? 'Format Text Box' : isWA ? 'Format LettersArt' : it.t === 'chart' ? 'Format Object' : 'Format AutoShape';
     /* Colors and Lines */
     let fill = it.fill ? L.clone(it.fill) : { t: 'none' };
-    const fillBtn = G.color(fill.t === 'solid' ? String(fill.c || '#FFFFFF').replace('#', '') : null, { id: 'fo-fill', mode: 'fill', automatic: false, noneText: L.t(FILL_NAMES[fill.t] && fill.t !== 'solid' ? FILL_NAMES[fill.t] : 'No Fill'), onChange: (v) => { fill = v ? { t: 'solid', c: '#' + v, a: 1 - transp.get() / 100 } : { t: 'none' }; } });
-    const fx = ui.button('Fill &Effects...', async () => { const f = await G.fillEffects(fill); if (f) { fill = f; fillBtn.set(null); fillBtn.querySelector('.cpk-l').textContent = L.t(f.t !== 'none' && FILL_NAMES[f.t] || L.N('Fill')); } }, { class: 'btn small' });
-    const transp = ui.spin({ value: Math.round((1 - (fill.a == null ? 1 : fill.a)) * 100), min: 0, max: 100, step: 5, dec: 0, unit: ' %', id: 'fo-tr', onChange: (v) => { if (fill.t === 'solid') fill.a = 1 - v / 100; } });
+    const fillBtn = direct ? null : G.color(fill.t === 'solid' ? String(fill.c || '#FFFFFF').replace('#', '') : null, { id: 'fo-fill', mode: 'fill', automatic: false, noneText: L.t(FILL_NAMES[fill.t] && fill.t !== 'solid' ? FILL_NAMES[fill.t] : 'No Fill'), onChange: (v) => { fill = v ? { t: 'solid', c: '#' + v, a: 1 - transp.get() / 100 } : { t: 'none' }; } });
+    const fx = direct ? null : ui.button('Fill &Effects...', async () => { const f = await G.fillEffects(fill); if (f) { fill = f; fillBtn.set(null); fillBtn.querySelector('.cpk-l').textContent = L.t(f.t !== 'none' && FILL_NAMES[f.t] || L.N('Fill')); } }, { class: 'btn small' });
+    const transp = direct ? null : ui.spin({ value: Math.round((1 - (fill.a == null ? 1 : fill.a)) * 100), min: 0, max: 100, step: 5, dec: 0, unit: ' %', id: 'fo-tr', onChange: (v) => { if (fill.t === 'solid') fill.a = 1 - v / 100; } });
     const ln = isImg ? (it.border ? { c: '#' + (it.border.color || '000000'), w: it.border.sz || 0.75, dash: 'solid' } : { t: 'none' }) : it.line ? L.clone(it.line) : { t: 'none' };
-    const lineBtn = G.color(ln.t === 'none' || !ln.c ? null : String(ln.c).replace('#', ''), { id: 'fo-line', mode: 'line', automatic: false, noneText: L.t('No Line') });
-    const dash = ui.select(Object.keys(L.drawing.DASH).map((k) => [k, DASH_NAMES[k] || k]), ln.dash || 'solid', null, { id: 'fo-dash' });
-    const weight = ui.spin({ value: ln.w || 0.75, min: 0, max: 1584, step: 0.25, dec: 2, unit: ' pt', id: 'fo-wt' });
+    const lineBtn = direct ? null : G.color(ln.t === 'none' || !ln.c ? null : String(ln.c).replace('#', ''), { id: 'fo-line', mode: 'line', automatic: false, noneText: L.t('No Line') });
+    const dash = direct ? null : ui.select(Object.keys(L.drawing.DASH).map((k) => [k, DASH_NAMES[k] || k]), ln.dash || 'solid', null, { id: 'fo-dash' });
+    const weight = direct ? null : ui.spin({ value: ln.w || 0.75, min: 0, max: 1584, step: 0.25, dec: 2, unit: ' pt', id: 'fo-wt' });
     const arrows = [['none', L.N('(none)')], ['triangle', L.N('Triangle')], ['stealth', L.N('Stealth')], ['diamond', L.N('Diamond')], ['oval', L.N('Oval')], ['arrow', L.N('Arrow')]];
-    const head = ui.select(arrows, (ln.head && ln.head.type) || 'none', null, { id: 'fo-ah' });
-    const tail = ui.select(arrows, (ln.tail && ln.tail.type) || 'none', null, { id: 'fo-at' });
-    const colorsRoot = direct ? h('div', { id: 'react-wordx-format-object-colors-root' }) : null;
-    const colorsBody = direct ? h('div', { class: 'col' }, colorsRoot) : null;
+    const head = direct ? null : ui.select(arrows, (ln.head && ln.head.type) || 'none', null, { id: 'fo-ah' });
+    const tail = direct ? null : ui.select(arrows, (ln.tail && ln.tail.type) || 'none', null, { id: 'fo-at' });
+    const objectRoot = direct ? h('div', {
+      id: 'react-wordx-format-object-root', 'data-initial-tab': tab || 'colors',
+      'data-picture': String(isImg), 'data-textbox': String(isTb),
+    }) : null;
     let directColors = { fill: fill.t === 'solid' ? String(fill.c || '#FFFFFF') : null, line: ln.t === 'none' || !ln.c ? null : String(ln.c), transparency: Math.round((1 - (fill.a == null ? 1 : fill.a)) * 100), dash: ln.dash || 'solid', weight: ln.w || 0.75, head: (ln.head && ln.head.type) || 'none', tail: (ln.tail && ln.tail.type) || 'none' };
     const colorCatalog = () => ({ fill: directColors.fill, fillType: fill.t || 'none', line: directColors.line, transparency: directColors.transparency, dash: directColors.dash, dashes: Object.keys(L.drawing.DASH).map((value) => ({ value, label: DASH_NAMES[value] || value })), weight: directColors.weight, head: directColors.head, tail: directColors.tail, arrows: arrows.map(([value, label]) => ({ value, label })), showFill: !isImg, showArrows: isLine || (isShape && !isTb && !isWA) });
     G.reactFormatObjectColorsCatalog = colorCatalog;
@@ -64,37 +67,33 @@ export function installWordxAppDialogs(runtime: Window): void {
       return colorCatalog();
     };
     /* Size */
-    const hgt = G.len(it.h || 72, { id: 'fo-h', min: 1, onChange: (v) => { if (lock.input.checked && it.h) { wid.set((it.w * v) / it.h); scW.set(Math.round((wid.get() / (it.natW || it.w)) * 100)); } scH.set(Math.round((v / (it.natH || it.h)) * 100)); } });
-    const wid = G.len(it.w || 72, { id: 'fo-w', min: 1, onChange: (v) => { if (lock.input.checked && it.w) { hgt.set((it.h * v) / it.w); scH.set(Math.round((hgt.get() / (it.natH || it.h)) * 100)); } scW.set(Math.round((v / (it.natW || it.w)) * 100)); } });
-    const rot = ui.spin({ value: it.rot || 0, min: -3600, max: 3600, step: 1, dec: 1, unit: '°', id: 'fo-rot' });
-    const scH = ui.spin({ value: 100, min: 1, max: 5000, step: 1, dec: 0, unit: ' %', id: 'fo-sh', onChange: (v) => { hgt.set(((it.natH || it.h) * v) / 100); if (lock.input.checked) { wid.set(((it.natW || it.w) * v) / 100); scW.set(v); } } });
-    const scW = ui.spin({ value: 100, min: 1, max: 5000, step: 1, dec: 0, unit: ' %', id: 'fo-sw', onChange: (v) => { wid.set(((it.natW || it.w) * v) / 100); if (lock.input.checked) { hgt.set(((it.natH || it.h) * v) / 100); scH.set(v); } } });
-    if (it.natW) { scW.set(Math.round((it.w / it.natW) * 100)); scH.set(Math.round((it.h / it.natH) * 100)); }
+    const hgt = direct ? null : G.len(it.h || 72, { id: 'fo-h', min: 1, onChange: (v) => { if (lock.input.checked && it.h) { wid.set((it.w * v) / it.h); scW.set(Math.round((wid.get() / (it.natW || it.w)) * 100)); } scH.set(Math.round((v / (it.natH || it.h)) * 100)); } });
+    const wid = direct ? null : G.len(it.w || 72, { id: 'fo-w', min: 1, onChange: (v) => { if (lock.input.checked && it.w) { hgt.set((it.h * v) / it.w); scH.set(Math.round((hgt.get() / (it.natH || it.h)) * 100)); } scW.set(Math.round((v / (it.natW || it.w)) * 100)); } });
+    const rot = direct ? null : ui.spin({ value: it.rot || 0, min: -3600, max: 3600, step: 1, dec: 1, unit: '°', id: 'fo-rot' });
+    const scH = direct ? null : ui.spin({ value: 100, min: 1, max: 5000, step: 1, dec: 0, unit: ' %', id: 'fo-sh', onChange: (v) => { hgt.set(((it.natH || it.h) * v) / 100); if (lock.input.checked) { wid.set(((it.natW || it.w) * v) / 100); scW.set(v); } } });
+    const scW = direct ? null : ui.spin({ value: 100, min: 1, max: 5000, step: 1, dec: 0, unit: ' %', id: 'fo-sw', onChange: (v) => { wid.set(((it.natW || it.w) * v) / 100); if (lock.input.checked) { hgt.set(((it.natH || it.h) * v) / 100); scH.set(v); } } });
+    if (!direct && it.natW) { scW.set(Math.round((it.w / it.natW) * 100)); scH.set(Math.round((it.h / it.natH) * 100)); }
     let aspectLocked = isImg || it.t === 'chart' || !!it.lockAspect;
-    const lock = ui.check('Lock &aspect ratio', aspectLocked, (value) => { aspectLocked = value; });
-    const reset = ui.button('Re&set', () => { if (it.natW) { wid.set(it.natW); hgt.set(it.natH); scW.set(100); scH.set(100); } rot.set(0); }, { class: 'btn small' });
-    const sizeRoot = direct ? h('div', { id: 'react-wordx-format-object-size-root' }) : null;
-    const sizeBody = direct ? h('div', { class: 'col' }, sizeRoot) : null;
-    let directSize = null;
+    const lock = direct ? null : ui.check('Lock &aspect ratio', aspectLocked, (value) => { aspectLocked = value; });
+    const reset = direct ? null : ui.button('Re&set', () => { if (it.natW) { wid.set(it.natW); hgt.set(it.natH); scW.set(100); scH.set(100); } rot.set(0); }, { class: 'btn small' });
+    let directSize = direct ? { width: it.w || 72, height: it.h || 72, rotation: it.rot || 0, locked: aspectLocked } : null;
     G.reactFormatObjectSizeCatalog = () => ({ width:it.w||72,height:it.h||72,rotation:it.rot||0,locked:aspectLocked,naturalWidth:it.natW||it.w||72,naturalHeight:it.natH||it.h||72,hasNatural:!!it.natW });
     G.reactFormatObjectSizeSet = (value) => { directSize = { width:Number(value.width),height:Number(value.height),rotation:Number(value.rotation)||0,locked:!!value.locked }; };
     /* Layout */
     let wrap = it.float ? it.float.wrap || 'none' : 'inline';
-    const wrapBox = h('div', { class: 'preset-grid' });
+    const wrapBox = direct ? null : h('div', { class: 'preset-grid' });
     const wrapSvg = { inline: '<svg width="40" height="36"><path d="M2 6h36M2 12h8M30 12h8M2 18h36M2 24h36M2 30h36" stroke="#999"/><rect x="12" y="8" width="16" height="10" fill="#9cf" stroke="#333"/></svg>', square: '<svg width="40" height="36"><path d="M2 6h36M2 12h10M28 12h10M2 18h10M28 18h10M2 24h10M28 24h10M2 30h36" stroke="#999"/><rect x="13" y="10" width="14" height="16" fill="#9cf" stroke="#333"/></svg>', tight: '<svg width="40" height="36"><path d="M2 6h36M2 12h12M26 12h12M2 18h9M29 18h9M2 24h12M26 24h12M2 30h36" stroke="#999"/><circle cx="20" cy="18" r="8" fill="#9cf" stroke="#333"/></svg>', behind: '<svg width="40" height="36"><rect x="10" y="8" width="20" height="20" fill="#9cf" stroke="#333"/><path d="M2 6h36M2 12h36M2 18h36M2 24h36M2 30h36" stroke="#555"/></svg>', none: '<svg width="40" height="36"><path d="M2 6h36M2 12h36M2 18h36M2 24h36M2 30h36" stroke="#999"/><rect x="10" y="8" width="20" height="20" fill="#9cf" stroke="#333"/></svg>' };
-    for (const [k, l] of [['inline', L.N('In l&ine with text')], ['square', L.N('&Square')], ['tight', L.N('&Tight')], ['behind', L.N('&Behind text')], ['none', L.N('I&n front of text')]]) {
+    if (!direct) for (const [k, l] of [['inline', L.N('In l&ine with text')], ['square', L.N('&Square')], ['tight', L.N('&Tight')], ['behind', L.N('&Behind text')], ['none', L.N('I&n front of text')]]) {
       const b = h('button', { type: 'button', class: wrap === k ? 'on' : '' }, h('span', { html: wrapSvg[k] }), h('span', { html: ui.ampHTML(l) }));
       b.addEventListener('click', () => { wrap = k; L.$$('button', wrapBox).forEach((x) => x.classList.toggle('on', x === b)); });
       wrapBox.appendChild(b);
     }
-    const hAlign = G.radios('fo-ha', [['left', '&Left'], ['center', '&Center'], ['right', '&Right'], ['other', '&Other']], it.float && it.float.posH && it.float.posH.align ? it.float.posH.align : 'other');
+    const hAlign = direct ? null : G.radios('fo-ha', [['left', '&Left'], ['center', '&Center'], ['right', '&Right'], ['other', '&Other']], it.float && it.float.posH && it.float.posH.align ? it.float.posH.align : 'other');
     let chosenHAlign = it.float && it.float.posH && it.float.posH.align || 'other';
-    const layoutRoot = direct ? h('div', { id: 'react-wordx-format-object-layout-root' }) : null;
-    const layoutBody = direct ? h('div', { class: 'col' }, layoutRoot) : null;
     const layoutChoices = [['inline','In line with text'],['square','Square'],['tight','Tight'],['behind','Behind text'],['none','In front of text']];
     G.reactFormatObjectLayoutCatalog = () => ({ wrap, alignment:chosenHAlign, wraps:layoutChoices.map(([id,label])=>({id,label})) });
     G.reactFormatObjectLayoutSet = (key,value) => { if(key==='wrap'&&layoutChoices.some(([id])=>id===value))wrap=value;else if(key==='alignment'&&['left','center','right','other'].includes(value))chosenHAlign=value;else if(key==='advanced')advanced();return G.reactFormatObjectLayoutCatalog(); };
-    const adv = ui.button('Ad&vanced...', () => advanced(), { class: 'btn small' });
+    const adv = direct ? null : ui.button('Ad&vanced...', () => advanced(), { class: 'btn small' });
     let posH = it.float ? L.clone(it.float.posH) : { rel: 'column', off: 0 }, posV = it.float ? L.clone(it.float.posV) : { rel: 'paragraph', off: 0 };
     let dist = it.float ? L.clone(it.float.dist || { t: 0, b: 0, l: 9, r: 9 }) : { t: 0, b: 0, l: 9, r: 9 };
     let moveWith = it.float ? it.float.posV.rel === 'paragraph' : true, overlap = it.float ? it.float.allowOverlap !== false : true;
@@ -105,7 +104,12 @@ export function installWordxAppDialogs(runtime: Window): void {
         const catalog=()=>({...values,hRels:[['column','Column'],['margin','Margin'],['page','Page'],['character','Character']],vRels:[['paragraph','Paragraph'],['margin','Margin'],['page','Page'],['line','Line']]});
         G.reactFormatObjectAdvancedCatalog=catalog;
         G.reactFormatObjectAdvancedSet=(key,value)=>{if(['tab','hMode','hAlign','hRel','vMode','vAlign','vRel'].includes(key))values[key]=value;else if(['moveWith','overlap'].includes(key))values[key]=!!value;else if(['hOff','vOff','top','bottom','left','right'].includes(key))values[key]=Math.max(0,Number(value)||0);return catalog();};
+        const signal = window.__VIBE_OFFICE_DIRECT_HOST__?.mountSignal;
+        let active = true;
+        const abort = () => { active = false; };
+        signal?.addEventListener('abort', abort, { once: true });
         G.reactFormatObjectAdvancedAction=()=>{
+          if (!active) return catalog();
           posH=values.hMode==='align'?{rel:values.hRel,align:values.hAlign}:{rel:values.hRel,off:values.hOff};
           posV=values.vMode==='align'?{rel:values.vRel==='paragraph'?'margin':values.vRel,align:values.vAlign}:{rel:values.vRel,off:values.vOff};
           moveWith=values.moveWith;overlap=values.overlap;dist={t:values.top,b:values.bottom,l:values.left,r:values.right};chosenHAlign=posH.align||'other';
@@ -114,7 +118,7 @@ export function installWordxAppDialogs(runtime: Window): void {
           return catalog();
         };
         const advancedCatalog=G.reactFormatObjectAdvancedCatalog,advancedSet=G.reactFormatObjectAdvancedSet,advancedAction=G.reactFormatObjectAdvancedAction;
-        ui.dialog({title:'Advanced Layout',width:460,body:root,buttons:[{label:'OK',primary:true,onClick:()=>G.reactFormatObjectAdvancedAction()},{label:'Cancel'}],onClose:()=>{if(G.reactFormatObjectAdvancedCatalog===advancedCatalog)delete G.reactFormatObjectAdvancedCatalog;if(G.reactFormatObjectAdvancedSet===advancedSet)delete G.reactFormatObjectAdvancedSet;if(G.reactFormatObjectAdvancedAction===advancedAction)delete G.reactFormatObjectAdvancedAction;}});
+        ui.dialog({title:'Advanced Layout',width:460,body:root,buttons:[{label:'OK',primary:true,onClick:advancedAction},{label:'Cancel'}],onClose:()=>{active=false;signal?.removeEventListener('abort', abort);if(G.reactFormatObjectAdvancedCatalog===advancedCatalog)delete G.reactFormatObjectAdvancedCatalog;if(G.reactFormatObjectAdvancedSet===advancedSet)delete G.reactFormatObjectAdvancedSet;if(G.reactFormatObjectAdvancedAction===advancedAction)delete G.reactFormatObjectAdvancedAction;}});
         return;
       }
       const rels = [['column', L.N('Column|layout')], ['margin', L.N('Margin')], ['page', L.N('Page')], ['character', L.N('Character')]];
@@ -142,12 +146,13 @@ export function installWordxAppDialogs(runtime: Window): void {
     }
     /* Picture */
     const crop = Object.assign({ l: 0, t: 0, r: 0, b: 0 }, it.crop || {});
-    const cropL = G.len((crop.l || 0) * (it.natW || it.w), { id: 'fo-cl' }), cropR = G.len((crop.r || 0) * (it.natW || it.w), { id: 'fo-cr' }), cropT = G.len((crop.t || 0) * (it.natH || it.h), { id: 'fo-ct' }), cropB = G.len((crop.b || 0) * (it.natH || it.h), { id: 'fo-cb' });
-    const color = ui.select([['', 'Automatic'], ['gray', 'Grayscale'], ['bw', 'Black & White'], ['washout', 'Washout']], it.gray ? 'gray' : it.bw ? 'bw' : it.washout ? 'washout' : '', null, { id: 'fo-col' });
-    const bright = ui.spin({ value: Math.round(((it.bright || 0) + 1) * 50), min: 0, max: 100, step: 3, dec: 0, unit: ' %', id: 'fo-br' });
-    const contrast = ui.spin({ value: Math.round(((it.contrast || 0) + 1) * 50), min: 0, max: 100, step: 3, dec: 0, unit: ' %', id: 'fo-co' });
-    const pictureRoot = direct && isImg ? h('div', { id: 'react-wordx-format-object-picture-root' }) : null;
-    const pictureBody = direct && isImg ? h('div', { class: 'col' }, pictureRoot) : null;
+    const cropL = direct ? null : G.len((crop.l || 0) * (it.natW || it.w), { id: 'fo-cl' });
+    const cropR = direct ? null : G.len((crop.r || 0) * (it.natW || it.w), { id: 'fo-cr' });
+    const cropT = direct ? null : G.len((crop.t || 0) * (it.natH || it.h), { id: 'fo-ct' });
+    const cropB = direct ? null : G.len((crop.b || 0) * (it.natH || it.h), { id: 'fo-cb' });
+    const color = direct ? null : ui.select([['', 'Automatic'], ['gray', 'Grayscale'], ['bw', 'Black & White'], ['washout', 'Washout']], it.gray ? 'gray' : it.bw ? 'bw' : it.washout ? 'washout' : '', null, { id: 'fo-col' });
+    const bright = direct ? null : ui.spin({ value: Math.round(((it.bright || 0) + 1) * 50), min: 0, max: 100, step: 3, dec: 0, unit: ' %', id: 'fo-br' });
+    const contrast = direct ? null : ui.spin({ value: Math.round(((it.contrast || 0) + 1) * 50), min: 0, max: 100, step: 3, dec: 0, unit: ' %', id: 'fo-co' });
     let directPicture = null;
     G.reactFormatObjectPictureCatalog = () => ({ crop:{left:(crop.l||0)*(it.natW||it.w),right:(crop.r||0)*(it.natW||it.w),top:(crop.t||0)*(it.natH||it.h),bottom:(crop.b||0)*(it.natH||it.h)},mode:it.gray?'gray':it.bw?'bw':it.washout?'washout':'',brightness:Math.round(((it.bright||0)+1)*50),contrast:Math.round(((it.contrast||0)+1)*50),naturalWidth:it.natW||it.w,naturalHeight:it.natH||it.h });
     const pictureInitial = G.reactFormatObjectPictureCatalog();
@@ -155,37 +160,33 @@ export function installWordxAppDialogs(runtime: Window): void {
     G.reactFormatObjectPictureSet = (value) => { directPicture = { left:Number(value.crop.left),right:Number(value.crop.right),top:Number(value.crop.top),bottom:Number(value.crop.bottom),mode:String(value.mode),brightness:Number(value.brightness),contrast:Number(value.contrast) }; };
     /* Text Box */
     const ins = Object.assign({ l: 7.2, t: 3.6, r: 7.2, b: 3.6 }, it.ins || {});
-    const iL = G.len(ins.l, { id: 'fo-il', min: 0 }), iR = G.len(ins.r, { id: 'fo-ir', min: 0 }), iT = G.len(ins.t, { id: 'fo-it', min: 0 }), iB = G.len(ins.b, { id: 'fo-ib', min: 0 });
-    const anchor = ui.select([['t', 'Top'], ['ctr', 'Center'], ['b', 'Bottom']], it.anchor || 't', null, { id: 'fo-anc' });
-    const autofit = ui.check('Resize AutoShape to &fit text', !!it.autofit, null);
-    const textBoxRoot = direct ? h('div', { id: 'react-wordx-format-object-textbox-root' }) : null;
-    const textBoxBody = direct ? h('div', { class: 'col' }, textBoxRoot) : null;
+    const iL = direct ? null : G.len(ins.l, { id: 'fo-il', min: 0 });
+    const iR = direct ? null : G.len(ins.r, { id: 'fo-ir', min: 0 });
+    const iT = direct ? null : G.len(ins.t, { id: 'fo-it', min: 0 });
+    const iB = direct ? null : G.len(ins.b, { id: 'fo-ib', min: 0 });
+    const anchor = direct ? null : ui.select([['t', 'Top'], ['ctr', 'Center'], ['b', 'Bottom']], it.anchor || 't', null, { id: 'fo-anc' });
+    const autofit = direct ? null : ui.check('Resize AutoShape to &fit text', !!it.autofit, null);
     let directTextBox = { left:ins.l,right:ins.r,top:ins.t,bottom:ins.b,anchor:it.anchor||'t',autofit:!!it.autofit };
     G.reactFormatObjectTextBoxCatalog = () => ({ margins:{left:ins.l,right:ins.r,top:ins.t,bottom:ins.b},anchor:it.anchor||'t',autofit:!!it.autofit });
     G.reactFormatObjectTextBoxSet = (value) => { directTextBox = { left:Number(value.margins.left),right:Number(value.margins.right),top:Number(value.margins.top),bottom:Number(value.margins.bottom),anchor:String(value.anchor),autofit:!!value.autofit }; };
     /* Web */
-    const alt = h('textarea', { rows: 4, id: 'fo-alt', style: 'width:100%' });
-    alt.value = it.alt || it.descr || '';
-    const webRoot = direct ? h('div', { id: 'react-wordx-format-object-web-root' }) : null;
-    const webBody = direct ? h('div', { class: 'col' }, webRoot) : null;
+    let directAlt = it.alt || it.descr || '';
+    const alt = direct ? null : h('textarea', { rows: 4, id: 'fo-alt', style: 'width:100%', value: directAlt });
     G.reactFormatObjectWebCatalog = () => ({ alt: directAlt });
-    let directAlt = alt.value;
     G.reactFormatObjectWebSet = (value) => { directAlt = String(value); };
-    const tabsDef = [
-      { label: 'Colors and Lines', body: direct ? colorsBody : h('div', { class: 'col' }, isImg ? null : ui.group('Fill', G.row(G.f('C&olor:', fillBtn), fx), G.f('&Transparency:', transp)), ui.group('Line', G.row(G.f('Co&lor:', lineBtn), G.f('&Dashed:', dash)), G.f('&Weight:', weight)), isLine || (isShape && !isTb && !isWA) ? ui.group('Arrows', G.row(G.f('&Begin style:', head), G.f('&End style:', tail))) : null) },
-      { label: 'Size', body: direct ? sizeBody : h('div', { class: 'col' }, ui.group('Size and rotate', G.row(G.f('H&eight:', hgt, 'narrow'), G.f('Wi&dth:', wid, 'narrow')), G.f('Ro&tation:', rot)), ui.group('Scale', G.row(G.f('&Height:', scH, 'narrow'), G.f('&Width:', scW, 'narrow')), lock), it.natW ? h('div', { class: 'tp-note', text: L.t('Original size — Height: {0}, Width: {1}', D.fmtLen(it.natH), D.fmtLen(it.natW)) }) : null, h('div', { class: 'tp-btns' }, reset)) },
-      { label: 'Layout', body: direct ? layoutBody : h('div', { class: 'col' }, ui.group('Wrapping style', wrapBox), ui.group('Horizontal alignment', h('div', { class: 'row' }, ...hAlign.querySelectorAll('.ck'))), h('div', { class: 'tp-btns' }, adv)) },
+    const tabsDef = direct ? [] : [
+      { label: 'Colors and Lines', body: h('div', { class: 'col' }, isImg ? null : ui.group('Fill', G.row(G.f('C&olor:', fillBtn), fx), G.f('&Transparency:', transp)), ui.group('Line', G.row(G.f('Co&lor:', lineBtn), G.f('&Dashed:', dash)), G.f('&Weight:', weight)), isLine || (isShape && !isTb && !isWA) ? ui.group('Arrows', G.row(G.f('&Begin style:', head), G.f('&End style:', tail))) : null) },
+      { label: 'Size', body: h('div', { class: 'col' }, ui.group('Size and rotate', G.row(G.f('H&eight:', hgt, 'narrow'), G.f('Wi&dth:', wid, 'narrow')), G.f('Ro&tation:', rot)), ui.group('Scale', G.row(G.f('&Height:', scH, 'narrow'), G.f('&Width:', scW, 'narrow')), lock), it.natW ? h('div', { class: 'tp-note', text: L.t('Original size — Height: {0}, Width: {1}', D.fmtLen(it.natH), D.fmtLen(it.natW)) }) : null, h('div', { class: 'tp-btns' }, reset)) },
+      { label: 'Layout', body: h('div', { class: 'col' }, ui.group('Wrapping style', wrapBox), ui.group('Horizontal alignment', h('div', { class: 'row' }, ...hAlign.querySelectorAll('.ck'))), h('div', { class: 'tp-btns' }, adv)) },
     ];
-    if (isImg) tabsDef.push({ label: 'Picture', body: direct ? pictureBody : h('div', { class: 'col' }, ui.group('Crop from', G.row(G.f('&Left:', cropL, 'narrow'), G.f('T&op:', cropT, 'narrow')), G.row(G.f('Ri&ght:', cropR, 'narrow'), G.f('&Bottom:', cropB, 'narrow'))), ui.group('Image control', G.f('&Color:', color), G.f('Brig&htness:', bright), G.f('Co&ntrast:', contrast))) });
-    if (isTb) tabsDef.push({ label: 'Text Box', body: direct ? textBoxBody : h('div', { class: 'col' }, ui.group('Internal margin', G.row(G.f('&Left:', iL, 'narrow'), G.f('&Top:', iT, 'narrow')), G.row(G.f('&Right:', iR, 'narrow'), G.f('&Bottom:', iB, 'narrow'))), G.f('&Vertical alignment:', anchor), autofit) });
-    tabsDef.push({ label: 'Web', body: direct ? webBody : h('div', { class: 'col' }, h('label', { for: 'fo-alt', html: ui.ampHTML('&Alternative text:') }), alt, h('div', { class: 'tp-note', text: 'Web browsers display alternative text while pictures are loading or if they are missing. Screen readers read it aloud.' })) });
+    if (!direct && isImg) tabsDef.push({ label: 'Picture', body: h('div', { class: 'col' }, ui.group('Crop from', G.row(G.f('&Left:', cropL, 'narrow'), G.f('T&op:', cropT, 'narrow')), G.row(G.f('Ri&ght:', cropR, 'narrow'), G.f('&Bottom:', cropB, 'narrow'))), ui.group('Image control', G.f('&Color:', color), G.f('Brig&htness:', bright), G.f('Co&ntrast:', contrast))) });
+    if (!direct && isTb) tabsDef.push({ label: 'Text Box', body: h('div', { class: 'col' }, ui.group('Internal margin', G.row(G.f('&Left:', iL, 'narrow'), G.f('&Top:', iT, 'narrow')), G.row(G.f('&Right:', iR, 'narrow'), G.f('&Bottom:', iB, 'narrow'))), G.f('&Vertical alignment:', anchor), autofit) });
+    if (!direct) tabsDef.push({ label: 'Web', body: h('div', { class: 'col' }, h('label', { for: 'fo-alt', html: ui.ampHTML('&Alternative text:') }), alt, h('div', { class: 'tp-note', text: 'Web browsers display alternative text while pictures are loading or if they are missing. Screen readers read it aloud.' })) });
     const tabIdx = tab === 'picture' ? tabsDef.findIndex((t) => t.label === 'Picture') : tab === 'layout' ? 2 : tab === 'size' ? 1 : 0;
     const reactFormatObjectBridges = direct ? Object.keys(G).filter((key) => key.startsWith('reactFormatObject') && key !== 'reactFormatObjectAdvancedCatalog' && key !== 'reactFormatObjectAdvancedSet' && key !== 'reactFormatObjectAdvancedAction').map((key) => [key, G[key]]) : [];
     ui.dialog({
-      title, width: 470, body: ui.tabs(tabsDef, Math.max(0, tabIdx)),
+      title, width: 470, body: objectRoot || ui.tabs(tabsDef, Math.max(0, tabIdx)),
       buttons: [{ label: 'OK', primary: true, onClick: () => {
-        if (direct) {
-        }
         L.drawing.modifySelected(title, (x) => {
           if (!isImg) { if (fill.t === 'solid') fill.a = 1 - (direct ? directColors.transparency : transp.get()) / 100; x.fill = fill; }
           const lc = direct ? directColors.line && String(directColors.line).replace('#', '') : lineBtn.get();
@@ -227,6 +228,11 @@ export function installWordxAppDialogs(runtime: Window): void {
     if (window.VO && VO.reactDirectHost) {
       return new Promise((resolve) => {
         cur = cur || {};
+        const signal = window.__VIBE_OFFICE_DIRECT_HOST__?.mountSignal;
+        let settled = false;
+        const finish = (value) => { if (settled) return; settled = true; signal?.removeEventListener('abort', abort); resolve(value); };
+        const abort = () => finish(null);
+        signal?.addEventListener('abort', abort, { once: true });
         const presets = { 'Early Sunset': ['#000082', '#66008F', '#BA0066', '#FF0000', '#FF8200'], Horizon: ['#DCEBF5', '#83A7C3', '#768FB9', '#83A7C3', '#FFFFFF'], Ocean: ['#03D4A8', '#21D6E0', '#0087E6', '#005CBF'], Fire: ['#FFF200', '#FF7A00', '#FF0300', '#4D0808'], Silver: ['#FFFFFF', '#E6E6E6', '#7D8496', '#E6E6E6'], Gold: ['#E6DCAC', '#E6D78A', '#C7AC4C', '#E6D78A', '#E6DCAC'], Rainbow: ['#A603AB', '#0819FB', '#1A8D48', '#FFFF00', '#EE3F17', '#E81766'] };
         const state = { tab: cur.t === 'patt' ? 'pattern' : cur.t === 'img' ? 'picture' : 'gradient', colors: 'two', color1: cur.t === 'grad' && cur.stops ? String(cur.stops[0].c) : '#3366FF', color2: cur.t === 'grad' && cur.stops ? String(cur.stops[cur.stops.length - 1].c) : '#FFFFFF', preset: 'Early Sunset', style: 'h', pattern: cur.t === 'patt' ? cur.prst : 'pct50', foreground: cur.t === 'patt' ? cur.fg : '#000000', background: cur.t === 'patt' ? cur.bg : '#FFFFFF', picture: cur.t === 'img' ? cur.media : null, pictureName: cur.t === 'img' ? 'Picture selected' : 'No picture selected' };
         let result = null;
@@ -234,8 +240,23 @@ export function installWordxAppDialogs(runtime: Window): void {
         G.reactFillEffectsCatalog = catalog;
         G.reactFillEffectsSet = (key, value) => { if (key === 'tab' && ['gradient','texture','pattern','picture'].includes(value)) state.tab = value; else if (['colors','color1','color2','preset','style','pattern','foreground','background'].includes(key)) state[key] = value; return catalog(); };
         G.reactFillEffectsAction = async (action, anchor) => {
-          if (['color1','color2','foreground','background'].includes(action)) ui.colorMenu(anchor,{mode:'plain',scheme:false},(value)=>{if(typeof value==='string')state[action]=value;L.bus.emit('wordx-fill-effects-refresh');});
-          else if (action === 'picture') { const file=(await L.pickFiles('image/*'))[0]; if(file){state.picture=L.media.add(new Blob([await L.readAsArrayBuffer(file)],{type:file.type}),file.name);state.pictureName=file.name;L.bus.emit('wordx-fill-effects-refresh');} }
+          const live = () => !settled && !signal?.aborted && G.reactFillEffectsAction === fillAction;
+          if (!live()) return;
+          if (['color1','color2','foreground','background'].includes(action)) {
+            ui.colorMenu(anchor, { mode:'plain', scheme:false }, (value) => {
+              if (!live() || typeof value !== 'string') return;
+              state[action] = value;
+              L.bus.emit('wordx-fill-effects-refresh');
+            });
+          } else if (action === 'picture') {
+            const [file] = await L.pickFiles('image/*');
+            if (!live() || !file) return;
+            const bytes = await L.readAsArrayBuffer(file);
+            if (!live()) return;
+            state.picture = L.media.add(new Blob([bytes], { type:file.type }), file.name);
+            state.pictureName = file.name;
+            L.bus.emit('wordx-fill-effects-refresh');
+          }
           else if (action === 'accept') {
             if (state.tab === 'gradient') { const colors=state.colors==='preset'?presets[state.preset]:state.colors==='one'?[state.color1,'#FFFFFF']:[state.color1,state.color2]; const stops=colors.map((color,index)=>({p:index/(colors.length-1),c:color,a:1})); result={t:'grad',ang:{h:90,v:0,du:45,dd:135,corner:45,center:0}[state.style],stops,path:state.style==='center'?'circle':state.style==='corner'?'rect':undefined}; }
             else if (state.tab === 'pattern' || state.tab === 'texture') result={t:'patt',prst:state.pattern,fg:state.foreground,bg:state.background};
@@ -245,7 +266,7 @@ export function installWordxAppDialogs(runtime: Window): void {
         };
         const fillCatalog=G.reactFillEffectsCatalog,fillSet=G.reactFillEffectsSet,fillAction=G.reactFillEffectsAction;
         const root = h('div',{id:'react-wordx-fill-effects-root'});
-        ui.dialog({title:'Fill Effects',width:420,body:root,buttons:[{label:'OK',primary:true,onClick:()=>G.reactFillEffectsAction('accept')},{label:'Cancel'}],onClose:()=>{if(G.reactFillEffectsCatalog===fillCatalog)delete G.reactFillEffectsCatalog;if(G.reactFillEffectsSet===fillSet)delete G.reactFillEffectsSet;if(G.reactFillEffectsAction===fillAction)delete G.reactFillEffectsAction;resolve(result);}});
+        ui.dialog({title:'Fill Effects',width:420,body:root,buttons:[{label:'OK',primary:true,onClick:()=>fillAction('accept')},{label:'Cancel'}],onClose:()=>{if(G.reactFillEffectsCatalog===fillCatalog)delete G.reactFillEffectsCatalog;if(G.reactFillEffectsSet===fillSet)delete G.reactFillEffectsSet;if(G.reactFillEffectsAction===fillAction)delete G.reactFillEffectsAction;finish(result);}});
       });
     }
     return new Promise((resolve) => {
@@ -929,43 +950,23 @@ export function installWordxAppDialogs(runtime: Window): void {
   G.options = function (tab) {
     const o = A().opts;
     const d = doc();
-    const pwInp = h('input', { type: 'password', id: 'op-pw', value: d.openPassword || '', style: 'width:220px', autocomplete: 'new-password' });
+    const direct = !!window.VO?.reactDirectHost;
+    const pwInp = direct ? null : h('input', { type: 'password', id: 'op-pw', value: d.openPassword || '', style: 'width:220px', autocomplete: 'new-password' });
     const chk = (label, get, set) => ui.check(label, get(), set);
     const opt = (k, l, def) => chk(l, () => (o[k] !== undefined ? !!o[k] : !!def), (v) => { o[k] = v; });
     const lyo = (k, l) => chk(l, () => !!LY.opts[k], (v) => { LY.opts[k] = v; rerender = true; });
     let rerender = false;
-    const fieldShade = ui.select([['never', 'Never'], ['always', 'Always'], ['selected', 'When selected']], o.fieldShading || 'selected', (v) => { o.fieldShading = v; }, { id: 'op-fs' });
-    const units = ui.select([['in', 'Inches'], ['cm', 'Centimeters'], ['mm', 'Millimeters'], ['pt', 'Points'], ['pi', 'Picas']], o.unit || 'in', (v) => { o.unit = v; }, { id: 'op-unit' });
-    const uname = h('input', { type: 'text', id: 'op-un', value: o.userName || '', style: 'width:100%' });
-    const uinit = h('input', { type: 'text', id: 'op-ui', value: o.userInitials || '', style: 'width:80px' });
-    const uaddr = h('textarea', { rows: 3, id: 'op-ua', style: 'width:100%' });
-    uaddr.value = L.store.get('userAddress', '');
-    const insColor = ui.select([['author', 'By author'], ['red', 'Red'], ['blue', 'Blue'], ['green', 'Green']], o.insColor || 'author', (v) => { o.insColor = v; }, { id: 'op-ic' });
-    const balloons = ui.select([['always', 'Always'], ['never', 'Never'], ['comments', 'Only for comments/formatting']], LY.opts.balloons === false ? 'never' : 'comments', (v) => { LY.opts.balloons = v !== 'never'; rerender = true; }, { id: 'op-bal' });
-    const compat = ui.select([['11', 'Microsoft Word 2003'], ['12', 'Microsoft Word 2007'], ['14', 'Microsoft Word 2010'], ['15', 'Microsoft Word 2013 and later']], String(d.settings.compat || 11), (v) => { d.settings.compat = +v; d.dirty = true; rerender = true; }, { id: 'op-compat' });
-    const autoRec = G.num(o.autoSaveMin || 10, { min: 1, max: 120, id: 'op-asr' });
-    const direct = !!(window.VO && VO.reactDirectHost);
+    const fieldShade = direct ? null : ui.select([['never', 'Never'], ['always', 'Always'], ['selected', 'When selected']], o.fieldShading || 'selected', (v) => { o.fieldShading = v; }, { id: 'op-fs' });
+    const units = direct ? null : ui.select([['in', 'Inches'], ['cm', 'Centimeters'], ['mm', 'Millimeters'], ['pt', 'Points'], ['pi', 'Picas']], o.unit || 'in', (v) => { o.unit = v; }, { id: 'op-unit' });
+    const uname = direct ? null : h('input', { type: 'text', id: 'op-un', value: o.userName || '', style: 'width:100%' });
+    const uinit = direct ? null : h('input', { type: 'text', id: 'op-ui', value: o.userInitials || '', style: 'width:80px' });
+    const uaddr = direct ? null : h('textarea', { rows: 3, id: 'op-ua', style: 'width:100%' });
+    if (uaddr) uaddr.value = L.store.get('userAddress', '');
+    const insColor = direct ? null : ui.select([['author', 'By author'], ['red', 'Red'], ['blue', 'Blue'], ['green', 'Green']], o.insColor || 'author', (v) => { o.insColor = v; }, { id: 'op-ic' });
+    const balloons = direct ? null : ui.select([['always', 'Always'], ['never', 'Never'], ['comments', 'Only for comments/formatting']], LY.opts.balloons === false ? 'never' : 'comments', (v) => { LY.opts.balloons = v !== 'never'; rerender = true; }, { id: 'op-bal' });
+    const compat = direct ? null : ui.select([['11', 'Microsoft Word 2003'], ['12', 'Microsoft Word 2007'], ['14', 'Microsoft Word 2010'], ['15', 'Microsoft Word 2013 and later']], String(d.settings.compat || 11), (v) => { d.settings.compat = +v; d.dirty = true; rerender = true; }, { id: 'op-compat' });
+    const autoRec = direct ? null : G.num(o.autoSaveMin || 10, { min: 1, max: 120, id: 'op-asr' });
     const look = direct ? null : ui.lookField();
-    const viewRoot = direct ? h('div', { id: 'react-wordx-options-view-root' }) : null;
-    const viewBody = direct ? h('div', { class: 'col' }, viewRoot) : null;
-    const generalRoot = direct ? h('div', { id: 'react-wordx-options-general-root' }) : null;
-    const generalBody = direct ? h('div', { class: 'col' }, generalRoot) : null;
-    const editRoot = direct ? h('div', { id: 'react-wordx-options-edit-root' }) : null;
-    const editBody = direct ? h('div', { class: 'col' }, editRoot) : null;
-    const printRoot = direct ? h('div', { id: 'react-wordx-options-print-root' }) : null;
-    const printBody = direct ? h('div', { class: 'col' }, printRoot) : null;
-    const saveRoot = direct ? h('div', { id: 'react-wordx-options-save-root' }) : null;
-    const saveBody = direct ? h('div', { class: 'col' }, saveRoot) : null;
-    const trackRoot = direct ? h('div', { id: 'react-wordx-options-track-root' }) : null;
-    const trackBody = direct ? h('div', { class: 'col' }, trackRoot) : null;
-    const userRoot = direct ? h('div', { id: 'react-wordx-options-user-root' }) : null;
-    const userBody = direct ? h('div', { class: 'col' }, userRoot) : null;
-    const compatRoot = direct ? h('div', { id: 'react-wordx-options-compat-root' }) : null;
-    const compatBody = direct ? h('div', { class: 'col' }, compatRoot) : null;
-    const securityRoot = direct ? h('div', { id: 'react-wordx-options-security-root' }) : null;
-    const securityBody = direct ? h('div', { class: 'col' }, securityRoot) : null;
-    const spellingRoot = direct ? h('div', { id: 'react-wordx-options-spelling-root' }) : null;
-    const spellingBody = direct ? h('div', { class: 'col' }, spellingRoot) : null;
     const suitePrefs = window.VO;
     let generalLook = suitePrefs && suitePrefs.look && suitePrefs.look.get();
     let generalLanguage = suitePrefs && suitePrefs.lang && suitePrefs.lang.get();
@@ -1044,19 +1045,19 @@ export function installWordxAppDialogs(runtime: Window): void {
       else if(action==='readability'){const r=L.spell.readability();ui.msg(L.t('Words: {0}\nCharacters: {1}\nParagraphs: {2}\nSentences: {3}\n\nSentences per Paragraph: {4}\nWords per Sentence: {5}\nCharacters per Word: {6}\n\nPassive Sentences: {7}%\nFlesch Reading Ease: {8}\nFlesch-Kincaid Grade Level: {9}',r.words,r.chars,r.paras,r.sentences,r.sPerPara,r.wPerS,r.cPerW,r.passive,r.ease,r.grade),{icon:'info',title:'Readability Statistics'});}
       else if(action==='recheck'&&L.spell){L.spell.ignoredOnce.clear();L.spell.refreshSoon(0);}
     };
-    const tabs = ui.tabs([
-      { label: 'View', body: direct ? viewBody : h('div', { class: 'col' }, ui.group('Show', h('div', { class: 'grid2' }, opt('startupPane', 'Startup Task Pane', true), opt('paneFollows', 'Task pane follows the selected object', true), opt('highlightShow', L.N('Highlight'), true), lyo('showBookmarks', L.N('Bookmarks')), opt('statusBar', 'Status bar', true), opt('screenTips', L.N('ScreenTips'), true), lyo('fieldCodes', 'Field codes'), opt('smartTags', 'Smart tags', false), opt('animText', 'Animated text', false)), G.f('Field shading:', fieldShade)), ui.group('Formatting marks', h('div', { class: 'grid2' }, lyo('showMarks', L.N('All')), lyo('showHidden', 'Hidden text'))), ui.group('Print and Web Layout options', h('div', { class: 'grid2' }, lyo('textBoundaries', 'Text boundaries'), opt('vruler', 'Vertical ruler (Print view only)', true), opt('whiteSpace', 'White space between pages (Print view only)', true)))) },
-      { label: 'General', body: direct ? generalBody : h('div', { class: 'col' }, look && look.el, opt('bgRepag', 'Background repagination', true), opt('blueBg', 'Blue background, white text', false), opt('sound', 'Provide feedback with sound', false), G.f('Measurement units:', units, 'wide')) },
-      { label: 'Edit', body: direct ? editBody : h('div', { class: 'col' }, ui.group('Editing options', opt('typingReplaces', 'Typing replaces selection', true), opt('dragDrop', 'Drag-and-drop text editing', true), opt('ctrlClick', 'Use CTRL + Click to follow hyperlink', true), opt('smartPara', 'Use smart paragraph selection', true), chk('Overtype mode', () => E.overtype, (v) => { E.overtype = v; }), opt('smartCut', 'Smart cut and paste', true)), ui.group('Cut and paste options', opt('pasteOptions', 'Show Paste Options buttons', true))) },
-      { label: 'Print', body: direct ? printBody : h('div', { class: 'col' }, ui.group('Printing options', opt('updateFieldsOnPrint', 'Update fields', false), opt('printBg', 'Background colors and images', true)), ui.group('Include with document', opt('printProps', 'Document properties', false), opt('printCodes', 'Field codes', false), opt('printHidden', 'Hidden text', false), opt('printDrawings', 'Drawing objects', true))) },
-      { label: 'Save', body: direct ? saveBody : h('div', { class: 'col' }, opt('promptProps', 'Prompt for document properties', false), G.row(opt('autoRecover', 'Save AutoRecover info every:', true), autoRec, h('span', { text: 'minutes' })), h('div', { class: 'tp-note', text: 'AutoRecover keeps a copy in this browser only; it is offered when Wordx opens after an unexpected close.' }), G.f('Save Word files as:', ui.select([['docx', 'Word Document (*.docx)'], ['dotx', 'Word Template (*.dotx)']], 'docx', null, { id: 'op-fmt' }), 'wide')) },
-      { label: 'Security', body: direct ? securityBody : h('div', { class: 'col' }, ui.group('Privacy options', opt('removePersonal', 'Remove personal information from file properties on save', false), opt('warnTracked', 'Warn before printing, saving or sending a file that contains tracked changes or comments', false)), ui.group('File encryption options for this document', h('div', { class: 'col' }, h('label', { for: 'op-pw', text: 'Password to open:' }), pwInp, h('div', { class: 'tp-note', text: 'Saved .docx files are encrypted with AES-256, as Word 2010 and later do. Passwords are case-sensitive; if you forget it, the document cannot be recovered.' }))), h('div', { class: 'tp-note', text: 'To restrict editing instead, use Tools ▸ Protect Document.' })) },
-      { label: 'Spelling & Grammar', body: direct ? spellingBody : h('div', { class: 'col' }, ui.group('Spelling', opt('spell', 'Check spelling as you type', true), chk('Hide spelling and grammar errors in this document', () => !!(L.spell && L.spell.hidden), (v) => { if (L.spell) L.spell.hidden = v; }), opt('ignoreUpper', 'Ignore words in UPPERCASE', true), opt('ignoreNum', 'Ignore words with numbers', true), opt('ignoreUrl', 'Ignore Internet and file addresses', true), ui.button('Custom Dictionaries...', () => G.reactOptionsSpellingAction('dictionary'), { class: 'btn small' })), ui.group('Grammar', opt('grammarAsType', 'Check grammar as you type', true), opt('grammar', 'Check grammar with spelling', true), ui.button('Readability Statistics...', () => G.reactOptionsSpellingAction('readability'), { class: 'btn small' })), ui.button('Recheck Document', () => G.reactOptionsSpellingAction('recheck'), { class: 'btn small' })) },
-      { label: 'Track Changes', body: direct ? trackBody : h('div', { class: 'col' }, ui.group('Markup', G.f('Insertions color:', insColor, 'wide')), ui.group('Balloons', G.f('Use Balloons (Print and Web Layout):', balloons, 'wide'))) },
-      { label: 'User Information', body: direct ? userBody : h('div', { class: 'col' }, G.f('Name:', uname, 'wide'), G.f('Initials:', uinit, 'wide'), h('label', { for: 'op-ua', text: 'Mailing address:' }), uaddr) },
-      { label: 'Compatibility', body: direct ? compatBody : h('div', { class: 'col' }, G.f('Lay out this document as if created in:', compat, 'wide'), h('div', { class: 'tp-note', text: 'Word 2003 layout positions tables by their cell margins and keeps legacy spacing rules; later versions align tables with the text.' })) },
+    const tabs = direct ? h('div', { id: 'react-wordx-options-root', 'data-initial-tab': tab || 'view' }) : ui.tabs([
+      { label: 'View', body: h('div', { class: 'col' }, ui.group('Show', h('div', { class: 'grid2' }, opt('startupPane', 'Startup Task Pane', true), opt('paneFollows', 'Task pane follows the selected object', true), opt('highlightShow', L.N('Highlight'), true), lyo('showBookmarks', L.N('Bookmarks')), opt('statusBar', 'Status bar', true), opt('screenTips', L.N('ScreenTips'), true), lyo('fieldCodes', 'Field codes'), opt('smartTags', 'Smart tags', false), opt('animText', 'Animated text', false)), G.f('Field shading:', fieldShade)), ui.group('Formatting marks', h('div', { class: 'grid2' }, lyo('showMarks', L.N('All')), lyo('showHidden', 'Hidden text'))), ui.group('Print and Web Layout options', h('div', { class: 'grid2' }, lyo('textBoundaries', 'Text boundaries'), opt('vruler', 'Vertical ruler (Print view only)', true), opt('whiteSpace', 'White space between pages (Print view only)', true)))) },
+      { label: 'General', body: h('div', { class: 'col' }, look && look.el, opt('bgRepag', 'Background repagination', true), opt('blueBg', 'Blue background, white text', false), opt('sound', 'Provide feedback with sound', false), G.f('Measurement units:', units, 'wide')) },
+      { label: 'Edit', body: h('div', { class: 'col' }, ui.group('Editing options', opt('typingReplaces', 'Typing replaces selection', true), opt('dragDrop', 'Drag-and-drop text editing', true), opt('ctrlClick', 'Use CTRL + Click to follow hyperlink', true), opt('smartPara', 'Use smart paragraph selection', true), chk('Overtype mode', () => E.overtype, (v) => { E.overtype = v; }), opt('smartCut', 'Smart cut and paste', true)), ui.group('Cut and paste options', opt('pasteOptions', 'Show Paste Options buttons', true))) },
+      { label: 'Print', body: h('div', { class: 'col' }, ui.group('Printing options', opt('updateFieldsOnPrint', 'Update fields', false), opt('printBg', 'Background colors and images', true)), ui.group('Include with document', opt('printProps', 'Document properties', false), opt('printCodes', 'Field codes', false), opt('printHidden', 'Hidden text', false), opt('printDrawings', 'Drawing objects', true))) },
+      { label: 'Save', body: h('div', { class: 'col' }, opt('promptProps', 'Prompt for document properties', false), G.row(opt('autoRecover', 'Save AutoRecover info every:', true), autoRec, h('span', { text: 'minutes' })), h('div', { class: 'tp-note', text: 'AutoRecover keeps a copy in this browser only; it is offered when Wordx opens after an unexpected close.' }), G.f('Save Word files as:', ui.select([['docx', 'Word Document (*.docx)'], ['dotx', 'Word Template (*.dotx)']], 'docx', null, { id: 'op-fmt' }), 'wide')) },
+      { label: 'Security', body: h('div', { class: 'col' }, ui.group('Privacy options', opt('removePersonal', 'Remove personal information from file properties on save', false), opt('warnTracked', 'Warn before printing, saving or sending a file that contains tracked changes or comments', false)), ui.group('File encryption options for this document', h('div', { class: 'col' }, h('label', { for: 'op-pw', text: 'Password to open:' }), pwInp, h('div', { class: 'tp-note', text: 'Saved .docx files are encrypted with AES-256, as Word 2010 and later do. Passwords are case-sensitive; if you forget it, the document cannot be recovered.' }))), h('div', { class: 'tp-note', text: 'To restrict editing instead, use Tools ▸ Protect Document.' })) },
+      { label: 'Spelling & Grammar', body: h('div', { class: 'col' }, ui.group('Spelling', opt('spell', 'Check spelling as you type', true), chk('Hide spelling and grammar errors in this document', () => !!(L.spell && L.spell.hidden), (v) => { if (L.spell) L.spell.hidden = v; }), opt('ignoreUpper', 'Ignore words in UPPERCASE', true), opt('ignoreNum', 'Ignore words with numbers', true), opt('ignoreUrl', 'Ignore Internet and file addresses', true), ui.button('Custom Dictionaries...', () => G.reactOptionsSpellingAction('dictionary'), { class: 'btn small' })), ui.group('Grammar', opt('grammarAsType', 'Check grammar as you type', true), opt('grammar', 'Check grammar with spelling', true), ui.button('Readability Statistics...', () => G.reactOptionsSpellingAction('readability'), { class: 'btn small' })), ui.button('Recheck Document', () => G.reactOptionsSpellingAction('recheck'), { class: 'btn small' })) },
+      { label: 'Track Changes', body: h('div', { class: 'col' }, ui.group('Markup', G.f('Insertions color:', insColor, 'wide')), ui.group('Balloons', G.f('Use Balloons (Print and Web Layout):', balloons, 'wide'))) },
+      { label: 'User Information', body: h('div', { class: 'col' }, G.f('Name:', uname, 'wide'), G.f('Initials:', uinit, 'wide'), h('label', { for: 'op-ua', text: 'Mailing address:' }), uaddr) },
+      { label: 'Compatibility', body: h('div', { class: 'col' }, G.f('Lay out this document as if created in:', compat, 'wide'), h('div', { class: 'tp-note', text: 'Word 2003 layout positions tables by their cell margins and keeps legacy spacing rules; later versions align tables with the text.' })) },
     ], { view: 0, general: 1, edit: 2, print: 3, save: 4, security: 5, spelling: 6, track: 7, user: 8, compat: 9 }[tab] || 0);
-    tabs.classList.add('options-tabs');
+    if (!direct) tabs.classList.add('options-tabs');
     const reactOptionBridges = direct ? Object.keys(G).filter((key) => key.startsWith('reactOptions')).map((key) => [key, G[key]]) : [];
     ui.dialog({ title: 'Options', width: 560, body: tabs, buttons: [{ label: 'OK', primary: true, onClick: () => {
       const newPw = direct ? securityDraft : pwInp.value;
@@ -1102,16 +1103,23 @@ export function installWordxAppDialogs(runtime: Window): void {
     const d = doc();
     const p = d.props;
     const st = D.stats(D.allParas(d));
-    const fld = (k, l) => { const inp = h('input', { type: 'text', id: 'pr-' + k, value: p[k] || '', style: 'width:100%' }); return { k, label: ui.stripAmp(l).replace(/:$/, ''), inp, el: G.f(l, inp, 'wide') }; };
+    const fld = (k, l) => {
+      const label = ui.stripAmp(l).replace(/:$/, '');
+      if (direct) return { k, label };
+      const inp = h('input', { type: 'text', id: 'pr-' + k, value: p[k] || '', style: 'width:100%' });
+      return { k, label, inp, el: G.f(l, inp, 'wide') };
+    };
     const fields = [fld('title', '&Title:'), fld('subject', '&Subject:'), fld('creator', '&Author:'), fld('manager', '&Manager:'), fld('company', 'C&ompany:'), fld('category', 'Cat&egory:'), fld('keywords', '&Keywords:')];
+    const fmt = (s) => (s ? new Date(s).toLocaleString() : '');
+    const custom = { ...d.custom };
+    D.reindex(d);
+    function legacyControls() {
     const comments = h('textarea', { rows: 3, id: 'pr-desc', style: 'width:100%' });
     comments.value = p.description || '';
     const hb = fld('hyperlinkBase', '&Hyperlink base:');
-    const fmt = (s) => (s ? new Date(s).toLocaleString() : '');
     const statT = h('table', { class: 'wc-table' });
     for (const [k, v] of [['Pages:', LY.pages.length || 1], ['Paragraphs:', st.paras], ['Lines:', A().docStats().lines], ['Words:', st.words], ['Characters:', st.charsNoSp], ['Characters (with spaces):', st.chars]]) statT.appendChild(h('tr', null, h('td', { text: k }), h('td', { text: Number(v).toLocaleString() })));
     const heads = h('div', { class: 'tp-box', style: 'max-height:200px;overflow:auto' });
-    D.reindex(d);
     heads.setAttribute('translate', 'no');   // the document's own headings
     for (const q of d.main.paras) { const lv = D.headingLevel(d, q); if (lv) heads.appendChild(h('div', { style: `padding-left:${(lv - 1) * 12}px` }, document.createTextNode(D.plainText(q).trim()))); }
     if (!heads.childNodes.length) heads.textContent = L.t('(no headings)');
@@ -1120,16 +1128,18 @@ export function installWordxAppDialogs(runtime: Window): void {
     const cnl = h('datalist', { id: 'pr-cnl' }, ...['Checked by', 'Client', 'Date completed', 'Department', 'Destination', 'Disposition', 'Division', 'Document number', 'Editor', 'Forward to', 'Group', 'Language', 'Mailstop', 'Matter', 'Office', 'Owner', 'Project', 'Publisher', 'Purpose', 'Received from', 'Recorded by', 'Recorded date', 'Reference', 'Source', 'Status', 'Telephone number', 'Typist'].map((x) => h('option', { value: x })));
     const cType = ui.select([['text', 'Text'], ['date', 'Date'], ['number', 'Number'], ['bool', 'Yes or no']], 'text', null, { id: 'pr-ct' });
     const cVal = h('input', { type: 'text', id: 'pr-cv', style: 'width:100%' });
-    const custom = Object.assign({}, d.custom || {});
     const cList = G.listBox([], null, { height: 110, translate: 'no', onChange: (v) => { const c = custom[v]; cName.value = v; cVal.value = c && c.v != null ? c.v : c; cType.value = (c && c.type) || 'text'; } });
     const fillC = () => cList.setItems(Object.keys(custom).map((k) => ({ value: k, label: `${k}: ${custom[k] && custom[k].v != null ? custom[k].v : custom[k]}` })));
     fillC();
+    return { comments, hb, statT, heads, cName, cnl, cType, cVal, cList, fillC };
+    }
+    const { comments, hb, statT, heads, cName, cnl, cType, cVal, cList, fillC } = direct ? {} : legacyControls();
     let propertiesDraft = { fields: fields.map(({ k }) => ({ key: k, value: String(p[k] || '') })), comments: String(p.description || ''), hyperlinkBase: String(p.hyperlinkBase || '') };
     const propertiesCatalog = () => ({ fileName: A().fileName, general: [['Type:', L.t('Microsoft Word Document')], ['Created:', fmt(p.created)], ['Modified:', fmt(p.modified)], ['Last printed:', fmt(p.printed)]], summary: fields.map((f) => ({ key: f.k, label: f.label || f.k, value: propertiesDraft.fields.find((field) => field.key === f.k)?.value || '' })), comments: propertiesDraft.comments, hyperlinkBase: propertiesDraft.hyperlinkBase, template: p.template || 'Normal', statistics: [['Created:', fmt(p.created)], ['Modified:', fmt(p.modified)], ['Last saved by:', p.lastModifiedBy || ''], ['Revision number:', String(p.revision || 1)], ['Total editing time:', L.t('{0} Minutes', p.totalTime || 0)], ['Pages:', LY.pages.length || 1], ['Paragraphs:', st.paras], ['Lines:', A().docStats().lines], ['Words:', st.words], ['Characters:', st.charsNoSp], ['Characters (with spaces):', st.chars]], headings: d.main.paras.flatMap((para) => { const level = D.headingLevel(d, para); return level ? [{ level, text: D.plainText(para).trim() }] : []; }), custom: Object.entries(custom).map(([name, item]) => ({ name, type: item && item.type || 'text', value: item && item.v != null ? item.v : item })) });
     G.reactPropertiesCatalog = propertiesCatalog;
     G.reactPropertiesAction = (action, value) => {
-      if (action === 'addCustom' && value && value.name.trim()) { custom[value.name.trim()] = { type: value.type, v: value.type === 'number' ? +value.value : value.type === 'bool' ? /^(y|yes|true|1)$/i.test(value.value) : value.value }; fillC(); }
-      else if (action === 'deleteCustom' && value) { delete custom[value]; fillC(); }
+      if (action === 'addCustom' && value && value.name.trim()) { custom[value.name.trim()] = { type: value.type, v: value.type === 'number' ? +value.value : value.type === 'bool' ? /^(y|yes|true|1)$/i.test(value.value) : value.value }; }
+      else if (action === 'deleteCustom' && value) { delete custom[value]; }
       else if (action === 'save') {
         E.edit('Properties', () => { D.touchKey(d, 'props'); D.touchKey(d, 'custom'); for (const field of value.fields) d.props[field.key] = field.value; d.props.description = value.comments; d.props.hyperlinkBase = value.hyperlinkBase || undefined; d.custom = custom; return E.sel; });
         A().updateTitle();
@@ -1140,7 +1150,7 @@ export function installWordxAppDialogs(runtime: Window): void {
     const reactRoot = h('div', { id: 'react-wordx-properties-root' });
     /* a label and its value as shown (translated where it is set, else the document's own) */
     const prop = ([a, b]) => h('tr', null, h('td', { text: a }), h('td', { translate: 'no' }, document.createTextNode(b)));
-    const tabs = ui.tabs([
+    const tabs = direct ? null : ui.tabs([
       { label: 'General', body: h('div', { class: 'col' }, h('div', { class: 'row', style: 'align-items:center' }, h('span', { html: L.icons.get('new') }), h('b', { translate: 'no' }, document.createTextNode(A().fileName + '.docx'))), h('table', { class: 'wc-table' }, ...[['Type:', L.t('Microsoft Word Document')], ['Created:', fmt(p.created)], ['Modified:', fmt(p.modified)], ['Last printed:', fmt(p.printed)]].map(prop))) },
       { label: 'Summary', body: h('div', { class: 'col' }, ...fields.map((f) => f.el), h('label', { for: 'pr-desc', html: ui.ampHTML('Co&mments:') }), comments, hb.el, h('div', { class: 'tp-note', text: L.t('Template: {0}', p.template || 'Normal') })) },
       { label: 'Statistics', body: h('div', { class: 'col' }, h('table', { class: 'wc-table' }, ...[['Created:', fmt(p.created)], ['Modified:', fmt(p.modified)], ['Last saved by:', p.lastModifiedBy || ''], ['Revision number:', String(p.revision || 1)], ['Total editing time:', L.t('{0} Minutes', p.totalTime || 0)]].map(prop)), h('div', { class: 'cd-cap', text: 'Statistics:' }), statT) },
@@ -1163,9 +1173,9 @@ export function installWordxAppDialogs(runtime: Window): void {
   G.zoom = function () {
     const direct = !!(window.VO && VO.reactDirectHost);
     const cur = Math.round(LY.zoom * 100);
-    const r = G.radios('zm', [['200', '&200%'], ['100', '&100%'], ['75', '&75%'], ['pw', '&Page width'], ['tw', '&Text width'], ['wp', '&Whole page'], ['many', '&Many pages']], [200, 100, 75].includes(cur) ? String(cur) : 'pct', (v) => { const n = { 200: 200, 100: 100, 75: 75 }[v]; if (n) pct.set(n); });
-    const pct = ui.spin({ value: cur, min: 10, max: 500, step: 10, dec: 0, unit: '%', id: 'zm-pct' });
-    const pv = h('div', { class: 'preview-box', style: 'width:150px;height:110px', translate: 'no' }, document.createTextNode('AaBbCcDdEeXxYyZz'));
+    const r = direct ? null : G.radios('zm', [['200', '&200%'], ['100', '&100%'], ['75', '&75%'], ['pw', '&Page width'], ['tw', '&Text width'], ['wp', '&Whole page'], ['many', '&Many pages']], [200, 100, 75].includes(cur) ? String(cur) : 'pct', (v) => { const n = { 200: 200, 100: 100, 75: 75 }[v]; if (n) pct.set(n); });
+    const pct = direct ? null : ui.spin({ value: cur, min: 10, max: 500, step: 10, dec: 0, unit: '%', id: 'zm-pct' });
+    const pv = direct ? null : h('div', { class: 'preview-box', style: 'width:150px;height:110px', translate: 'no' }, document.createTextNode('AaBbCcDdEeXxYyZz'));
     const reactRoot = h('div', { id: 'react-wordx-zoom-root' });
     G.reactZoomCatalog = () => ({ current: cur, preset: [200, 100, 75].includes(cur) ? String(cur) : 'pct' });
     let zoomDraft = { preset: [200, 100, 75].includes(cur) ? String(cur) : 'pct', percent: cur };
@@ -1184,43 +1194,63 @@ export function installWordxAppDialogs(runtime: Window): void {
   G.print = function () {
     const direct = !!(window.VO && VO.reactDirectHost);
     const n = LY.pages.length || 1;
-    const range = G.radios('pr-r', [['all', '&All'], ['current', 'Curr&ent page'], ['selection', '&Selection'], ['pages', 'Pa&ges:']], 'all');
-    const pagesIn = h('input', { type: 'text', id: 'pr-pages', style: 'width:150px' });
-    pagesIn.addEventListener('focus', () => range.set('pages'));
-    const what = ui.select([['doc', 'Document'], ['markup', 'Document showing markup'], ['props', 'Document properties'], ['list', 'List of markup'], ['styles', 'Styles'], ['autotext', 'AutoText entries'], ['keys', 'Key assignments']], 'doc', null, { id: 'pr-what' });
-    const which = ui.select([['all', 'All pages in range'], ['odd', 'Odd pages'], ['even', 'Even pages']], 'all', null, { id: 'pr-which' });
-    const perSheet = ui.select([[1, '1 page'], [2, '2 pages'], [4, '4 pages'], [6, '6 pages'], [8, '8 pages'], [16, '16 pages']], 1, null, { id: 'pr-pps' });
-    const copies = G.num(1, { min: 1, max: 99, id: 'pr-copies' });
-    const root = h('div', { id: 'react-wordx-print-root' });
     let printDraft = { range: 'all', pages: '', what: 'doc', which: 'all', copies: 1, perSheet: '1' };
-    G.reactPrintSet = (value) => { printDraft = { ...printDraft, ...value }; };
-    const printSet = G.reactPrintSet;
+    const printSet = (value) => { printDraft = { ...printDraft, ...value }; };
+    let body, readDraft;
+    if (direct) {
+      body = h('div', { id: 'react-wordx-print-root' });
+      G.reactPrintSet = printSet;
+      readDraft = () => printDraft;
+    } else {
+      const range = G.radios('pr-r', [['all', '&All'], ['current', 'Curr&ent page'], ['selection', '&Selection'], ['pages', 'Pa&ges:']], 'all');
+      const pagesIn = h('input', { type: 'text', id: 'pr-pages', style: 'width:150px' });
+      pagesIn.addEventListener('focus', () => range.set('pages'));
+      const what = ui.select([['doc', 'Document'], ['markup', 'Document showing markup'], ['props', 'Document properties'], ['list', 'List of markup'], ['styles', 'Styles'], ['autotext', 'AutoText entries'], ['keys', 'Key assignments']], 'doc', null, { id: 'pr-what' });
+      const which = ui.select([['all', 'All pages in range'], ['odd', 'Odd pages'], ['even', 'Even pages']], 'all', null, { id: 'pr-which' });
+      const perSheet = ui.select([[1, '1 page'], [2, '2 pages'], [4, '4 pages'], [6, '6 pages'], [8, '8 pages'], [16, '16 pages']], 1, null, { id: 'pr-pps' });
+      const copies = G.num(1, { min: 1, max: 99, id: 'pr-copies' });
+      readDraft = () => ({ range: range.get(), pages: pagesIn.value, what: what.value, which: which.value });
+      body = h('div', { class: 'col' }, ui.group('Printer', G.f('&Name:', ui.select([['pdf', 'Save as PDF (Wordx)']], 'pdf', null, { id: 'pr-printer' }), 'wide'), h('div', { class: 'tp-note', text: 'Status: Ready — the pages are saved as a PDF that you can print from any viewer.' })), G.row(ui.group('Page range', range, pagesIn, h('div', { class: 'tp-note', text: 'Enter page numbers and/or page ranges separated by commas. For example, 1,3,5–12' })), ui.group('Copies', G.f('Number of &copies:', copies))), G.row(G.f('Print &what:', what, 'wide'), G.f('P&rint:', which)), ui.group('Zoom', G.f('Pages per s&heet:', perSheet, 'wide')));
+    }
     ui.dialog({
-      title: 'Print', width: 470,
-      body: direct ? root : h('div', { class: 'col' }, ui.group('Printer', G.f('&Name:', ui.select([['pdf', 'Save as PDF (Wordx)']], 'pdf', null, { id: 'pr-printer' }), 'wide'), h('div', { class: 'tp-note', text: 'Status: Ready — the pages are saved as a PDF that you can print from any viewer.' })), G.row(ui.group('Page range', range, pagesIn, h('div', { class: 'tp-note', text: 'Enter page numbers and/or page ranges separated by commas. For example, 1,3,5–12' })), ui.group('Copies', G.f('Number of &copies:', copies))), G.row(G.f('Print &what:', what, 'wide'), G.f('P&rint:', which)), ui.group('Zoom', G.f('Pages per s&heet:', perSheet, 'wide'))),
+      title: 'Print', width: 470, body,
       buttons: [{ label: '&Options...', onClick: () => { G.options('print'); return false; } }, { label: 'OK', primary: true, onClick: () => { doPrint(); } }, { label: 'Cancel' }],
       onOpen: (el) => el.querySelector('.dlg-foot .btn').classList.add('left'),
       onClose: () => { if (G.reactPrintSet === printSet) delete G.reactPrintSet; },
     });
+    const current = captureEngineMount(window, L);
     async function doPrint() {
-      const w = direct ? printDraft.what : what.value;
+      if (!current()) return;
+      const { what: w, range: rv, pages: pageText, which: whichValue } = readDraft();
       if (w !== 'doc' && w !== 'markup') { printList(w); return; }
       let pages = null;
-      const rv = direct ? printDraft.range : range.get();
       if (rv === 'current') pages = [Math.max(0, LY.pageOf(E.sel.f)) + 1];
       else if (rv === 'selection' && E.sel && !E.collapsed()) { const [a, b] = E.range(); const p0 = LY.pageOf(a), p1 = LY.pageOf(b); pages = []; for (let i = p0; i <= p1; i++) pages.push(i + 1); }
-      else if (rv === 'pages') { pages = []; for (const part of (direct ? printDraft.pages : pagesIn.value).split(',')) { const m = /^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*$/.exec(part); if (m) { const a = +m[1], b = m[2] ? +m[2] : a; for (let i = a; i <= b; i++) if (i >= 1 && i <= n) pages.push(i); } } }
-      const whichValue = direct ? printDraft.which : which.value;
+      else if (rv === 'pages') {
+        pages = [];
+        for (const part of pageText.split(',')) {
+          const match = /^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*$/.exec(part);
+          if (!match) continue;
+          // Bound iteration by the document, even for ranges beyond Number.MAX_SAFE_INTEGER.
+          const first = Math.max(1, Number(match[1]));
+          const last = Math.min(n, Number(match[2] ?? match[1]));
+          for (let page = first; page <= last; page++) pages.push(page);
+        }
+      }
       if (whichValue !== 'all') pages = (pages || Array.from({ length: n }, (_, i) => i + 1)).filter((i) => (whichValue === 'odd' ? i % 2 === 1 : i % 2 === 0));
       const prevMarkup = LY.opts.markup;
       if (w === 'doc' && prevMarkup !== 'final') { LY.opts.markup = 'final'; LY.render(); }
       try {
         const blob = await A().buildPDF(pages);
+        if (!current()) return;
         L.ui.busy(false);
         doc().props.printed = new Date().toISOString();
         await L.saveFile(`${A().fileName}.pdf`, blob);
-      } catch (e) { L.ui.busy(false); ui.msg(L.t('The PDF could not be created: {0}', e.message || e), { icon: 'error' }); }
-      finally { if (LY.opts.markup !== prevMarkup) { LY.opts.markup = prevMarkup; LY.render(); E.restoreDom(true); } }
+      } catch (e) {
+        if (!current()) return;
+        L.ui.busy(false);
+        ui.msg(L.t('The PDF could not be created: {0}', e.message || e), { icon: 'error' });
+      } finally { if (current() && LY.opts.markup !== prevMarkup) { LY.opts.markup = prevMarkup; LY.render(); E.restoreDom(true); } }
     }
     /* the printed lists in the UI's language: style kinds and revision kinds as shown */
     const KINDS = { paragraph: L.N('Paragraph'), character: L.N('Character'), table: L.N('Table'), numbering: L.N('List'), ins: L.N('Inserted'), del: L.N('Deleted'), chg: L.N('Formatted'), pchg: L.N('Formatted'), mins: L.N('Inserted'), mdel: L.N('Deleted') };
@@ -1233,22 +1263,32 @@ export function installWordxAppDialogs(runtime: Window): void {
       else if (kind === 'keys') { for (const [k, id] of Object.entries(A().SHORTCUTS)) if (ui.cmds[id]) lines.push(`${ui.keyText(k)}\t${ui.stripAmp(ui.cmds[id].label)}`); }
       else if (kind === 'list') { for (const r of L.review.list(d.main)) lines.push(`${L.t(KINDS[r.type] || r.type)} — ${r.stamp.author || ''}: ${r.text}`); for (const k in d.comments) lines.push(L.t('Comment {0}: {1}', d.comments[k].author, d.comments[k].blocks.map((b) => (b.t === 'p' ? D.plainText(b) : '')).join(' '))); }
       const nd = D.newDoc();
-      const whatLabel = direct ? L.t(({ props: 'Document properties', list: 'List of markup', styles: 'Styles', autotext: 'AutoText entries', keys: 'Key assignments' })[printDraft.what] || kind) : what.selectedOptions[0].text;
+      const whatLabel = L.t(({ props: 'Document properties', list: 'List of markup', styles: 'Styles', autotext: 'AutoText entries', keys: 'Key assignments' })[kind] || kind);
       nd.main.blocks = [D.para([D.text(A().fileName + ' — ' + whatLabel, { b: true, sz: 14 })])].concat(lines.map((l) => D.para([D.text(l)])));
       const keep = D.doc;
       D.doc = nd;
       LY.render();
-      A().buildPDF().then(async (blob) => { L.ui.busy(false); D.doc = keep; LY.render(); E.restoreDom(true); await L.saveFile(`${A().fileName} (${kind}).pdf`, blob); }).catch(() => { D.doc = keep; LY.render(); L.ui.busy(false); });
+      const restore = () => {
+        if (!current() || D.doc !== nd) return false;
+        D.doc = keep;
+        LY.render();
+        E.restoreDom(true);
+        L.ui.busy(false);
+        return true;
+      };
+      A().buildPDF().then(async (blob) => {
+        if (restore()) await L.saveFile(`${A().fileName} (${kind}).pdf`, blob);
+      }).catch(() => { restore(); });
     }
   };
 
   /* ================= Save As ================= */
   G.saveAs = function (cb) {
     const direct = !!(window.VO && VO.reactDirectHost);
-    const name = h('input', { type: 'text', id: 'sa-name', value: A().fileName, style: 'width:100%' });
+    const name = direct ? null : h('input', { type: 'text', id: 'sa-name', value: A().fileName, style: 'width:100%' });
     const initialType = ['docm', 'dotx', 'dotm', 'md', 'mdzip'].includes(A().fileType) ? A().fileType : 'docx';
-    const type = ui.select(L.file.types.map((t) => [t.id, t.label]), initialType, null, { id: 'sa-type' });
-    const note = h('div', { class: 'tp-note', text: 'Your browser asks where to save the file, or saves it to the Downloads folder.' });
+    const type = direct ? null : ui.select(L.file.types.map((t) => [t.id, t.label]), initialType, null, { id: 'sa-type' });
+    const note = direct ? null : h('div', { class: 'tp-note', text: 'Your browser asks where to save the file, or saves it to the Downloads folder.' });
     const root = h('div', { id: 'react-wordx-save-as-root' });
     G.reactSaveAsCatalog = () => ({ name: A().fileName, type: initialType, types: L.file.types.map((item) => ({ id: item.id, label: item.label })), note: L.t('Your browser asks where to save the file, or saves it to the Downloads folder.') });
     let draft = { name: A().fileName, type: initialType };
@@ -1263,7 +1303,7 @@ export function installWordxAppDialogs(runtime: Window): void {
   };
   G.pasteSpecial = function () {
     const direct = !!(window.VO && VO.reactDirectHost);
-    const lb = G.listBox([{ value: 'rich', label: 'Formatted Text (RTF)' }, { value: 'html', label: 'HTML Format' }, { value: 'text', label: 'Unformatted Text' }, { value: 'utext', label: 'Unformatted Unicode Text' }], 'rich', { height: 110 });
+    const lb = direct ? null : G.listBox([{ value: 'rich', label: 'Formatted Text (RTF)' }, { value: 'html', label: 'HTML Format' }, { value: 'text', label: 'Unformatted Text' }, { value: 'utext', label: 'Unformatted Unicode Text' }], 'rich', { height: 110 });
     const clip = E.clip;
     const root = h('div', { id: 'react-wordx-paste-special-root' });
     G.reactPasteSpecialCatalog = () => ({ hasClipboard: !!clip });

@@ -22,6 +22,12 @@ export function installExcelxPanes(runtime: Window): void {
   const isReactOwnedTaskPane = (id) => !!window.__VIBE_OFFICE_DIRECT_HOST__ && reactOwnedTaskPanes.has(id);
   TP.mount = function (el) {
     TP.el = el;
+    L.addMountCleanup(() => {
+      TP.el = TP.back = TP.fwd = TP.home = TP.title = TP.body = TP.header = null;
+      TP.stack.length = 0;
+      TP.pos = -1;
+      TP.current = null;
+    });
     const direct = !!window.__VIBE_OFFICE_DIRECT_HOST__;
     const nav = (icon, label) => direct ? null : h('button', { class: 'tp-nav', type: 'button', 'aria-label': label, 'data-tip': label, html: L.icons.get(icon) || label[0] });
     TP.back = nav('back', L.N('Back')); TP.fwd = nav('forward', L.N('Forward')); TP.home = nav('home', L.N('Home'));

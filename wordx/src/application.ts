@@ -1,6 +1,6 @@
 /* Wordx — application controller: window chrome, views, document lifecycle, keyboard, wiring. */
 // @ts-nocheck -- the application controller preserves the existing Wordx engine and host contracts.
-import { standardColorName } from '@vibeoffice/core';
+import { captureEngineMount, standardColorName } from '@vibeoffice/core';
 const installedWordxApplication = new WeakSet<object>();
 export function installWordxApplication(runtime: Window): void {
   const window = runtime as Window & { L?: any; VO?: any };
@@ -772,6 +772,7 @@ export function installWordxApplication(runtime: Window): void {
   A.tbShown = (id) => { const v = A.opts.toolbars[id]; return v === true || (v === 'auto' && ctxToolbar(id)); };
   function ctxToolbar(id) {
     const d = doc();
+    if (!d) return false;
     if (id === 'reviewing') return !!(d.settings.track || Object.keys(d.comments).length || A.hasRevisions);
     if (id === 'picture') return !!(E.objSel && E.objSel.it && E.objSel.it.t === 'img');
     if (id === 'outlining') return A.view === 'outline';
@@ -943,7 +944,8 @@ export function installWordxApplication(runtime: Window): void {
   };
   A.openFiles = (files) => { const f = files.find((x) => /\.(docx|docm|dotx|dotm|doc|txt|html?|rtf|md|markdown|zip)$/i.test(x.name)); if (f) A.openFile(f); };
   A.openFile = async function (file) {
-    if (window.VO && await VO.elsewhere(file)) return;   // the desktop app: a window of its own
+    const current = captureEngineMount(window, L);
+    if (!current() || (window.VO && await VO.elsewhere(file)) || !current()) return;
     const reuse = pristine();
     const name = file.name.replace(/\.(docx|docm|dotx|dotm|doc|txt|html?|rtf|xml|md|markdown|mdown|mkd|zip)$/i, '');
     ui.busy(true, L.t('Opening {0}...', file.name));
@@ -956,9 +958,11 @@ export function installWordxApplication(runtime: Window): void {
       else if (/\.rtf$/i.test(file.name) && L.rtf) d = L.rtf.read(await L.readAsArrayBuffer(file));
       else {
         const buf = await L.readAsArrayBuffer(file);
+        if (!current()) return;
         const res = await A.readDocx(buf, file.name);
         d = res.doc; warnings = res.warnings || []; type = d.ooxmlFormat || type;
       }
+      if (!current()) return;
       A.loadDoc(d, name, { saved: /\.(docx|docm|dotx|dotm)$/i.test(file.name) || type !== 'docx', type, newWindow: !reuse });
       if (window.VO) VO.opened(file, doc());
       ui.busy(false);
@@ -968,6 +972,7 @@ export function installWordxApplication(runtime: Window): void {
       if (type === 'md') { const n = L.mdio.missingPictures(d); if (n) A.status(n === 1 ? L.t('A picture is not in the .md file and shows as a box. Open a .zip holding the file and its pictures to see them.') : L.t('{0} pictures are not in the .md file and show as a box. Open a .zip holding the file and its pictures to see them.', n)); }
       if (d.settings.protect && d.settings.protect.on) A.status({ readOnly: L.N('This document is protected: no changes (read only)'), comments: L.N('This document is protected: comments only'), tracked: L.N('This document is protected: tracked changes'), forms: L.N('This document is protected: filling in forms') }[d.settings.protect.kind] || L.N('This document is protected: restricted'));
     } catch (e) {
+      if (!current()) return;
       ui.busy(false);
       console.error(e);
       if (e && e.code === 'cancel') return;
@@ -977,12 +982,14 @@ export function installWordxApplication(runtime: Window): void {
   };
   /** read .docx bytes; a password-protected file asks for its password (or takes opts.password) */
   A.readDocx = async function (buf, displayName, opts) {
+    const current = captureEngineMount(window, L);
     try { return await L.docx.read(buf); }
     catch (e) {
+      if (!current()) throw e;
       if (!(e && e.code === 'ole' && e.encrypted && L.officeCrypto)) throw e;
       let pass = opts && opts.password != null ? opts.password : null;
       if (pass == null) { ui.busy(false); pass = await ui.password(displayName || 'Document'); }
-      if (pass == null) { const c = new Error('cancelled'); c.code = 'cancel'; throw c; }
+      if (!current() || pass == null) { const c = new Error('cancelled'); c.code = 'cancel'; throw c; }
       ui.busy(true, 'Opening...');
       let plain;
       try { plain = await L.officeCrypto.decrypt(e.bytes, pass); }
@@ -1051,6 +1058,8 @@ export function installWordxApplication(runtime: Window): void {
    *  Save dialog picked ('chosen'); without `how` there, an export that asks where. A document type saved where it
    *  becomes the document's file renames the document and clears its changes */
   A.exportAs = async function (type, name, how) {
+    const current = captureEngineMount(window, L);
+    if (!current()) return 'declined';
     name = name || A.fileName;
     const d = doc();
     const before = window.VO ? VO.changeCount(d) : 0;
@@ -1075,6 +1084,7 @@ export function installWordxApplication(runtime: Window): void {
         if (L.mdio.newPictures(d)) {
           ui.busy(false);
           const r = await ui.msg('This document has pictures that a .md file cannot hold. Save it as Markdown with pictures (.zip), which holds the .md file and its pictures?', { icon: 'warn', buttons: ['Save as .&zip', 'Save .md &without them', 'Cancel'] });
+          if (!current()) return 'declined';
           if (r !== 0 && r !== 1) { if (how === 'chosen') L.file.cancel(); return 'declined'; }
           if (r === 0) {
             type = ext = 'mdzip';
@@ -1091,11 +1101,14 @@ export function installWordxApplication(runtime: Window): void {
       else if (type === 'txt') blob = new Blob([L.htmlio ? L.htmlio.plainText(d) : ''], { type: 'text/plain;charset=utf-8' });
       else if (type === 'pdf') blob = await A.buildPDF();
       else if (type === 'rtf' && L.rtf) { blob = new Blob([await L.rtf.write(d)], { type: 'application/rtf' }); }
+      if (!current()) return 'declined';
       ui.busy(false);
       if (!blob) return;
       const losses = L.opc.formats[type] ? await ui.compatibility(d, blob.dropped) : [];
+      if (!current()) return 'declined';
       if (losses === null) { if (how === 'chosen') L.file.cancel(); return 'declined'; }
       const w = how === 'react-save-as' ? { result: await L.saveFileAs(`${name}.${ext}`, blob) } : how ? await L.file.write(blob, how, { type, name: `${name}.${ext}` }) : { result: await L.saveFile(`${name}.${ext}`, blob) };
+      if (!current()) return 'declined';
       const r = w.result;
       if (w.name) name = w.name.replace(/\.[^.]+$/, '');   // as the Save dialog left it
       if (r === 'saved') L.opc.acknowledge(d, losses);
@@ -1104,6 +1117,7 @@ export function installWordxApplication(runtime: Window): void {
       if (r === 'saved' && own && DOC_TYPES.includes(type)) { A.fileName = name; A.fileType = type; A.saved = true; A.updateTitle(); d.dirty = !!window.VO && VO.changeCount(d) !== before; A.status(L.t('Saved {0}', `${name}.${ext}`)); ui.refresh(); if (window.VO) VO.saved(`${name}.${ext}`, blob, d); }
       return r;
     } catch (e) {
+      if (!current()) return 'declined';
       ui.busy(false);
       console.error(e);
       ui.msg(L.t('The file could not be saved: {0}', e.message || e), { icon: 'error' });
@@ -1148,9 +1162,12 @@ export function installWordxApplication(runtime: Window): void {
     return c;
   };
   A.buildPDF = async function (range) {
+    const current = captureEngineMount(window, L);
+    if (!current()) return;
     const prevView = A.view;
     if (LY.view !== 'print') { LY.view = 'print'; LY.render(); }
     const map = await mediaDataMap();
+    if (!current()) return;
     const css = docCSS();
     const pages = [];
     const list = LY.pages.filter((p, i) => !range || range.includes(i + 1));
@@ -1159,7 +1176,9 @@ export function installWordxApplication(runtime: Window): void {
     for (const p of list) {
       ui.busy(true, L.t('Creating PDF... (page {0} of {1})', ++n, list.length));
       const c = await A.rasterizePage(p.el, 2.2, css, map);
+      if (!current()) return;
       const jpeg = new Uint8Array(await (await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error(L.t('This browser blocked the page image.')))), 'image/jpeg', 0.92))).arrayBuffer());
+      if (!current()) return;
       pages.push({ jpeg, iw: c.width, ih: c.height, pw: p.sect.pgW, ph: p.sect.pgH });
     }
     if (prevView !== A.view || LY.view !== (prevView === 'reading' || prevView === 'preview' ? 'print' : prevView)) { LY.view = prevView === 'reading' || prevView === 'preview' ? 'print' : prevView; LY.render(); }
@@ -1167,8 +1186,18 @@ export function installWordxApplication(runtime: Window): void {
     return L.buildPDF(pages, { title: doc().props.title || A.fileName, author: doc().props.creator || '' });
   };
   A.printPDF = async function () {
-    try { const blob = await A.buildPDF(); ui.busy(false); await L.saveFile(`${A.fileName}.pdf`, blob); }
-    catch (e) { ui.busy(false); ui.msg(L.t('The PDF could not be created: {0}', e.message || e), { icon: 'error' }); }
+    const current = captureEngineMount(window, L);
+    if (!current()) return;
+    try {
+      const blob = await A.buildPDF();
+      if (!current()) return;
+      ui.busy(false);
+      await L.saveFile(`${A.fileName}.pdf`, blob);
+    } catch (e) {
+      if (!current()) return;
+      ui.busy(false);
+      ui.msg(L.t('The PDF could not be created: {0}', e.message || e), { icon: 'error' });
+    }
   };
 
   /* ================= headers & footers ================= */
@@ -1631,7 +1660,9 @@ export function installWordxApplication(runtime: Window): void {
     ui.refresh();
     if (window.VO) VO.attach('wordx', {
       async open(f, o) {
+        const current = captureEngineMount(window, L);
         await A.openFile(f);
+        if (!current()) return;
         /* a document a page made (desktop app): never saved */
         if (o && o.made && doc()) { A.saved = false; A.fileName = o.name.replace(/\.(docx|docm|dotx|dotm)$/i, ''); A.updateTitle(); }
         if (o?.draft && doc()) L.opc.recoverLosses(doc(), o.lossState);
@@ -1663,7 +1694,17 @@ export function installWordxApplication(runtime: Window): void {
   A.mount = async function (host) {
     if (!L.createMountScope) throw new Error('Wordx requires the shared mount-scope runtime');
     const scope = L.createMountScope(host);
-    try { await A.init(); }
+    try {
+      L.addMountCleanup(() => {
+        A.docs.length = 0;
+        A.cur = -1;
+        A.toolbarsEl = A.sb = null;
+        D.resetHistory();
+        D.doc = null;
+      });
+      A.mountCommandEvents();
+      await A.init();
+    }
     catch (error) { scope.dispose(); throw error; }
     return () => scope.dispose();
   };

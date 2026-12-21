@@ -39,6 +39,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
     };
     const ready = await page.evaluate(`new Promise((resolve) => { const end = Date.now() + 8000; const poll = () => document.querySelector('.suite-start') ? resolve(true) : Date.now() > end ? resolve(false) : setTimeout(poll, 50); poll(); })`);
     assert.equal(ready, true, 'the React Start Center rendered');
+    assert.equal(await page.evaluate(`document.querySelector('meta[name="theme-color"]')?.content === getComputedStyle(document.documentElement).getPropertyValue('--theme-color').trim()`), true, 'Start Center initializes its browser theme from the active look');
     assert.match(await page.evaluate("document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]')?.content || ''"), /(?:^|;\s*)frame-src 'none'(?:;|$)/, 'the production React suite CSP forbids all iframe and nested browsing-context loads');
     assert.equal(await page.evaluate("document.querySelector('.suite-bar h1')?.textContent"), 'Create File');
     assert.equal(await page.evaluate("document.body.innerText.includes('Recent Files')"), false);
@@ -77,9 +78,9 @@ test('React suite starts at Create File and mounts each full editor package', { 
     await page.evaluate("(() => {const dialog=L.ui.dialog({title:'Unmount lifecycle test'});window.__unmountDialogDone=dialog.done.then((value)=>({done:true,value}))})()");
     const dialogMountState = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1500;const poll=()=>{const root=document.querySelector('.vibeoffice-legacy-dialog-root'),react=root?.querySelector('.dlg[aria-label=\"Unmount lifecycle test\"]'),classic=[...document.querySelectorAll('.dlg[aria-label=\"Unmount lifecycle test\"]')].some((dialog)=>!dialog.closest('.vibeoffice-legacy-dialog-root'));if(react||classic||Date.now()>end)resolve({react:!!react,classic,root:!!root});else setTimeout(poll,20)};poll()})");
     assert.deepEqual(dialogMountState, { react: true, classic: false, root: true }, `generic shared dialog mounts in React under the active direct-host editor: ${JSON.stringify(dialogMountState)}`);
-    assert.deepEqual(await page.evaluate("(()=>{const L=window.L,race={signal:L.mountSignal(),load:L.lex.load,ready:L.lex.ready,failed:L.lex.failed,refreshSoon:L.spell.refreshSoon,proofOn:L.D.doc.proofOn,loads:[],refreshes:0,detached:false};race.resolve=null;L.lex.ready=()=>false;L.lex.failed={};L.lex.load=(name)=>{race.loads.push(name);return new Promise((resolve)=>{race.resolve=resolve})};L.spell.refreshSoon=(...args)=>{if(race.detached)race.refreshes++;return race.refreshSoon(...args)};L.D.doc.proofOn=true;L.spell.refresh();window.__proofLoadRace=race;return {signal:!!race.signal,aborted:race.signal?.aborted,loads:race.loads}})()"), { signal: true, aborted: false, loads: ['en_US'] }, 'Wordx starts a deferred dictionary read owned by the active mount');
+    assert.deepEqual(await page.evaluate("(()=>{const L=window.L,race={signal:L.mountSignal(),load:L.lex.load,ready:L.lex.ready,failed:L.lex.failed,refreshSoon:L.spell.refreshSoon,loads:[],refreshes:0,detached:false};race.resolve=null;L.lex.ready=()=>false;L.lex.failed={};L.lex.load=(name)=>{race.loads.push(name);return new Promise((resolve)=>{race.resolve=resolve})};L.spell.refreshSoon=(...args)=>{if(race.detached)race.refreshes++;return race.refreshSoon(...args)};L.D.doc.proofOn=true;L.spell.refresh();window.__proofLoadRace=race;return {signal:!!race.signal,aborted:race.signal?.aborted,loads:race.loads}})()"), { signal: true, aborted: false, loads: ['en_US'] }, 'Wordx starts a deferred dictionary read owned by the active mount');
     await closeEditor();
-    assert.deepEqual(await page.evaluate("(async()=>{const race=window.__proofLoadRace;race.detached=true;race.resolve('dictionary');await Promise.resolve();await Promise.resolve();const result={aborted:race.signal.aborted,refreshes:race.refreshes};L.lex.load=race.load;L.lex.ready=race.ready;L.lex.failed=race.failed;L.spell.refreshSoon=race.refreshSoon;L.D.doc.proofOn=race.proofOn;delete window.__proofLoadRace;return result})()"), { aborted: true, refreshes: 0 }, 'a shared dictionary load may finish after unmount without scheduling proofing work for the disposed editor');
+    assert.deepEqual(await page.evaluate("(async()=>{const race=window.__proofLoadRace;race.detached=true;race.resolve('dictionary');await Promise.resolve();await Promise.resolve();const result={aborted:race.signal.aborted,refreshes:race.refreshes};L.lex.load=race.load;L.lex.ready=race.ready;L.lex.failed=race.failed;L.spell.refreshSoon=race.refreshSoon;delete window.__proofLoadRace;return {...result,documentReleased:L.D.doc===null}})()"), { aborted: true, refreshes: 0, documentReleased: true }, 'a shared dictionary load may finish after unmount without scheduling proofing work for the disposed editor');
     const dialogUnmounted = await page.evaluate("Promise.race([window.__unmountDialogDone,new Promise((resolve)=>setTimeout(()=>resolve({done:false}),1200))])");
     assert.deepEqual(dialogUnmounted, { done: true, value: null }, 'unmounting Wordx cancels and resolves its active shared React dialog');
     assert.deepEqual(await page.evaluate("fetch('/common/templates.json').then((response)=>response.json()).then((templates)=>({keys:Object.keys(templates),counts:Object.fromEntries(Object.entries(templates).map(([app,items])=>[app,items.length])),routes:Object.fromEntries(Object.entries(templates).map(([app,items])=>[app,items.every(({img})=>!img||img.startsWith(app+'/templates/'))]))}))"), { keys: ['wordx', 'excelx', 'pptx'], counts: { wordx: 11, excelx: 9, pptx: 5 }, routes: { wordx: true, excelx: true, pptx: true } }, 'the production React gallery exposes each app’s generated templates on its rebranded asset route');
@@ -1399,7 +1400,22 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.deepEqual(await page.evaluate('window.__reactAutoSummarizeCommit'),{kind:'top',length:'100',update:false},'React AutoSummarize commits its controlled draft instead of rereading portal controls');
         assert.deepEqual(await page.evaluate("['reactAutoSummarizeSet','reactAutoSummarizeAction'].map((key)=>!!L.dlg[key])"),[false,false],'inserting the React AutoSummarize result releases its bridges');
         await page.evaluate('delete window.__oldReactAutoSummarizeAction');
-        await page.evaluate('L.dlg.zoom()');
+        const openReactOnlyDialog = (method) => page.evaluate(`(() => {
+          const restore = [];
+          try {
+            for (const [owner, keys] of [[L.ui, ['select','spin','tabs']], [L.dlg, ['f','listBox','radios','num']]]) {
+              for (const key of keys) {
+                const original = owner[key];
+                restore.push(() => { owner[key] = original; });
+                owner[key] = () => { throw new Error('Unexpected legacy control: ' + key); };
+              }
+            }
+            const name = ${JSON.stringify(method)};
+            if (name === 'saveAs') L.dlg.saveAs((file,type) => { window.__saveAsCallback = [file,type]; });
+            else L.dlg[name]();
+          } finally { restore.forEach(reset => reset()); }
+        })()`);
+        await openReactOnlyDialog('zoom');
         const reactZoomReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200; const poll=()=>{const body=document.querySelector('#react-wordx-zoom-root #react-wordx-zoom-body'); body?resolve({options:body.querySelectorAll('input[name=react-wordx-zoom]').length,preset:body.querySelector('input[name=react-wordx-zoom]:checked')?.value,percent:+body.querySelector('#react-wordx-zoom-percent').value,preview:!!body.querySelector('.preview-box')}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.ok(reactZoomReady && reactZoomReady.options === 8 && reactZoomReady.preset && reactZoomReady.percent >= 10 && reactZoomReady.preview, `Zoom presets, percentage and preview render in React: ${JSON.stringify(reactZoomReady)}`);
         await page.evaluate("document.querySelector('#react-wordx-zoom-body input[name=react-wordx-zoom][value=pw]').click(); [...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='Cancel').click()");
@@ -1433,7 +1449,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("[...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='OK').click()");
         assert.equal(await page.evaluate('window.__reactHyphenationZeroCommit.zone'),0,'React Hyphenation preserves the valid zero-zone setting');
         assert.deepEqual(await page.evaluate("['reactHyphenationCatalog','reactHyphenationSet','reactHyphenationAction'].map((key)=>typeof L.dlg[key])"),['undefined','undefined','undefined'],'committing the zero-zone setting releases Hyphenation adapters');
-        await page.evaluate('L.dlg.pasteSpecial()');
+        await openReactOnlyDialog('pasteSpecial');
         const reactPasteSpecialReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200; const poll=()=>{const body=document.querySelector('#react-wordx-paste-special-root #react-wordx-paste-special-body'); body?resolve({modes:body.querySelectorAll('input[type=radio]').length,mode:body.querySelector('input[type=radio]:checked')?.value,formats:body.querySelector('#react-wordx-paste-special-format').options.length,format:body.querySelector('#react-wordx-paste-special-format').value,source:body.querySelector('.tp-note')?.textContent.trim()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.ok(reactPasteSpecialReady && reactPasteSpecialReady.modes === 2 && reactPasteSpecialReady.mode === 'paste' && reactPasteSpecialReady.formats === 4 && reactPasteSpecialReady.format === 'rich' && reactPasteSpecialReady.source.startsWith('Source:'), `Paste Special modes, format catalog and clipboard source render in React: ${JSON.stringify(reactPasteSpecialReady)}`);
         await page.evaluate("document.querySelector('#react-wordx-paste-special-body input[value=link]').click(); const format=document.querySelector('#react-wordx-paste-special-format'); format.value='text'; format.dispatchEvent(new Event('change',{bubbles:true})); [...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='Cancel').click()");
@@ -1464,7 +1480,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("[...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='Close').click()");
         assert.equal(await page.evaluate("document.querySelector('#react-wordx-organizer-root')===null"), true, 'React Organizer closes cleanly');
         assert.deepEqual(await page.evaluate("['reactOrganizerCatalog','reactOrganizerAction'].map((key)=>typeof L.dlg[key])"),['undefined','undefined'],'closing React Organizer releases its adapters');
-        await page.evaluate("L.dlg.saveAs((name,type)=>{window.__saveAsCallback=[name,type]}); true");
+        await openReactOnlyDialog('saveAs');
         const reactSaveAsReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200;const poll=()=>{const body=document.querySelector('#react-wordx-save-as-root #react-wordx-save-as-body');body?resolve({name:body.querySelector('#react-wordx-save-as-name').value,types:body.querySelector('#react-wordx-save-as-type').options.length,note:body.querySelector('.tp-note')?.textContent.trim()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.ok(reactSaveAsReady && reactSaveAsReady.types > 5 && reactSaveAsReady.note.includes('Downloads folder'), `Wordx Save As fields and format catalog render in React: ${JSON.stringify(reactSaveAsReady)}`);
         await page.evaluate("(()=>{const input=document.querySelector('#react-wordx-save-as-name');input.focus();input.select();const select=document.querySelector('#react-wordx-save-as-type');select.value='md';select.dispatchEvent(new Event('change',{bubbles:true}));})()");
@@ -1497,16 +1513,41 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.deepEqual(await page.evaluate('window.__templateDoubleCalls'), ['new', 'web'], 'double-clicking a React template accepts its selected item');
         assert.equal(await page.evaluate("document.querySelector('#react-wordx-template-picker-root')===null"), true, 'double-click acceptance closes the React template dialog');
         await page.evaluate("L.app.newDocument=window.__templatePickerOldNew;L.app.setView=window.__templatePickerOldView");
-        await page.evaluate('L.dlg.print(); true');
+        await openReactOnlyDialog('print');
         const reactPrintReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200;const poll=()=>{const body=document.querySelector('#react-wordx-print-root #react-wordx-print-body');body?resolve({ranges:body.querySelectorAll('input[name=react-wordx-print-range]').length,selected:body.querySelector('input[name=react-wordx-print-range]:checked')?.value,what:body.querySelector('#react-wordx-print-what').options.length,which:body.querySelector('#react-wordx-print-which').options.length,pagesPerSheet:body.querySelector('#react-wordx-print-persheet').options.length,copies:body.querySelector('#react-wordx-print-copies').value}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(reactPrintReady, { ranges: 4, selected: 'all', what: 7, which: 3, pagesPerSheet: 6, copies: '1' }, 'Print dialog retains range, output, odd/even, copies and pages-per-sheet choices in React');
         await page.evaluate("document.querySelector('#react-wordx-print-pages').focus(); [...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='Cancel').click()");
         assert.equal(await page.evaluate("document.querySelector('#react-wordx-print-root')===null"), true, 'React Print dialog closes without building a PDF when cancelled');
         assert.equal(await page.evaluate("typeof L.dlg.reactPrintSet"),'undefined','cancelling React Print releases its draft setter');
         await page.evaluate("window.__oldPrintBuild=L.app.buildPDF;window.__oldPrintSave=L.saveFile;window.__reactPrintPages=null;L.app.buildPDF=(pages)=>{window.__reactPrintPages=pages;return Promise.resolve(new Blob())};L.saveFile=()=>Promise.resolve();L.dlg.print()");
-        await page.evaluate("(()=>{const pages=document.querySelector('#react-wordx-print-pages'),setInput=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set,setSelect=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set,which=document.querySelector('#react-wordx-print-which');setInput.call(pages,'1');pages.dispatchEvent(new Event('input',{bubbles:true}));setSelect.call(which,'odd');which.dispatchEvent(new Event('change',{bubbles:true}));pages.value='2';which.value='even';[...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='OK').click()})()");
+        await page.evaluate("(()=>{const pages=document.querySelector('#react-wordx-print-pages'),setInput=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set,setSelect=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set,which=document.querySelector('#react-wordx-print-which');setInput.call(pages,'0–1, 9999999-10000000, invalid');pages.dispatchEvent(new Event('input',{bubbles:true}));setSelect.call(which,'odd');which.dispatchEvent(new Event('change',{bubbles:true}));pages.value='2';which.value='even';[...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='OK').click()})()");
         assert.deepEqual(await page.evaluate('window.__reactPrintPages'),[1],'React Print commits its controlled page-range and odd/even draft after subsequent DOM mutation');
-        await page.evaluate('L.app.buildPDF=window.__oldPrintBuild;L.saveFile=window.__oldPrintSave');
+        await openReactOnlyDialog('print');
+        assert.deepEqual(await page.evaluate(`(async () => {
+          const original = L.D.doc;
+          const result = {};
+          try {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            L.app.buildPDF = async () => {
+              result.temporary = L.D.doc !== original;
+              result.title = L.D.plainText(L.D.doc.main.blocks[0]).endsWith(' — Document properties');
+              return new Blob();
+            };
+            L.saveFile = async name => {
+              result.restored = L.D.doc === original;
+              result.filename = name.endsWith(' (props).pdf');
+            };
+            const what = document.querySelector('#react-wordx-print-what');
+            what.value = 'props';
+            what.dispatchEvent(new Event('change', { bubbles:true }));
+            what.closest('[role=dialog]').querySelector('.dlg-foot .primary').click();
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            return result;
+          } finally {
+            L.app.buildPDF = window.__oldPrintBuild;
+            L.saveFile = window.__oldPrintSave;
+          }
+        })()`), {temporary:true, title:true, restored:true, filename:true}, 'printing document properties restores the original document before saving the list');
         assert.equal(await page.evaluate("typeof L.dlg.reactPrintSet"),'undefined','printing releases the dialog-scoped draft setter');
         await page.evaluate('L.dlg.customize()');
         const reactCustomizeReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200;const poll=()=>{const body=document.querySelector('#react-wordx-customize-root #react-wordx-customize-body');body?resolve({tabs:body.querySelectorAll('[role=tab]').length,toolbars:body.querySelectorAll('[role=tabpanel] input[type=checkbox]').length,selected:body.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
@@ -1536,9 +1577,30 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.equal(await page.evaluate('L.app.opts.gridH'),17,'React Drawing Grid OK commits the React-owned input state rather than rereading mutable DOM');
         assert.deepEqual(await page.evaluate("['reactDrawingGridCatalog','reactDrawingGridAction','reactDrawingGridSet'].map((key)=>typeof L.dlg[key])"),['undefined','undefined','undefined'],'accepting React Drawing Grid releases its adapters');
         await page.evaluate(`Object.assign(L.app.opts,{snapGrid:${initialGrid.snap},gridH:${initialGrid.horizontal},gridV:${initialGrid.vertical}});L.app.saveOpts()`);
-        assert.equal(await page.evaluate("(()=>{let calls=0;const previous=L.ui.lookField;L.ui.lookField=()=>{calls++;throw new Error('React-host Options must not build the legacy Theme/Language field')};try{L.dlg.options('view')}finally{L.ui.lookField=previous}return calls})()"),0,'Wordx React Options does not construct the legacy shared Theme/Language DOM field');
+        assert.deepEqual(await page.evaluate(`(() => {
+          const { lookField, tabs, select, spin } = L.ui, calls = [];
+          try {
+            for (const name of ['lookField', 'tabs', 'select', 'spin']) L.ui[name] = () => calls.push(name);
+            L.dlg.options('view');
+          } finally { Object.assign(L.ui, { lookField, tabs, select, spin }); }
+          return calls;
+        })()`), [], 'Wordx Options creates no imperative tabs or unused compatibility controls');
         const reactOptionsView=await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const body=document.querySelector('#react-wordx-options-view-root #react-wordx-options-view-body');body?resolve({checks:body.querySelectorAll('input[type=checkbox]').length,shading:body.querySelector('#react-wordx-options-field-shading').options.length,marks:body.querySelector('fieldset legend')?.textContent.trim()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(reactOptionsView,{checks:14,shading:3,marks:'Show'},'Wordx Options View renders its settings and field-shading choices in React');
+        assert.deepEqual(await page.evaluate(`(async () => {
+          const root = document.querySelector('#react-wordx-options-root');
+          const tabs = [...root.querySelectorAll('[role=tab]')];
+          const press = async (button, key) => {
+            button.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+            await new Promise(resolve => requestAnimationFrame(resolve));
+          };
+          tabs[0].focus();
+          await press(tabs[0], 'End');
+          const last = tabs.at(-1), panel = document.getElementById(last.getAttribute('aria-controls'));
+          const end = document.activeElement === last && !panel.hidden && panel.getAttribute('aria-labelledby') === last.id;
+          await press(last, 'Home');
+          return [tabs.length, end, document.activeElement === tabs[0], tabs[0].ariaSelected];
+        })()`), [10, true, true, 'true'], 'Wordx Options links all ten panels and moves selection and focus with End and Home');
         await page.evaluate("document.querySelector('#react-wordx-options-view-body [data-option-key=statusBar]').click()");
         assert.equal(await page.evaluate("L.dlg.reactOptionsViewCatalog().options.find(({key})=>key==='statusBar').checked"),false,'React Options updates the existing preference model');
         await page.evaluate("document.querySelector('#react-wordx-options-view-body [data-option-key=statusBar]').click(); document.querySelector('[role=dialog] [role=tab]:nth-child(2)').click()");
@@ -1627,9 +1689,9 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("[...document.querySelectorAll('[role=dialog] button')].filter((button)=>button.textContent.trim()==='Cancel').at(-1).click()");
         assert.deepEqual(await page.evaluate("['reactAutoFormatCatalog','reactAutoFormatSet','reactAutoFormatAction','reactAutoFormatReviewCatalog'].map((key)=>typeof L.dlg[key])"),['undefined','undefined','undefined','undefined'],'closing AutoFormat and its review window releases their adapters');
         await page.evaluate("(()=>{window.__formatObjectShape={t:'shape',geom:'rect',w:90,h:50,rot:0,lockAspect:true,natW:180,natH:100};window.__oldFormatSelected=L.drawing.selectedItem;window.__oldFormatModify=L.drawing.modifySelected;L.drawing.selectedItem=()=>window.__formatObjectShape;L.drawing.modifySelected=(title,mutate)=>{try{const next=L.clone(window.__formatObjectShape);mutate(next);window.__formatObjectAlt=next.alt}catch(error){window.__formatObjectError=String(error)}};L.dlg.formatObject()})()");
-        await page.evaluate("document.querySelector('[role=dialog] [role=tab]:nth-child(4)').click()");
         const reactFormatWeb=await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const body=document.querySelector('#react-wordx-format-object-web-root #react-wordx-format-object-web-body');body?resolve({alt:body.querySelector('#react-wordx-format-object-alt').value,note:body.querySelector('.tp-note')?.textContent.includes('Screen readers')}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.ok(reactFormatWeb&&reactFormatWeb.alt===''&&reactFormatWeb.note,'Format Object Web alternative-text controls render in React');
+        await page.evaluate("document.querySelector('#react-wordx-format-object-root [role=tab]:nth-child(4)').click()");
         await page.evaluate("document.querySelector('#react-wordx-format-object-alt').focus()");
         await page.send('Input.insertText',{text:'A red rectangle'});
         assert.equal(await page.evaluate('L.dlg.reactFormatObjectWebCatalog().alt'),'A red rectangle','Format Object Web catalog returns the React-owned alt-text draft');
@@ -1680,7 +1742,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.deepEqual(await page.evaluate("Object.keys(L.dlg).filter((key)=>key.startsWith('reactFormatObject')).map((key)=>typeof L.dlg[key])"),[],'closing Layout and Advanced Layout releases both adapter scopes');
         await page.evaluate("(()=>{window.__formatObjectTextShape={t:'shape',geom:'rect',tb:true,w:120,h:60,rot:0,ins:{l:12,r:12,t:6,b:6},anchor:'ctr'};window.__oldFormatSelected=L.drawing.selectedItem;window.__oldFormatModify=L.drawing.modifySelected;L.drawing.selectedItem=()=>window.__formatObjectTextShape;L.drawing.modifySelected=(title,mutate)=>{const next=L.clone(window.__formatObjectTextShape);mutate(next);window.__formatObjectTextResult={ins:next.ins,anchor:next.anchor,autofit:!!next.autofit}};L.dlg.formatObject('textbox')})()");
         assert.equal(await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const root=document.querySelector('#react-wordx-format-object-textbox-root');root?.closest('.tabs')?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,10)};poll()})"), true, 'Format Object mounts its React dialog body before the Text Box tab is selected');
-        await page.evaluate("document.querySelector('#react-wordx-format-object-textbox-root').closest('.tabs').select(3)");
+        await page.evaluate("[...document.querySelectorAll('#react-wordx-format-object-root [role=tab]')].find(tab => tab.textContent.trim() === 'Text Box').click()");
         const reactFormatTextBox=await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const body=document.querySelector('#react-wordx-format-object-textbox-root #react-wordx-format-object-textbox-body'),input=body?.querySelector('[data-box-margin=top]'),tab=[...document.querySelectorAll('[role=dialog] [role=tab]')].find((item)=>item.textContent.trim()==='Text Box');body&&input&&!input.closest('[hidden]')&&tab?.getAttribute('aria-selected')==='true'?resolve({margins:body.querySelectorAll('[data-box-margin]').length,top:input.value,anchor:body.querySelector('#react-wordx-format-object-anchor').value,autofit:body.querySelector('[data-box-autofit]').checked}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(reactFormatTextBox,{margins:4,top:'6',anchor:'ctr',autofit:false},'Format Object Text Box initializes internal margins, alignment and autofit');
         await page.evaluate("(()=>{const top=document.querySelector('[data-box-margin=top]');top.focus();top.select()})()");
@@ -1696,9 +1758,26 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.equal(checkedTextBoxTop,'9','Text Box margin value survives toggling autofit');
         await page.evaluate("document.querySelector('[data-box-margin=top]').value='11';[...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='OK').click();L.drawing.selectedItem=window.__oldFormatSelected;L.drawing.modifySelected=window.__oldFormatModify");
         assert.deepEqual(await page.evaluate('window.__formatObjectTextResult'),{ins:{l:12,r:12,t:9,b:6},anchor:'b',autofit:true},'React Text Box values reach the existing drawing-object mutation');
-        await page.evaluate("(()=>{window.__formatObjectImage={t:'img',w:100,h:60,natW:100,natH:60,media:'test',crop:{l:.1,r:.2,t:.05,b:.1},rot:0};window.__oldFormatSelected=L.drawing.selectedItem;window.__oldFormatModify=L.drawing.modifySelected;L.drawing.selectedItem=()=>window.__formatObjectImage;L.drawing.modifySelected=(title,mutate)=>{const next=L.clone(window.__formatObjectImage);mutate(next);window.__formatObjectPictureResult={crop:next.crop,gray:next.gray,bw:next.bw,washout:next.washout,bright:next.bright,contrast:next.contrast}};L.dlg.formatObject('picture')})()");
+        await page.evaluate("(()=>{window.__formatObjectImage={t:'img',w:100,h:60,natW:100,natH:60,media:'test',crop:{l:.1,r:.2,t:.05,b:.1},rot:0};window.__oldFormatSelected=L.drawing.selectedItem;window.__oldFormatModify=L.drawing.modifySelected;L.drawing.selectedItem=()=>window.__formatObjectImage;L.drawing.modifySelected=(title,mutate)=>{const next=L.clone(window.__formatObjectImage);mutate(next);window.__formatObjectPictureResult={crop:next.crop,gray:next.gray,bw:next.bw,washout:next.washout,bright:next.bright,contrast:next.contrast}};})()");
+        assert.deepEqual(await page.evaluate(`(() => {
+          const methods = [[L.ui, 'tabs'], [L.ui, 'spin'], [L.ui, 'select'], [L.ui, 'check'], [L.dlg, 'len'], [L.dlg, 'color'], [L.dlg, 'radios']];
+          const calls = [], originals = methods.map(([owner, key]) => owner[key]);
+          try {
+            methods.forEach(([owner, key], i) => {
+              owner[key] = (...args) => { calls.push(key); return originals[i].apply(owner, args); };
+            });
+            L.dlg.formatObject('picture');
+          } finally { methods.forEach(([owner, key], i) => { owner[key] = originals[i]; }); }
+          return calls;
+        })()`), [], 'Format Picture does not build any legacy panel controls');
         const reactFormatPicture=await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const body=document.querySelector('#react-wordx-format-object-picture-root #react-wordx-format-object-picture-body');body?resolve({crop:[...body.querySelectorAll('[data-picture-crop]')].map((input)=>input.value),modes:body.querySelector('#react-wordx-format-object-picture-mode').options.length,brightness:body.querySelector('[data-picture-tone=brightness]').value,contrast:body.querySelector('[data-picture-tone=contrast]').value}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(reactFormatPicture,{crop:['10','3','20','6'],modes:4,brightness:'50',contrast:'50'},'Format Object Picture initializes crop, color, brightness and contrast controls');
+        assert.deepEqual(await page.evaluate(`(() => {
+          const root = document.querySelector('#react-wordx-format-object-root');
+          const tabs = [...root.querySelectorAll('[role=tab]')];
+          return [tabs.map(tab => tab.textContent.trim()), tabs.findIndex(tab => tab.ariaSelected === 'true'),
+            root.querySelector('#react-wordx-format-object-picture-root').closest('[role=tabpanel]').hidden];
+        })()`), [['Colors and Lines', 'Size', 'Layout', 'Picture', 'Web'], 3, false], 'Format Picture opens directly on the Picture panel and omits Text Box');
         await page.evaluate("(()=>{const input=document.querySelector('[data-picture-crop=left]');input.focus();input.select()})()");
         await page.send('Input.insertText',{text:'15'});
         await page.evaluate("(()=>{const select=document.querySelector('#react-wordx-format-object-picture-mode');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'gray');select.dispatchEvent(new Event('change',{bubbles:true}));const input=document.querySelector('[data-picture-tone=brightness]');input.focus();input.select()})()");
@@ -1918,7 +1997,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("L.dlg.font({target:{font:'Arial',sz:12,b:false,i:false},sample:'React font sample',onOK:(result)=>window.__reactFontResult=result});L.dlg.reactFontAction('set',{key:'i',value:true})");
         await page.evaluate("[...document.querySelectorAll('[role=dialog] button')].find(button=>button.textContent.trim()==='OK').click()");
         assert.equal(await page.evaluate('window.__reactFontResult.i'),true,'React Font OK returns the selected style through the existing callback');
-        await page.evaluate('L.dlg.properties()');
+        await openReactOnlyDialog('properties');
         const reactPropertiesReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1500; const poll=()=>{const body=document.querySelector('#react-wordx-properties-root #react-wordx-properties-body'); body?resolve({tabs:body.querySelectorAll('[role=tab]').length,selected:body.querySelector('[role=tab][aria-selected=true]')?.textContent.trim(),summaryFields:body.querySelectorAll('input[id^=react-wordx-property-]').length,hyperlinkBase:!!body.querySelector('#react-wordx-properties-hyperlink-base'),statistics:body.querySelectorAll('.wc-table tr').length}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(reactPropertiesReady, { tabs: 5, selected: 'Summary', summaryFields: 7, hyperlinkBase: true, statistics: 0 }, 'Wordx Properties React dialog mounts five sections and metadata fields');
         assert.equal(await page.evaluate("(()=>{const body=document.querySelector('#react-wordx-properties-body'),tabs=[...body.querySelectorAll('[role=tab]')],panel=body.querySelector('[role=tabpanel]');return !!panel&&tabs.length===5&&tabs.every((tab,index)=>tab.id&&tab.tabIndex===(index===1?0:-1)&&tab.getAttribute('aria-controls')===panel.id)&&panel.getAttribute('aria-labelledby')===tabs[1].id})()"),true,'Wordx Properties tabs link to the live panel and expose one tab stop');

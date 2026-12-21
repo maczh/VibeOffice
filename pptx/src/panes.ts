@@ -10,6 +10,25 @@ export function installPptxPanes(runtime: Window): void {
   const M = L.model;
   const E = () => L.ed;
   const P = (L.panes = {});
+  P.releaseSurfaces = () => {
+    // React owns the shell DOM. Drop the adapters without removing its nodes.
+    removeNotesEditorListeners();
+    removeNotesEditorListeners = () => {};
+    NP.initialized = NP.reactOwned = false;
+    NP.el = NP.ed = NP.editor = NP.reactRoot = null;
+    delete NP.attachReactEditor;
+    LP.el = LP.body = LP.tabs = LP.tabOutline = LP.tabSlides = null;
+    LP.list = LP.outline = LP.reactTabsRoot = LP.reactRoot = null;
+    reactMasters = null;
+    olDirty = olHistPushed = false;
+    SO.unbindClassicSurface?.();
+    SO.unbindClassicSurface = SO.surfaceHandlers = SO.el = null;
+    NV.el = PV.el = PV.bar = PV.reactRoot = PV.scroll = null;
+    TP.el = TP.body = TP.header = TP.reactRoot = TP.reactBodyRoot = null;
+    TP.back = TP.fwd = TP.home = TP.title = null;
+    TP.stack.length = 0;
+    TP.pos = -1;
+  };
   const reactTaskPaneIds = new Set(['getting-started', 'new', 'help', 'clipart', 'design', 'colors', 'animSchemes', 'layout', 'transition', 'customAnim', 'clipboard', 'diagramText', 'recovery']);
 
   /* ================= Slides / Outline pane ================= */
@@ -419,7 +438,7 @@ export function installPptxPanes(runtime: Window): void {
     bindNotesEditor(NP.ed);
     NP.initialized = true;
     NP.attachReactEditor = function (editor) {
-      if (!editor || !editor.isConnected) return () => {};
+      if (!NP.initialized || !editor?.isConnected) return () => {};
       const previous = NP.editor;
       if (previous !== editor) editor.textContent = previous?.textContent || '';
       bindNotesEditor(editor, true);

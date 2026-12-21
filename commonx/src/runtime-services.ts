@@ -3,64 +3,103 @@ import { installReactRibbonService } from './ribbon-service.js';
 
 /* Shared Vite-host settings and language services extracted from public/common; classic/Tauri pages keep their originals. */
 
-const installSharedLookInstalled = new WeakSet<Window>();
-export function installSharedLook(runtime: Window): void {
-  if (installSharedLookInstalled.has(runtime)) return;
-  installSharedLookInstalled.add(runtime);
+const refreshLookByWindow = new WeakMap<Window, () => void>();
+export function installSharedLook(runtime: Window): void | (() => void) {
   const window = runtime;
-  (function () {
-  'use strict';
+  const refresh = refreshLookByWindow.get(runtime);
+  if (refresh) { refresh(); return; }
+  const document = runtime.document;
+  // Suite and standalone pages initialize before any editor mounts. An external
+  // host only borrows the settings service for the lifetime of its editor.
+  const initiallyEmbedded = !!window.__VIBE_OFFICE_DIRECT_HOST__?.preserveHostLook;
+  const isEmbedded = () => !!window.__VIBE_OFFICE_DIRECT_HOST__?.preserveHostLook;
   const VO = window.VO || (window.VO = {});
+  const priorSettings = Object.getOwnPropertyDescriptor(VO, 'settings');
+  const priorLook = Object.getOwnPropertyDescriptor(VO, 'look');
   const listeners = new Set();
-  VO.settings = {
+  const settings = {
     /** the string kept for key, else dflt */
     get(key, dflt = null) {
-      try { const v = localStorage.getItem(key); return v == null ? dflt : v; } catch (e) { return dflt; }
+      try { const v = window.localStorage.getItem(key); return v == null ? dflt : v; } catch (e) { return dflt; }
     },
     /** keeps value (a string; null removes the key) for every window of the suite; false if it can't be kept */
     set(key, value) {
       value = value == null ? null : String(value);
-      try { if (value == null) localStorage.removeItem(key); else localStorage.setItem(key, value); return true; } catch (e) { return false; }
+      try { if (value == null) window.localStorage.removeItem(key); else window.localStorage.setItem(key, value); return true; } catch (e) { return false; }
     },
-    remove: (key) => VO.settings.set(key, null),
+    remove: (key) => settings.set(key, null),
     /** Workspace settings are persisted synchronously by the browser storage API. */
     kept: () => Promise.resolve(),
     /** fn(key, value) when another window changes a setting (value null: removed; key null: all may have); returns
      *  the function that stops it */
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
-  window.addEventListener('storage', (e) => { if (e.storageArea === localStorage) for (const fn of listeners) fn(e.key, e.newValue); });
+  const onStorage = (e) => {
+    if (e.storageArea === window.localStorage) for (const fn of listeners) fn(e.key, e.newValue);
+  };
 
   const LOOKS = [{ id: 'classic' }, { id: 'paper' }, { id: 'paper2016', layout: 'ribbon' }];
   const LOOK = 'vibeoffice.look';
-  const lookRoot = () => window.__VIBE_OFFICE_DIRECT_HOST__?.preserveHostLook && window.__VIBE_OFFICE_DIRECT_HOST__?.root?.isConnected && window.__VIBE_OFFICE_DIRECT_HOST__.root.dataset.lookRoot !== undefined ? window.__VIBE_OFFICE_DIRECT_HOST__.root : document.documentElement;
+  const lookRoot = () => isEmbedded() && window.__VIBE_OFFICE_DIRECT_HOST__?.root?.isConnected
+    ? window.__VIBE_OFFICE_DIRECT_HOST__.root : document.documentElement;
   const applyLook = (id) => {
     if (!LOOKS.some((look) => look.id === id)) return;
     const root = lookRoot();
     const changed = root.dataset.look !== id;
     root.dataset.look = id;
     root.dataset.layout = LOOKS.find((look) => look.id === id).layout || 'bars';
+    if (!initiallyEmbedded) {
+      const color = window.getComputedStyle(root).getPropertyValue('--theme-color').trim();
+      if (color) {
+        const meta = document.querySelector('meta[name="theme-color"]') || document.createElement('meta');
+        meta.name = 'theme-color';
+        meta.content = color;
+        if (!meta.isConnected) document.head.append(meta);
+      }
+    }
     if (changed) window.dispatchEvent(new window.Event('vo-look'));
   };
-  VO.look = {
+  const look = VO.look = {
     list: () => LOOKS.map((look) => ({ ...look, name: ({ classic: 'Classic', paper: 'Paper', paper2016: 'Paper 2016' })[look.id] })),
     get: () => lookRoot().dataset.look || 'classic',
     layout: () => lookRoot().dataset.layout || 'bars',
     set(id) {
       if (!LOOKS.some((look) => look.id === id)) return;
-      VO.settings.set(LOOK, id);
+      if (disposed) return;
+      settings.set(LOOK, id);
       applyLook(id);
     },
   };
-  applyLook(VO.settings.get(LOOK) || 'classic');
-  VO.settings.on((key) => { if (key === LOOK || key === null) applyLook(VO.settings.get(LOOK) || 'classic'); });
-
-  })();
+  VO.settings = settings;
+  const refreshLook = () => applyLook(settings.get(LOOK) || 'classic');
+  refreshLookByWindow.set(runtime, refreshLook);
+  const unsubscribe = VO.settings.on((key) => { if (key === LOOK || key === null) applyLook(settings.get(LOOK) || 'classic'); });
+  window.addEventListener('storage', onStorage);
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    window.removeEventListener('storage', onStorage);
+    unsubscribe();
+    listeners.clear();
+    refreshLookByWindow.delete(runtime);
+    if (VO.look === look) {
+      if (priorLook) Object.defineProperty(VO, 'look', priorLook); else delete VO.look;
+    }
+    if (VO.settings === settings) {
+      if (priorSettings) Object.defineProperty(VO, 'settings', priorSettings); else delete VO.settings;
+    }
+  };
+  try { refreshLook(); }
+  catch (error) { dispose(); throw error; }
+  if (initiallyEmbedded) return dispose;
 }
 
+// Direct-host mounts need to reinstall this when cached legacy scripts are
+// skipped on a sequential remount. Page-owned initialization remains idempotent.
 const installSharedLanguageInstalled = new WeakSet<Window>();
 export function installSharedLanguage(runtime: Window): void {
-  if (installSharedLanguageInstalled.has(runtime)) return;
+  if (installSharedLanguageInstalled.has(runtime) && !runtime.__VIBE_OFFICE_DIRECT_HOST__?.preserveHostLook) return;
   installSharedLanguageInstalled.add(runtime);
   const window = runtime;
   (function () {
@@ -92,27 +131,28 @@ export function installSharedLanguage(runtime: Window): void {
       return (languages || []).map(normalize).find((l) => l && l !== 'auto' && l !== 'qps') || 'en';
     },
   };
-  if (typeof document !== 'undefined' && typeof location !== 'undefined') {
-    const choice = new URLSearchParams(location.search).get('lang') || VO.lang.get();
-    const lang = VO.lang.resolve(choice, navigator.languages || [navigator.language]);
+  if (window.document && window.location) {
+    const choice = new URLSearchParams(window.location.search).get('lang') || VO.lang.get();
+    const lang = VO.lang.resolve(choice, window.navigator.languages || [window.navigator.language]);
     const directRoot = window.__VIBE_OFFICE_DIRECT_HOST__?.root;
-    (directRoot && directRoot.isConnected ? directRoot : document.documentElement).lang = lang === 'qps' ? 'qps-ploc' : lang;
+    const target = window.__VIBE_OFFICE_DIRECT_HOST__?.preserveHostLook ? directRoot : window.document.documentElement;
+    if (target) target.lang = lang === 'qps' ? 'qps-ploc' : lang;
   }
 
   })();
 }
 
 const installSharedI18nInstalled = new WeakSet<Window>();
-export function installSharedI18n(runtime: Window, scriptUrl: URL): void {
-  if (installSharedI18nInstalled.has(runtime)) return;
-  installSharedI18nInstalled.add(runtime);
+export function installSharedI18n(runtime: Window, scriptUrl: URL): void | (() => void) {
   const window = runtime;
-  (function () {
-  'use strict';
+  const doc = runtime.document;
+  const embedded = !!window.__VIBE_OFFICE_DIRECT_HOST__?.preserveHostLook;
+  let target = embedded ? window.__VIBE_OFFICE_DIRECT_HOST__.root : doc.documentElement;
+  if (!target || (!embedded && installSharedI18nInstalled.has(runtime))) return;
+  if (!embedded) installSharedI18nInstalled.add(runtime);
+  const controller = embedded ? new window.AbortController() : undefined;
   const VO = window.VO || (window.VO = {});
-  const doc = typeof document !== 'undefined' ? document : null;
-  const directRoot = typeof window !== 'undefined' ? window.__VIBE_OFFICE_DIRECT_HOST__?.root : null;
-  const tag = (directRoot && directRoot.isConnected ? directRoot : doc && doc.documentElement).getAttribute('lang') || 'en';
+  const tag = target.getAttribute('lang') || 'en';
   const lang = VO.lang.normalize(tag) || 'en';
 
   /* qps: each string of the English catalog (i18n/en.json, tools/i18n.mjs) mechanically changed, as a complete
@@ -147,14 +187,16 @@ export function installSharedI18n(runtime: Window, scriptUrl: URL): void {
 
   /* the dictionary beside this file (for qps, the catalog) */
   const here = scriptUrl.href;
-  let loaded = lang === 'en' || !here || typeof fetch !== 'function';
-  const ready = loaded ? Promise.resolve() : fetch(new URL('i18n/' + (lang === 'qps' ? 'en' : lang) + '.json', here))
+  let loaded = lang === 'en' || !here || typeof window.fetch !== 'function';
+  const ready = loaded ? Promise.resolve() : window.fetch(new URL('i18n/' + (lang === 'qps' ? 'en' : lang) + '.json', here), { signal: controller?.signal })
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => { if (d && typeof d === 'object') dict = d; })
     .catch(() => {})
     .then(() => { loaded = true; });
 
-  VO.i18n = {
+  // A response may already be buffered when the previous mount is cancelled.
+  const active = () => !embedded || (target?.isConnected && window.__VIBE_OFFICE_DIRECT_HOST__?.root === target && VO.i18n === service);
+  const service = VO.i18n = {
     /** the language of this page's UI (common/lang.js) */
     lang,
     /** the locales argument of toLocaleDateString and the like for dates the UI shows: the UI's language, or with
@@ -162,7 +204,10 @@ export function installSharedI18n(runtime: Window, scriptUrl: URL): void {
     dates: lang === 'en' || lang === 'qps' ? [] : lang,
     ready,
     /** run fn once the dictionary is here: now if it is (English), else when it arrives */
-    whenReady: (fn) => (loaded ? fn() : ready.then(fn)),
+    whenReady(fn) {
+      const invoke = () => active() ? fn() : undefined;
+      return loaded ? invoke() : ready.then(invoke);
+    },
     missed,
     t,
     plain,
@@ -177,7 +222,7 @@ export function installSharedI18n(runtime: Window, scriptUrl: URL): void {
   const translateTree = (top) => {
     if (lang === 'en' || !top) return;
     /* not inside translate="no" (data: a version, a language's own name) */
-    const walker = doc.createTreeWalker(top, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, { acceptNode: (n) => (n.nodeType === 1 && n.getAttribute('translate') === 'no' ? 2 : 1) });   // FILTER_REJECT skips the subtree
+    const walker = doc.createTreeWalker(top, window.NodeFilter.SHOW_TEXT | window.NodeFilter.SHOW_ELEMENT, { acceptNode: (n) => (n.nodeType === 1 && n.getAttribute('translate') === 'no' ? 2 : 1) });   // FILTER_REJECT skips the subtree
     for (let n = walker.currentNode; n; n = walker.nextNode()) {
       if (n.nodeType === 1) {
         for (const a of ATTRS) { const v = n.getAttribute(a); if (v) { const x = t(v); if (x !== v) n.setAttribute(a, x); } }
@@ -191,21 +236,22 @@ export function installSharedI18n(runtime: Window, scriptUrl: URL): void {
       if (x !== s) n.data = n.data.match(/^\s*/)[0] + x + n.data.match(/\s*$/)[0];
     }
   };
-  VO.i18n.translateTree = translateTree;
-  if (doc) {
-    const run = () => VO.i18n.whenReady(() => translateTree(directRoot && directRoot.isConnected ? directRoot : doc.documentElement));
-    if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', run); else run();
-  }
+  service.translateTree = translateTree;
+  const run = () => service.whenReady(() => translateTree(target));
+  if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', run, { once: true, signal: controller?.signal });
+  else run();
   if (window.L) { window.L.t = t; window.L.N = VO.N; }
-
-  })();
+  if (controller) return () => {
+    target = null;
+    controller.abort();
+  };
 }
 
-export function installSharedRuntimeService(runtime: Window, scriptUrl: URL): void {
-  if (scriptUrl.pathname.endsWith('/common/look.js')) installSharedLook(runtime);
+export function installSharedRuntimeService(runtime: Window, scriptUrl: URL): void | (() => void) {
+  if (scriptUrl.pathname.endsWith('/common/look.js')) return installSharedLook(runtime);
   else if (scriptUrl.pathname.endsWith('/common/lang.js')) installSharedLanguage(runtime);
-  else if (scriptUrl.pathname.endsWith('/common/i18n.js')) installSharedI18n(runtime, scriptUrl);
-  else if (scriptUrl.pathname.endsWith('/common/ribbon.js')) installReactRibbonService(runtime);
+  else if (scriptUrl.pathname.endsWith('/common/i18n.js')) return installSharedI18n(runtime, scriptUrl);
+  else if (scriptUrl.pathname.endsWith('/common/ribbon.js')) return installReactRibbonService(runtime);
 }
 
 export function initializeSharedRuntime(runtime: Window = window): void {

@@ -71,15 +71,19 @@ test('the production React suite can edit and save Office files entirely offline
       t.diagnostic(`${app}: document model edited offline`);
       await page.evaluate(`(() => {
         window.__offlineSaved = null;
+        window.__offlineFile = null;
         window.__offlinePickerCalls = 0;
         Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: async ({ suggestedName }) => {
           window.__offlinePickerCalls++;
           return {
             async createWritable() { return {
-              async write(blob) { window.__offlineSaved = { name: suggestedName, size: blob.size, type: blob.type, signature: Array.from(new Uint8Array(await blob.slice(0, 4).arrayBuffer())) }; },
+              async write(blob) {
+                window.__offlineFile = new File([blob], suggestedName, { type: blob.type });
+                window.__offlineSaved = { name: suggestedName, size: blob.size, type: blob.type, signature: Array.from(new Uint8Array(await blob.slice(0, 4).arrayBuffer())) };
+              },
               async close() {}, async abort() {},
             }; },
-            async getFile() { return new File([new Uint8Array([1])], suggestedName); },
+            async getFile() { return window.__offlineFile ?? new File([], suggestedName); },
           };
         } });
       })()`);
@@ -98,6 +102,22 @@ test('the production React suite can edit and save Office files entirely offline
       }
       assert.equal(saved, 'saved', `${app} saves the edited OOXML document through its local file picker while offline: ${JSON.stringify({ saved, pickerCalls: await page.evaluate('window.__offlinePickerCalls'), blob: await page.evaluate('window.__offlineBlob') })}`);
       t.diagnostic(`${app}: local file save completed offline`);
+      // Read the actual picker payload, not the in-memory model or the writer promise.
+      const roundTrip = await page.evaluate(`(async () => {
+        const bytes = await window.__offlineFile.arrayBuffer();
+        if (L.APP_ID === 'wordx') {
+          const { doc } = await L.docx.read(bytes);
+          return doc !== L.D.doc && L.D.ptext(L.D.firstPara(doc.main.blocks)).includes('offline');
+        }
+        if (L.APP_ID === 'excelx') {
+          const book = await L.xlsxRead.read(new Uint8Array(bytes));
+          return book !== L.grid.wb && L.editor.cellText(book.sheets[0], 0, 0) === 'Offline edit';
+        }
+        const deck = await L.pptx.read(bytes);
+        return deck !== L.pres && deck.slides.length === L.pres.slides.length && deck.slides.length > 1;
+      })()`);
+      assert.equal(roundTrip, true, `${app} reads the edited content back from the file saved offline`);
+      t.diagnostic(`${app}: offline OOXML round trip verified`);
       const localWrite = await page.evaluate('window.__offlineSaved');
       assert.ok(localWrite && localWrite.name.endsWith(app === 'wordx' ? '.docx' : app === 'excelx' ? '.xlsx' : '.pptx') && localWrite.size > 100 && localWrite.signature.join(',') === '80,75,3,4', `${app} writes a non-empty ZIP-based Office document to local storage: ${JSON.stringify({ localWrite, pickerCalls: await page.evaluate('window.__offlinePickerCalls') })}`);
     }

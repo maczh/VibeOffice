@@ -339,7 +339,13 @@ export function installPptxSlideshow(runtime: Window): void {
   const S = (L.show = { active: false });
   S.reactMounted = false;
   S.reactEvents = { pointerdown: onPointerDown, pointermove: onPointerMove, pointerup: onPointerUp, pointercancel: pressLost, contextmenu: onContext, wheel: onWheel, blur: pressLost, resize: layout, keydown: onKey };
-  let root, stage, layer, inkCanvas, ink, popbar, raf = 0;
+  let root, stage, layer, inkCanvas, ink, popbar;
+  let fullscreenTarget = null;
+  function requestShowFullscreen(element) {
+    if (!element.requestFullscreen || document.fullscreenElement === element) return;
+    fullscreenTarget = element;
+    element.requestFullscreen().catch(() => { if (fullscreenTarget === element) fullscreenTarget = null; });
+  }
   let st = null; /* runtime state */
   let removeMountCleanup = () => {};
 
@@ -365,7 +371,7 @@ export function installPptxSlideshow(runtime: Window): void {
       const host = directHost && directHost.root;
       if (!host || !host.isConnected) return;
       const fullscreenHost = host.closest('.vibe-editor') || host;
-      if (opts.preview == null && fullscreenHost.requestFullscreen) fullscreenHost.requestFullscreen().catch(() => { /* fullscreen is optional */ });
+      if (opts.preview == null) requestShowFullscreen(fullscreenHost);
       host.dispatchEvent(new CustomEvent('vibeoffice-react-show-start', { detail: opts, bubbles: true }));
       return;
     }
@@ -411,7 +417,7 @@ export function installPptxSlideshow(runtime: Window): void {
       root.addEventListener('wheel', onWheel, { passive: true });
       document.addEventListener('keydown', onKey, true);
     }
-    if (!S.reactMounted && !st.preview && root.requestFullscreen) root.requestFullscreen().catch(() => { /* fullscreen is optional */ });
+    if (!S.reactMounted && !st.preview) requestShowFullscreen(root);
     try {
       if (navigator.wakeLock) navigator.wakeLock.request('screen').then((lock) => {
         if (st !== showState || showState.disposing) { void lock.release(); return; }
@@ -721,10 +727,17 @@ export function installPptxSlideshow(runtime: Window): void {
         default: newL.style.opacity = String(p);
       }
       if (p < 1) myRaf = requestAnimationFrame(step);
-      else { clearFx(newL); if (combClone) combClone.remove(); cx.state.inTransition = false; done(); }
+      else finish();
     };
     let myRaf = 0;
-    cx.state.inTransition = { finish: () => { cancelAnimationFrame(myRaf); clearFx(newL); if (combClone) combClone.remove(); cx.state.inTransition = false; done(); } };
+    const cancel = () => {
+      cancelAnimationFrame(myRaf);
+      clearFx(newL);
+      combClone?.remove();
+      cx.state.inTransition = false;
+    };
+    const finish = () => { cancel(); done(); };
+    cx.state.inTransition = { finish, cancel };
     myRaf = requestAnimationFrame(step);
   }
 
@@ -798,9 +811,9 @@ export function installPptxSlideshow(runtime: Window): void {
     const state = st;
     if (!state) return;
     state.disposing = true;
-    cancelAnimationFrame(raf);
+    pressLost();
     if (st.running && st.running.cancel) st.running.cancel();
-    if (st.inTransition && st.inTransition.finish) { const tr0 = st.inTransition; st.inTransition = false; void tr0; }
+    if (st.inTransition) st.inTransition.cancel();
     clearInterval(st.rTimer);
     clearTimeout(st.timer);
     clearTimeout(st._idle);
@@ -811,7 +824,12 @@ export function installPptxSlideshow(runtime: Window): void {
       window.removeEventListener('resize', layout);
       window.removeEventListener('blur', pressLost);
     }
-    try { if (document.fullscreenElement) await document.exitFullscreen(); } catch (e) { /* ignore */ }
+    // Release the show synchronously, even when fullscreen exit is still pending.
+    // A preview or an embedded show must not exit the host's own fullscreen.
+    if (fullscreenTarget && document.fullscreenElement === fullscreenTarget) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    fullscreenTarget = null;
     try { if (st.wake) st.wake.release(); } catch (e) { /* ignore */ }
     const inkData = st.ink;
     const rehearse = st.rehearse ? st.times : null;
@@ -825,18 +843,23 @@ export function installPptxSlideshow(runtime: Window): void {
       if (host && host.isConnected) { host.dispatchEvent(new CustomEvent('vibeoffice-react-show-end', { detail: root, bubbles: true })); reactUnmountRequested = true; }
     }
     if (!reactUnmountRequested) root.remove();
-    root = null; layer = null;
+    root = stage = layer = inkCanvas = ink = popbar = null;
     S.active = false;
     st = null;
+    if (options?.dispose) return;
+    const presentation = L.pres;
+    const current = () => presentation && presentation === L.pres && !S.active;
     L.ui.closeMenus();
     const hasInk = Object.values(inkData).some((a) => a && a.length);
-    if (hasInk && !options?.dispose) {
+    if (hasInk) {
       const r = await L.ui.msg('Do you want to keep your ink annotations?', { icon: 'question', buttons: ['&Keep', '&Discard'] });
+      if (!current()) return;
       if (r === 0) keepInk(inkData);
     }
-    if (rehearse && !options?.dispose) {
+    if (rehearse) {
       const total = Object.values(rehearse).reduce((a, b) => a + b, 0);
       const r = await L.ui.msg(L.t('The total time for the slide show was {0}. Do you want to keep the new slide timings?', fmtTime(total)), { icon: 'question', buttons: ['&Yes', '&No'] });
+      if (!current()) return;
       if (r === 0) {
         L.hist.push('Rehearse Timings');
         for (const k in rehearse) { const s = L.pres.slides[+k]; if (s) { s.trans = Object.assign({}, s.trans, { after: Math.round(rehearse[k]) }); } }

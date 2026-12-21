@@ -97,7 +97,7 @@ export function installWordxEditing(runtime: Window): void {
     } catch (e) { /* ignore */ }
     /* remember exactly what we put there, so a later read can tell our own selection from the user's */
     lastDom = { an: s.anchorNode, ao: s.anchorOffset, fn: s.focusNode, fo: s.focusOffset };
-    setTimeout(() => { settingDom = Math.max(0, settingDom - 1); }, 0);
+    deferEdit(() => { settingDom = Math.max(0, settingDom - 1); }, 0);
     if (!noScroll) E.scrollToCaret();
     E.markCells();
   };
@@ -180,7 +180,12 @@ export function installWordxEditing(runtime: Window): void {
      another window, cancelled), Esc or a second button end it without one, so nothing acts on a selection the user
      didn't finish; a drag of the page's own (an object, the selection bar, a tool) takes over from it. While it
      lasts, `pointer` is where the pointer is: a selection dragged out of the text follows it. */
-  let pointer = null, textDrag = false, snapQueued = false, press = null;
+  let pointer = null, textDrag = false, snapQueued = null, press = null;
+  const pendingEdits = new Set();
+  function deferEdit(fn, delay) {
+    const timer = window.setTimeout(() => { pendingEdits.delete(timer); fn(); }, delay);
+    pendingEdits.add(timer);
+  }
   function onPagePointerDown(e) {
     const t = e.target;
     if (e.button !== 0 || !isEditableNode(t)) return;
@@ -192,9 +197,11 @@ export function installWordxEditing(runtime: Window): void {
       move(ev) {
         pointer = { x: ev.clientX, y: ev.clientY };
         /* outside the page (grey area, other panes) the browser stops extending the selection: follow the pointer */
-        if (textDrag && !overText(pointer) && !snapQueued) { snapQueued = true; requestAnimationFrame(() => { snapQueued = false; if (pointer && textDrag) snapCaret(); }); }
+        if (textDrag && !overText(pointer) && snapQueued === null) {
+          snapQueued = window.requestAnimationFrame(() => { snapQueued = null; if (pointer && textDrag) snapCaret(); });
+        }
       },
-      up() { done(); setTimeout(selDone, 0); },
+      up() { done(); deferEdit(selDone, 0); },
       cancel: done,
     });
     press = d;
@@ -691,7 +698,7 @@ export function installWordxEditing(runtime: Window): void {
       L.addMountListener(document, 'selectionchange', E.onSelectionChange);
       L.addMountListener(L.domHost(), 'dragend', clearDragData, true);
     }
-    const editorEvents = {
+    let editorEvents = {
       beforeinput: onBeforeInput,
       keydown: onKeyDown,
       compositionstart: onCompStart,
@@ -709,8 +716,25 @@ export function installWordxEditing(runtime: Window): void {
       focus: () => { root.classList.add('focused'); },
       blur: () => { root.classList.remove('focused'); },
     };
-    E.reactEvent = (type, event) => { const handler = editorEvents[type]; if (handler) handler(event); };
-    if (!window.VO?.reactDirectHost) for (const [type, handler] of Object.entries(editorEvents)) root.addEventListener(type, handler);
+    const dispatch = (type, event) => {
+      const handler = editorEvents?.[type];
+      if (handler) handler(event);
+    };
+    E.reactEvent = dispatch;
+    L.addMountCleanup(() => {
+      editorEvents = null;
+      if (E.reactEvent === dispatch) delete E.reactEvent;
+      for (const timer of pendingEdits) window.clearTimeout(timer);
+      pendingEdits.clear();
+      if (snapQueued !== null) window.cancelAnimationFrame(snapQueued);
+      snapQueued = pointer = press = lastDom = compStart = null;
+      textDrag = selDrawn = E.composing = false;
+      settingDom = 0;
+      E.sel = E.cellSel = E.objSel = E.pending = E.needLayout = null;
+      clearDragData();
+      hideHandles();
+    });
+    if (!window.VO?.reactDirectHost) for (const [type, handler] of Object.entries(editorEvents)) L.addMountListener(root, type, handler);
     L.bus.on('doc-changed', (info) => {
       if (E.composing) { E.needLayout = info; return; }
       LY.update(info);
@@ -1025,7 +1049,7 @@ export function installWordxEditing(runtime: Window): void {
     }
     /* Ctrl+click selects a sentence */
     if (e.ctrlKey && !e.shiftKey && !(t.closest && t.closest('[data-link]'))) {
-      setTimeout(() => { E.syncSel(); if (E.sel) { const s = O.sentenceExtent(E.sel.f); E.setSel(s[0], s[1]); } }, 0);
+      deferEdit(() => { E.syncSel(); if (E.sel) { const s = O.sentenceExtent(E.sel.f); E.setSel(s[0], s[1]); } }, 0);
     }
   }
   function posAtPoint(x, y) {
@@ -1052,7 +1076,7 @@ export function installWordxEditing(runtime: Window): void {
       s.modify('move', 'forward', 'lineboundary');
       const b = LY.domToPos(s.focusNode, s.focusOffset);
       return a && b && a.p === b.p ? [a, b] : null;
-    } catch (err) { return null; } finally { setTimeout(() => { settingDom = Math.max(0, settingDom - 1); }, 0); }
+    } catch (err) { return null; } finally { deferEdit(() => { settingDom = Math.max(0, settingDom - 1); }, 0); }
   }
   /** a press in the selection bar: whole lines, from the line pressed (with Shift, from the selection's start) to
       the line at the pointer as it is dragged */
@@ -1064,7 +1088,7 @@ export function installWordxEditing(runtime: Window): void {
       else E.setSel(line[0], cur[1], { noScroll: true });
     };
     put(line);
-    L.ui.drag(e, { threshold: 0, move(ev) { const cur = lineAt(ev.clientY); if (cur) put(cur); }, up() { setTimeout(selDone, 0); } });
+    L.ui.drag(e, { threshold: 0, move(ev) { const cur = lineAt(ev.clientY); if (cur) put(cur); }, up() { deferEdit(selDone, 0); } });
   }
   /** a hyperlink: a bookmark in this document, or (L.ui.linkDialog) its address to copy, never opened from here */
   E.followLink = function (url) {
@@ -1130,7 +1154,7 @@ export function installWordxEditing(runtime: Window): void {
         if (!target || (target.p === pos.p && (target.o === pos.o || target.o === pos.o + 1))) return;
         if (moveRange(D.pos(pos.p, pos.o), D.pos(pos.p, pos.o + 1), target, ev.ctrlKey)) {
           const at = E.sel.a;
-          setTimeout(() => { if (L.app && L.app.selectItemAt) L.app.selectItemAt(at.p, at.o); }, 0);
+          deferEdit(() => { if (L.app && L.app.selectItemAt) L.app.selectItemAt(at.p, at.o); }, 0);
         }
       },
       cancel: drop,
@@ -1204,7 +1228,7 @@ export function installWordxEditing(runtime: Window): void {
           if (item) { item.w = L.round(nw, 2); item.h = L.round(nh, 2); }
           return { a: D.pos(pos.p, pos.o), f: D.pos(pos.p, pos.o + 1) };
         });
-        setTimeout(() => {
+        deferEdit(() => {
           const f = LY.fragFor(pos.p, pos.o);
           const elx = f && f.querySelector(`[data-o="${pos.o}"]`);
           if (elx) selectInlineObject(pos, elx);

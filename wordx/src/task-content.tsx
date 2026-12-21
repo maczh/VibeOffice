@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AppearanceFields, DraftRecoveryPane, OfficeDialog, SvgArtwork } from '@vibeoffice/core';
+import { AppearanceFields, DialogTabs, DraftRecoveryPane, OfficeDialog, SvgArtwork } from '@vibeoffice/core';
 import { WordxAutocompleteTip } from './autocomplete-tip.js';
 
 const WordxTaskHostContext = createContext<HTMLElement | null>(null);
@@ -1708,6 +1708,26 @@ function MacrosDialogBody({ L }: { L: WordxRuntime }) {
   return <div className="col" id="react-wordx-macros-body"><label htmlFor="react-wordx-macro-name">{tr(L, 'Macro name:')}</label><input id="react-wordx-macro-name" type="text" style={{ width: '100%' }} disabled /><select aria-label={tr(L, 'Macros')} size={7} disabled /><div className="tp-note">{tr(L, 'Macros are not run in Wordx. VBA projects in .docm files are kept when the document is saved as .docm by Word, but Wordx saves the document text only.')}</div></div>;
 }
 
+function OptionsDialogBody({ L, initial }: { L: WordxRuntime; initial: string | undefined }) {
+  const panels = [
+    ['view', 'View', OptionsViewDialogBody],
+    ['general', 'General', OptionsGeneralDialogBody],
+    ['edit', 'Edit', OptionsEditDialogBody],
+    ['print', 'Print', OptionsPrintDialogBody],
+    ['save', 'Save', OptionsSaveDialogBody],
+    ['security', 'Security', OptionsSecurityDialogBody],
+    ['spelling', 'Spelling & Grammar', OptionsSpellingDialogBody],
+    ['track', 'Track Changes', OptionsTrackDialogBody],
+    ['user', 'User Information', OptionsUserDialogBody],
+    ['compat', 'Compatibility', OptionsCompatDialogBody],
+  ] as const;
+  return <DialogTabs className="options-tabs" initial={panels.findIndex(([key]) => key === initial)}
+    items={panels.map(([key, label, Panel]) => ({
+      label: tr(L, label),
+      body: <div className="col" id={`react-wordx-options-${key}-root`}><Panel L={L} /></div>,
+    }))} />;
+}
+
 type OptionsViewState = { options: Array<{ key: string; label: string; checked: boolean; layout: boolean }>; fieldShading: string };
 function OptionsViewDialogBody({ L }: { L: WordxRuntime }) {
   const adapter = L.dlg as (typeof L.dlg & { reactOptionsViewCatalog?(): OptionsViewState; reactOptionsViewSet?(key: string, value: boolean | string): OptionsViewState | undefined }) | undefined;
@@ -1819,6 +1839,28 @@ function FormatObjectWebDialogBody({ L }: { L: WordxRuntime }) {
 }
 
 type FormatObjectColorsState = { fill: string | null; fillType: string; line: string | null; transparency: number; dash: string; dashes: Array<{value:string;label:string}>; weight: number; head: string; tail: string; arrows: Array<{value:string;label:string}>; showFill: boolean; showArrows: boolean };
+function FormatObjectDialogBody({ L, mount }: { L: WordxRuntime; mount: HTMLElement }) {
+  const { initialTab, picture, textbox } = mount.dataset;
+  const panels = [
+    ['colors', 'Colors and Lines', FormatObjectColorsDialogBody],
+    ['size', 'Size', FormatObjectSizeDialogBody],
+    ['layout', 'Layout', FormatObjectLayoutDialogBody],
+    ['picture', 'Picture', FormatObjectPictureDialogBody],
+    ['textbox', 'Text Box', FormatObjectTextBoxDialogBody],
+    ['web', 'Web', FormatObjectWebDialogBody],
+  ] as const;
+  const available = panels.filter(([key]) => {
+    if (key === 'picture') return picture === 'true';
+    if (key === 'textbox') return textbox === 'true';
+    return true;
+  });
+  return <DialogTabs initial={available.findIndex(([key]) => key === initialTab)}
+    items={available.map(([key, label, Panel]) => ({
+      label: tr(L, label),
+      body: <div className="col" id={`react-wordx-format-object-${key}-root`}><Panel L={L} /></div>,
+    }))} />;
+}
+
 function FormatObjectColorsDialogBody({ L }: { L: WordxRuntime }) {
   const adapter=L.dlg as (typeof L.dlg & {reactFormatObjectColorsCatalog?():FormatObjectColorsState;reactFormatObjectColorsSet?(key:string,value:string|number):FormatObjectColorsState;reactFormatObjectColorsAction?(action:string,anchor:HTMLElement):void})|undefined;
   const [state,setState]=useState<FormatObjectColorsState>(adapter?.reactFormatObjectColorsCatalog?.()||{fill:null,fillType:'none',line:null,transparency:0,dash:'solid',dashes:[],weight:.75,head:'none',tail:'none',arrows:[],showFill:true,showArrows:false});
@@ -2811,26 +2853,12 @@ function WordxTaskContentBody({ host }: { host: HTMLElement }) {
   const [hyphenationMount, setHyphenationMount] = useState<HTMLElement | null>(null);
   const [pasteSpecialMount, setPasteSpecialMount] = useState<HTMLElement | null>(null);
   const [macrosMount, setMacrosMount] = useState<HTMLElement | null>(null);
-  const [optionsViewMount, setOptionsViewMount] = useState<HTMLElement | null>(null);
-  const [optionsGeneralMount, setOptionsGeneralMount] = useState<HTMLElement | null>(null);
-  const [optionsEditMount, setOptionsEditMount] = useState<HTMLElement | null>(null);
-  const [optionsPrintMount, setOptionsPrintMount] = useState<HTMLElement | null>(null);
-  const [optionsSaveMount, setOptionsSaveMount] = useState<HTMLElement | null>(null);
-  const [optionsTrackMount, setOptionsTrackMount] = useState<HTMLElement | null>(null);
-  const [optionsUserMount, setOptionsUserMount] = useState<HTMLElement | null>(null);
-  const [optionsCompatMount, setOptionsCompatMount] = useState<HTMLElement | null>(null);
-  const [optionsSecurityMount, setOptionsSecurityMount] = useState<HTMLElement | null>(null);
+  const [optionsMount, setOptionsMount] = useState<HTMLElement | null>(null);
   const [confirmPasswordMount, setConfirmPasswordMount] = useState<HTMLElement | null>(null);
-  const [optionsSpellingMount, setOptionsSpellingMount] = useState<HTMLElement | null>(null);
   const [customDictionaryMount, setCustomDictionaryMount] = useState<HTMLElement | null>(null);
-  const [formatObjectColorsMount, setFormatObjectColorsMount] = useState<HTMLElement | null>(null);
+  const [formatObjectMount, setFormatObjectMount] = useState<HTMLElement | null>(null);
   const [fillEffectsMount, setFillEffectsMount] = useState<HTMLElement | null>(null);
-  const [formatObjectWebMount, setFormatObjectWebMount] = useState<HTMLElement | null>(null);
-  const [formatObjectSizeMount, setFormatObjectSizeMount] = useState<HTMLElement | null>(null);
-  const [formatObjectLayoutMount, setFormatObjectLayoutMount] = useState<HTMLElement | null>(null);
   const [formatObjectAdvancedMount, setFormatObjectAdvancedMount] = useState<HTMLElement | null>(null);
-  const [formatObjectTextBoxMount, setFormatObjectTextBoxMount] = useState<HTMLElement | null>(null);
-  const [formatObjectPictureMount, setFormatObjectPictureMount] = useState<HTMLElement | null>(null);
   const [autoCorrectExceptionsMount, setAutoCorrectExceptionsMount] = useState<HTMLElement | null>(null);
   const [fontMount, setFontMount] = useState<HTMLElement | null>(null);
   const [autoCorrectMainMount, setAutoCorrectMainMount] = useState<HTMLElement | null>(null);
@@ -2954,26 +2982,12 @@ function WordxTaskContentBody({ host }: { host: HTMLElement }) {
     let hyphenationTarget: HTMLElement | null = null;
     let pasteSpecialTarget: HTMLElement | null = null;
     let macrosTarget: HTMLElement | null = null;
-    let optionsViewTarget: HTMLElement | null = null;
-    let optionsGeneralTarget: HTMLElement | null = null;
-    let optionsEditTarget: HTMLElement | null = null;
-    let optionsPrintTarget: HTMLElement | null = null;
-    let optionsSaveTarget: HTMLElement | null = null;
-    let optionsTrackTarget: HTMLElement | null = null;
-    let optionsUserTarget: HTMLElement | null = null;
-    let optionsCompatTarget: HTMLElement | null = null;
-    let optionsSecurityTarget: HTMLElement | null = null;
+    let optionsTarget: HTMLElement | null = null;
     let confirmPasswordTarget: HTMLElement | null = null;
-    let optionsSpellingTarget: HTMLElement | null = null;
     let customDictionaryTarget: HTMLElement | null = null;
-    let formatObjectWebTarget: HTMLElement | null = null;
-    let formatObjectColorsTarget: HTMLElement | null = null;
+    let formatObjectTarget: HTMLElement | null = null;
     let fillEffectsTarget: HTMLElement | null = null;
-    let formatObjectSizeTarget: HTMLElement | null = null;
-    let formatObjectLayoutTarget: HTMLElement | null = null;
     let formatObjectAdvancedTarget: HTMLElement | null = null;
-    let formatObjectTextBoxTarget: HTMLElement | null = null;
-    let formatObjectPictureTarget: HTMLElement | null = null;
     let autoCorrectExceptionsTarget: HTMLElement | null = null;
     let fontTarget: HTMLElement | null = null;
     let autoCorrectMainTarget: HTMLElement | null = null;
@@ -3197,46 +3211,18 @@ function WordxTaskContentBody({ host }: { host: HTMLElement }) {
       if (nextPasteSpecial !== pasteSpecialTarget) { pasteSpecialTarget = nextPasteSpecial; setPasteSpecialMount(pasteSpecialTarget); }
       const nextMacros = host.querySelector<HTMLElement>('#react-wordx-macros-root');
       if (nextMacros !== macrosTarget) { macrosTarget = nextMacros; setMacrosMount(macrosTarget); }
-      const nextOptionsView = host.querySelector<HTMLElement>('#react-wordx-options-view-root');
-      if (nextOptionsView !== optionsViewTarget) { optionsViewTarget = nextOptionsView; setOptionsViewMount(optionsViewTarget); }
-      const nextOptionsGeneral = host.querySelector<HTMLElement>('#react-wordx-options-general-root');
-      if (nextOptionsGeneral !== optionsGeneralTarget) { optionsGeneralTarget = nextOptionsGeneral; setOptionsGeneralMount(optionsGeneralTarget); }
-      const nextOptionsEdit = host.querySelector<HTMLElement>('#react-wordx-options-edit-root');
-      if (nextOptionsEdit !== optionsEditTarget) { optionsEditTarget = nextOptionsEdit; setOptionsEditMount(optionsEditTarget); }
-      const nextOptionsPrint = host.querySelector<HTMLElement>('#react-wordx-options-print-root');
-      if (nextOptionsPrint !== optionsPrintTarget) { optionsPrintTarget = nextOptionsPrint; setOptionsPrintMount(optionsPrintTarget); }
-      const nextOptionsSave = host.querySelector<HTMLElement>('#react-wordx-options-save-root');
-      if (nextOptionsSave !== optionsSaveTarget) { optionsSaveTarget = nextOptionsSave; setOptionsSaveMount(optionsSaveTarget); }
-      const nextOptionsTrack = host.querySelector<HTMLElement>('#react-wordx-options-track-root');
-      if (nextOptionsTrack !== optionsTrackTarget) { optionsTrackTarget = nextOptionsTrack; setOptionsTrackMount(optionsTrackTarget); }
-      const nextOptionsUser = host.querySelector<HTMLElement>('#react-wordx-options-user-root');
-      if (nextOptionsUser !== optionsUserTarget) { optionsUserTarget = nextOptionsUser; setOptionsUserMount(optionsUserTarget); }
-      const nextOptionsCompat = host.querySelector<HTMLElement>('#react-wordx-options-compat-root');
-      if (nextOptionsCompat !== optionsCompatTarget) { optionsCompatTarget = nextOptionsCompat; setOptionsCompatMount(optionsCompatTarget); }
-      const nextOptionsSecurity = host.querySelector<HTMLElement>('#react-wordx-options-security-root');
-      if (nextOptionsSecurity !== optionsSecurityTarget) { optionsSecurityTarget = nextOptionsSecurity; setOptionsSecurityMount(optionsSecurityTarget); }
+      const nextOptions = host.querySelector<HTMLElement>('#react-wordx-options-root');
+      if (nextOptions !== optionsTarget) { optionsTarget = nextOptions; setOptionsMount(optionsTarget); }
       const nextConfirmPassword = host.querySelector<HTMLElement>('#react-wordx-confirm-password-root');
       if (nextConfirmPassword !== confirmPasswordTarget) { confirmPasswordTarget = nextConfirmPassword; setConfirmPasswordMount(confirmPasswordTarget); }
-      const nextOptionsSpelling = host.querySelector<HTMLElement>('#react-wordx-options-spelling-root');
-      if (nextOptionsSpelling !== optionsSpellingTarget) { optionsSpellingTarget = nextOptionsSpelling; setOptionsSpellingMount(optionsSpellingTarget); }
       const nextCustomDictionary = host.querySelector<HTMLElement>('#react-wordx-custom-dictionary-root');
       if (nextCustomDictionary !== customDictionaryTarget) { customDictionaryTarget = nextCustomDictionary; setCustomDictionaryMount(customDictionaryTarget); }
-      const nextFormatObjectWeb = host.querySelector<HTMLElement>('#react-wordx-format-object-web-root');
-      if (nextFormatObjectWeb !== formatObjectWebTarget) { formatObjectWebTarget = nextFormatObjectWeb; setFormatObjectWebMount(formatObjectWebTarget); }
-      const nextFormatObjectColors = host.querySelector<HTMLElement>('#react-wordx-format-object-colors-root');
-      if (nextFormatObjectColors !== formatObjectColorsTarget) { formatObjectColorsTarget = nextFormatObjectColors; setFormatObjectColorsMount(formatObjectColorsTarget); }
+      const nextFormatObject = host.querySelector<HTMLElement>('#react-wordx-format-object-root');
+      if (nextFormatObject !== formatObjectTarget) { formatObjectTarget = nextFormatObject; setFormatObjectMount(formatObjectTarget); }
       const nextFillEffects = host.querySelector<HTMLElement>('#react-wordx-fill-effects-root');
       if (nextFillEffects !== fillEffectsTarget) { fillEffectsTarget = nextFillEffects; setFillEffectsMount(fillEffectsTarget); }
-      const nextFormatObjectSize = host.querySelector<HTMLElement>('#react-wordx-format-object-size-root');
-      if (nextFormatObjectSize !== formatObjectSizeTarget) { formatObjectSizeTarget = nextFormatObjectSize; setFormatObjectSizeMount(formatObjectSizeTarget); }
-      const nextFormatObjectLayout = host.querySelector<HTMLElement>('#react-wordx-format-object-layout-root');
-      if (nextFormatObjectLayout !== formatObjectLayoutTarget) { formatObjectLayoutTarget = nextFormatObjectLayout; setFormatObjectLayoutMount(formatObjectLayoutTarget); }
       const nextFormatObjectAdvanced = host.querySelector<HTMLElement>('#react-wordx-format-object-advanced-root');
       if (nextFormatObjectAdvanced !== formatObjectAdvancedTarget) { formatObjectAdvancedTarget = nextFormatObjectAdvanced; setFormatObjectAdvancedMount(formatObjectAdvancedTarget); }
-      const nextFormatObjectTextBox = host.querySelector<HTMLElement>('#react-wordx-format-object-textbox-root');
-      if (nextFormatObjectTextBox !== formatObjectTextBoxTarget) { formatObjectTextBoxTarget = nextFormatObjectTextBox; setFormatObjectTextBoxMount(formatObjectTextBoxTarget); }
-      const nextFormatObjectPicture = host.querySelector<HTMLElement>('#react-wordx-format-object-picture-root');
-      if (nextFormatObjectPicture !== formatObjectPictureTarget) { formatObjectPictureTarget = nextFormatObjectPicture; setFormatObjectPictureMount(formatObjectPictureTarget); }
       const nextAutoCorrectExceptions = host.querySelector<HTMLElement>('#react-wordx-autocorrect-exceptions-root');
       if (nextAutoCorrectExceptions !== autoCorrectExceptionsTarget) { autoCorrectExceptionsTarget = nextAutoCorrectExceptions; setAutoCorrectExceptionsMount(autoCorrectExceptionsTarget); }
       const nextFont = host.querySelector<HTMLElement>('#react-wordx-font-root');
@@ -3378,26 +3364,12 @@ function WordxTaskContentBody({ host }: { host: HTMLElement }) {
   const hyphenationDialog = hyphenationMount ? createPortal(<HyphenationDialogBody key="wordx-hyphenation-dialog" L={L} />, hyphenationMount) : null;
   const pasteSpecialDialog = pasteSpecialMount ? createPortal(<PasteSpecialDialogBody key="wordx-paste-special-dialog" L={L} />, pasteSpecialMount) : null;
   const macrosDialog = macrosMount ? createPortal(<MacrosDialogBody key="wordx-macros-dialog" L={L} />, macrosMount) : null;
-  const optionsViewDialog = optionsViewMount ? createPortal(<OptionsViewDialogBody key="wordx-options-view-dialog" L={L} />, optionsViewMount) : null;
-  const optionsGeneralDialog = optionsGeneralMount ? createPortal(<OptionsGeneralDialogBody key="wordx-options-general-dialog" L={L} />, optionsGeneralMount) : null;
-  const optionsEditDialog = optionsEditMount ? createPortal(<OptionsEditDialogBody key="wordx-options-edit-dialog" L={L} />, optionsEditMount) : null;
-  const optionsPrintDialog = optionsPrintMount ? createPortal(<OptionsPrintDialogBody key="wordx-options-print-dialog" L={L} />, optionsPrintMount) : null;
-  const optionsSaveDialog = optionsSaveMount ? createPortal(<OptionsSaveDialogBody key="wordx-options-save-dialog" L={L} />, optionsSaveMount) : null;
-  const optionsTrackDialog = optionsTrackMount ? createPortal(<OptionsTrackDialogBody key="wordx-options-track-dialog" L={L} />, optionsTrackMount) : null;
-  const optionsUserDialog = optionsUserMount ? createPortal(<OptionsUserDialogBody key="wordx-options-user-dialog" L={L} />, optionsUserMount) : null;
-  const optionsCompatDialog = optionsCompatMount ? createPortal(<OptionsCompatDialogBody key="wordx-options-compat-dialog" L={L} />, optionsCompatMount) : null;
-  const optionsSecurityDialog = optionsSecurityMount ? createPortal(<OptionsSecurityDialogBody key="wordx-options-security-dialog" L={L} />, optionsSecurityMount) : null;
+  const optionsDialog = optionsMount ? createPortal(<OptionsDialogBody L={L} initial={optionsMount.dataset.initialTab} />, optionsMount) : null;
   const confirmPasswordDialog = confirmPasswordMount ? createPortal(<ConfirmPasswordDialogBody key="wordx-confirm-password-dialog" L={L} />, confirmPasswordMount) : null;
-  const optionsSpellingDialog = optionsSpellingMount ? createPortal(<OptionsSpellingDialogBody key="wordx-options-spelling-dialog" L={L} />, optionsSpellingMount) : null;
   const customDictionaryDialog = customDictionaryMount ? createPortal(<CustomDictionaryDialogBody key="wordx-custom-dictionary-dialog" L={L} />, customDictionaryMount) : null;
-  const formatObjectColorsDialog = formatObjectColorsMount ? createPortal(<FormatObjectColorsDialogBody key="wordx-format-object-colors-dialog" L={L} />, formatObjectColorsMount) : null;
+  const formatObjectDialog = formatObjectMount ? createPortal(<FormatObjectDialogBody L={L} mount={formatObjectMount} />, formatObjectMount) : null;
   const fillEffectsDialog = fillEffectsMount ? createPortal(<FillEffectsDialogBody key="wordx-fill-effects-dialog" L={L} />, fillEffectsMount) : null;
-  const formatObjectWebDialog = formatObjectWebMount ? createPortal(<FormatObjectWebDialogBody key="wordx-format-object-web-dialog" L={L} />, formatObjectWebMount) : null;
-  const formatObjectSizeDialog = formatObjectSizeMount ? createPortal(<FormatObjectSizeDialogBody key="wordx-format-object-size-dialog" L={L} />, formatObjectSizeMount) : null;
-  const formatObjectLayoutDialog = formatObjectLayoutMount ? createPortal(<FormatObjectLayoutDialogBody key="wordx-format-object-layout-dialog" L={L} />, formatObjectLayoutMount) : null;
   const formatObjectAdvancedDialog = formatObjectAdvancedMount ? createPortal(<FormatObjectAdvancedDialogBody key="wordx-format-object-advanced-dialog" L={L} />, formatObjectAdvancedMount) : null;
-  const formatObjectTextBoxDialog = formatObjectTextBoxMount ? createPortal(<FormatObjectTextBoxDialogBody key="wordx-format-object-textbox-dialog" L={L} />, formatObjectTextBoxMount) : null;
-  const formatObjectPictureDialog = formatObjectPictureMount ? createPortal(<FormatObjectPictureDialogBody key="wordx-format-object-picture-dialog" L={L} />, formatObjectPictureMount) : null;
   const autoCorrectExceptionsDialog = <>{fontMount ? createPortal(<FontDialogBody key="wordx-font-dialog" L={L} />, fontMount) : null}{autoCorrectExceptionsMount ? createPortal(<AutoCorrectExceptionsDialogBody key="wordx-autocorrect-exceptions-dialog" L={L} />, autoCorrectExceptionsMount) : null}{autoCorrectMainMount ? createPortal(<AutoCorrectDialogBody key="wordx-autocorrect-dialog" L={L} initialTab={Number(autoCorrectMainMount.dataset.initialTab) || 0} />, autoCorrectMainMount) : null}{autoTextMount ? createPortal(<AutoTextDialogBody key="wordx-autotext-dialog" L={L} />, autoTextMount) : null}{autoCorrectFormatMount ? createPortal(<AutoCorrectFormatDialogBody key="wordx-autocorrect-format-dialog" L={L} />, autoCorrectFormatMount) : null}</>;
   const customizeDialog = customizeMount ? createPortal(<CustomizeDialogBody key="wordx-customize-dialog" L={L} />, customizeMount) : null;
   const drawingGridDialog = drawingGridMount ? createPortal(<DrawingGridDialogBody key="wordx-drawing-grid-dialog" L={L} />, drawingGridMount) : null;
@@ -3446,7 +3418,7 @@ function WordxTaskContentBody({ host }: { host: HTMLElement }) {
   else if (current === 'clipboard') pane = createPortal(<ClipboardPane key="wordx-clipboard" L={L} />, mount);
   else if (current === 'help') pane = createPortal(<HelpPane key="wordx-help" L={L} />, mount);
   else if (current === 'recovery') pane = createPortal(<DraftRecoveryPane key="wordx-draft-recovery" host={host} editor="wordx" />, mount);
-  return <><OutlineInteractionBridge L={L} />{dropHint}{pane}{docMap}{review}{reading}{preview}{taskHead}{status}{goto}{findInput}{replaceInput}{findAux}{findOptions}{findFormat}{findFormatSummary}{replaceFormatSummary}{findMore}{findActions}{sortDialog}{tableAutoFormatDialog}{tabsDialog}{paragraphDialog}{bordersDialog}{tablePropsDialog}{rulerTabSelector}{rulerCanvas}{verticalRulerCanvas}{rulerEvents}{verticalRulerEvents}{rulerMarkers}{verticalRulerMarkers}{changeCaseDialog}{textDirectionDialog}{themeDialog}{languageDialog}{dropCapDialog}{lineNumbersDialog}{columnsDialog}{pageSetupDialog}{captionDialog}{captionNumberingDialog}{watermarkDialog}{hyperlinkDialog}{symbolDialog}{bulletsDialog}{wordartDialog}{wordCountDialog}{summarizeDialog}{zoomDialog}{hyphenationDialog}{pasteSpecialDialog}{macrosDialog}{optionsViewDialog}{optionsGeneralDialog}{optionsEditDialog}{optionsPrintDialog}{optionsSaveDialog}{optionsTrackDialog}{optionsUserDialog}{optionsCompatDialog}{optionsSecurityDialog}{confirmPasswordDialog}{optionsSpellingDialog}{customDictionaryDialog}{formatObjectColorsDialog}{fillEffectsDialog}{formatObjectWebDialog}{formatObjectSizeDialog}{formatObjectLayoutDialog}{formatObjectAdvancedDialog}{formatObjectTextBoxDialog}{formatObjectPictureDialog}{autoCorrectExceptionsDialog}{customizeDialog}{drawingGridDialog}{autoFormatDialog}{autoFormatReviewDialog}{envelopesDialog}{indexTablesDialog}{letterWizardDialog}{organizerDialog}{templatesDialog}{propertiesDialog}{saveAsDialog}{templatePickerDialog}{printDialog}{bookmark}{object}{equation}{breakDialog}{dateTimeDialog}{pageNumbersDialog}{pageNumberFormatDialog}{cellOperationDialog}{insertTableDialog}{splitCellsDialog}{textToTableDialog}{tableToTextDialog}{formulaDialog}{crossRefDialog}{markEntryDialog}{fieldDialog}{footnoteDialog}{convertNotesDialog}{styleDialog}{diagramDialog}</>;
+  return <><OutlineInteractionBridge L={L} />{dropHint}{pane}{docMap}{review}{reading}{preview}{taskHead}{status}{goto}{findInput}{replaceInput}{findAux}{findOptions}{findFormat}{findFormatSummary}{replaceFormatSummary}{findMore}{findActions}{sortDialog}{tableAutoFormatDialog}{tabsDialog}{paragraphDialog}{bordersDialog}{tablePropsDialog}{rulerTabSelector}{rulerCanvas}{verticalRulerCanvas}{rulerEvents}{verticalRulerEvents}{rulerMarkers}{verticalRulerMarkers}{changeCaseDialog}{textDirectionDialog}{themeDialog}{languageDialog}{dropCapDialog}{lineNumbersDialog}{columnsDialog}{pageSetupDialog}{captionDialog}{captionNumberingDialog}{watermarkDialog}{hyperlinkDialog}{symbolDialog}{bulletsDialog}{wordartDialog}{wordCountDialog}{summarizeDialog}{zoomDialog}{hyphenationDialog}{pasteSpecialDialog}{macrosDialog}{optionsDialog}{confirmPasswordDialog}{customDictionaryDialog}{formatObjectDialog}{fillEffectsDialog}{formatObjectAdvancedDialog}{autoCorrectExceptionsDialog}{customizeDialog}{drawingGridDialog}{autoFormatDialog}{autoFormatReviewDialog}{envelopesDialog}{indexTablesDialog}{letterWizardDialog}{organizerDialog}{templatesDialog}{propertiesDialog}{saveAsDialog}{templatePickerDialog}{printDialog}{bookmark}{object}{equation}{breakDialog}{dateTimeDialog}{pageNumbersDialog}{pageNumberFormatDialog}{cellOperationDialog}{insertTableDialog}{splitCellsDialog}{textToTableDialog}{tableToTextDialog}{formulaDialog}{crossRefDialog}{markEntryDialog}{fieldDialog}{footnoteDialog}{convertNotesDialog}{styleDialog}{diagramDialog}</>;
 }
 
 export function WordxTaskContentLayer({ host }: { host: HTMLElement }) {

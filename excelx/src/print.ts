@@ -1,5 +1,6 @@
 /* Excelx — pagination, page rendering, print preview and PDF export. */
 // @ts-nocheck -- print layout and document rendering retain existing workbook contracts.
+import { captureEngineMount } from '@vibeoffice/core';
 const installedRuntimes = new WeakSet<object>();
 export function installExcelxPrint(runtime: Window): void {
   const root = runtime;
@@ -329,6 +330,8 @@ export function installExcelxPrint(runtime: Window): void {
    * opts: {what: 'sheets'|'selection'|'workbook', from, to, quick}
    */
   P.exportPDF = async function (opts) {
+    const current = captureEngineMount(root, L);
+    if (!current()) return false;
     opts = opts || {};
     const A = L.app, wb = G().wb;
     const sheets = opts.what === 'workbook' ? wb.sheets.filter((s) => s.state === 'visible') : A.selectedSheets();
@@ -341,21 +344,28 @@ export function installExcelxPrint(runtime: Window): void {
       const pages = [];
       for (let i = from - 1; i < to; i++) {
         const r = await renderAny(items[i], i, items.length, 2);
+        if (!current()) return false;
         const blob = await new Promise((res) => r.cv.toBlob(res, 'image/jpeg', 0.92));
         pages.push({ jpeg: new Uint8Array(await blob.arrayBuffer()), iw: r.cv.width, ih: r.cv.height, pw: r.w, ph: r.h });
+        if (!current()) return false;
       }
       const pdf = L.buildPDF(pages, { title: (wb.props && wb.props.title) || (A.books[A.cur] ? A.books[A.cur].name : 'Book1'), author: (wb.props && wb.props.creator) || '' });
       ui.busy(false);
       const name = (A.books[A.cur] ? A.books[A.cur].name : 'Book1').replace(/\.[^.]+$/, '') + '.pdf';
       const res = await L.saveFile(name, pdf);
+      if (!current()) return false;
       if (res === 'saved' && !opts.quiet) ui.toast(pages.length === 1 ? L.t('{0} page saved as {1}. Open it to print.', pages.length, name) : L.t('{0} pages saved as {1}. Open it to print.', pages.length, name));
       return res === 'saved';
-    } catch (e) { ui.busy(false); A.error(e); return false; }
-    finally { ui.busy(false); }
+    } catch (e) {
+      if (current()) A.error(e);
+      return false;
+    } finally { if (current()) ui.busy(false); }
   };
 
   /* ------------------------------------------------------------ Print Preview */
   P.preview = async function (opts) {
+    const current = captureEngineMount(root, L);
+    if (!current()) return;
     opts = opts || {};
     const A = L.app, wb = G().wb;
     if (L.editor.active && !L.editor.commit()) return;
@@ -373,7 +383,13 @@ export function installExcelxPrint(runtime: Window): void {
     btn('&Zoom', () => { zoomed = !zoomed; draw(); });
     bar.appendChild(h('span', { class: 'tb-sep' }));
     btn('&Print...', async () => { close(); await L.dlg.print(); });
-    btn('&Setup...', async () => { await L.dlg.pageSetup(0); items = P.allPages(A.selectedSheets(), null); i = Math.min(i, items.length - 1); draw(); });
+    btn('&Setup...', async () => {
+      await L.dlg.pageSetup(0);
+      if (closed || !current()) return;
+      items = P.allPages(A.selectedSheets(), null);
+      i = Math.max(0, Math.min(i, items.length - 1));
+      draw();
+    });
     btn('&Margins', () => { showMargins = !showMargins; draw(); });
     btn('Page Break Pre&view', () => { close(); A.setPageBreakPreview(true); });
     bar.appendChild(h('span', { class: 'tb-sep' }));
@@ -401,7 +417,7 @@ export function installExcelxPrint(runtime: Window): void {
       if (!items.length) { view.textContent = ''; view.appendChild(h('div', { class: 'pp-empty', text: 'Excelx did not find anything to print.' })); status.textContent = ''; return; }
       status.textContent = L.t('Preview: Page {0} of {1}', i + 1, items.length);
       const r = await renderAny(items[i], i, items.length, 1.6);
-      if (my !== token) return;
+      if (closed || !current() || my !== token) return;
       view.textContent = '';
       const vw = view.clientWidth - 40, vh = view.clientHeight - 40;
       const sc = zoomed ? 1.3 : Math.min(vw / r.cv.width, vh / r.cv.height);

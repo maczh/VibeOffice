@@ -28,19 +28,23 @@ interface MoreColorsRequest { initial: string; rows: string[][]; grays: string[]
 const recentColors = new WeakMap<Window, string[]>();
 
 /** Installs React-host color palette and custom-color dialog adapters. */
-export function installColorPickerService(runtime: Window): void {
+export function installColorPickerService(runtime: Window): () => void {
   const view = runtime as Window & {
     L?: RuntimeNamespace;
     VO?: { reactDirectHost?: { root?: HTMLElement } };
   };
   const L = view.L ?? (view.L = {});
   const ui = L.ui ?? (L.ui = {});
+  const priorAddRecentColor = ui.addRecentColor;
+  const priorColorMenu = ui.colorMenu;
+  const priorMoreColors = ui.moreColors;
   const recent = recentColors.get(runtime) ?? [];
   recentColors.set(runtime, recent);
   const CustomEventConstructor = (runtime as Window & typeof globalThis).CustomEvent;
   const translate = (text: string) => L.t ? L.t(text) : text;
+  let disposed = false;
   const addRecentColor = (color: string) => {
-    if (!color || color[0] !== '#') return;
+    if (disposed || !color || color[0] !== '#') return;
     const index = recent.indexOf(color);
     if (index >= 0) recent.splice(index, 1);
     recent.unshift(color);
@@ -48,9 +52,9 @@ export function installColorPickerService(runtime: Window): void {
   };
   ui.addRecentColor = addRecentColor;
 
-  ui.colorMenu = (anchor, options, onPick) => {
+  const colorMenu: NonNullable<RuntimeUi['colorMenu']> = (anchor, options, onPick) => {
     const root = view.VO?.reactDirectHost?.root;
-    if (!root?.isConnected) return;
+    if (disposed || !root?.isConnected) return;
     const o = options || {};
     const design = o.design || ui.currentDesign?.() || null;
     const scheme = o.scheme != null ? !!o.scheme : !!ui.schemeColors;
@@ -83,14 +87,15 @@ export function installColorPickerService(runtime: Window): void {
       bottom: bounds.bottom || bounds.y || 0,
       ...(anchorElement ? { anchor: anchorElement } : {}),
       sections,
-      choose: (value: unknown, isRecent?: boolean) => { if (isRecent && typeof value === 'string') addRecentColor(value); onPick(value); },
-      more: () => ui.moreColors?.(null, (color) => { if (color) { addRecentColor(color); onPick(color); } }),
+      choose: (value: unknown, isRecent?: boolean) => { if (disposed) return; if (isRecent && typeof value === 'string') addRecentColor(value); onPick(value); },
+      more: () => { if (!disposed) ui.moreColors?.(null, (color) => { if (!disposed && color) { addRecentColor(color); onPick(color); } }); },
     } satisfies ColorRequest, bubbles: true }));
   };
+  ui.colorMenu = colorMenu;
 
-  ui.moreColors = (initial, callback) => {
+  const moreColors = (initial: string | null, callback: (color: string | null) => void) => {
     const root = view.VO?.reactDirectHost?.root;
-    if (!root?.isConnected) return;
+    if (disposed || !root?.isConnected) return;
     const colorApi = L.color;
     if (!colorApi) return;
     const cur = initial?.[0] === '#' ? initial : '#3366FF';
@@ -113,7 +118,15 @@ export function installColorPickerService(runtime: Window): void {
       initial: cur,
       rows,
       grays,
-      respond: (color: string | null) => { if (color) addRecentColor(color); callback(color); },
+      respond: (color: string | null) => { if (disposed) return; if (color) addRecentColor(color); callback(color); },
     } satisfies MoreColorsRequest, bubbles: true }));
+  };
+  ui.moreColors = moreColors;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    if (ui.addRecentColor === addRecentColor) { if (priorAddRecentColor) ui.addRecentColor = priorAddRecentColor; else delete ui.addRecentColor; }
+    if (ui.colorMenu === colorMenu) { if (priorColorMenu) ui.colorMenu = priorColorMenu; else delete ui.colorMenu; }
+    if (ui.moreColors === moreColors) { if (priorMoreColors) ui.moreColors = priorMoreColors; else delete ui.moreColors; }
   };
 }

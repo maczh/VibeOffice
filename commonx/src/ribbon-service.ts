@@ -36,22 +36,28 @@ interface RibbonServiceWindow extends Window {
   __VIBE_OFFICE_DIRECT_HOST__?: { root?: HTMLElement | null };
 }
 
-export function installReactRibbonService(runtime: Window): void {
+export function installReactRibbonService(runtime: Window): void | (() => void) {
   if (installed.has(runtime)) return;
   const window = runtime as RibbonServiceWindow;
   const L = window.L;
   if (!L) return;
   installed.add(runtime);
   const ribbonUI = L.ribbonUI || (L.ribbonUI = {} as RibbonUi);
-  const root = () => window.VO?.reactDirectHost?.root || window.__VIBE_OFFICE_DIRECT_HOST__?.root || null;
+  const prior = new Map<string, PropertyDescriptor | undefined>();
+  for (const name of ['select', 'collapse', 'built', 'init', 'follow']) prior.set(name, Object.getOwnPropertyDescriptor(ribbonUI, name));
+  const releases = new Set<() => void>();
+  const release = (value: unknown) => { if (typeof value === 'function') releases.add(value as () => void); };
+  let disposed = false;
+  const root = () => disposed ? null : window.VO?.reactDirectHost?.root || window.__VIBE_OFFICE_DIRECT_HOST__?.root || null;
   const dispatch = (name: string, detail: Record<string, unknown>) => {
     const host = root();
     if (host?.isConnected) host.dispatchEvent(new window.CustomEvent(name, { detail, bubbles: true }));
   };
-  ribbonUI.select = (id: string) => dispatch('vibeoffice-react-ribbon-select', { id });
-  ribbonUI.collapse = (collapsed?: boolean) => dispatch('vibeoffice-react-ribbon-collapse', { collapsed });
-  ribbonUI.built = () => !!root()?.isConnected;
-  ribbonUI.init = () => {
+  const select = (id: string) => dispatch('vibeoffice-react-ribbon-select', { id });
+  const collapse = (collapsed?: boolean) => dispatch('vibeoffice-react-ribbon-collapse', { collapsed });
+  const built = () => !!root()?.isConnected;
+  const init = () => {
+    if (disposed) return;
     const ribbonSpec = L.ribbonSpec;
     if (!ribbonSpec) return;
     const publish = () => {
@@ -59,11 +65,12 @@ export function installReactRibbonService(runtime: Window): void {
       if (spec?.tabs?.length) dispatch('vibeoffice-react-ribbon', { spec });
     };
     publish();
-    L.onLook?.(publish);
+    release(L.onLook?.(publish));
   };
-  ribbonUI.follow = (options: RibbonFollowOptions) => {
+  const follow = (options: RibbonFollowOptions) => {
     const task = options?.task;
     const sets = options?.sets || {};
+    if (disposed) return;
     const ribbonSpec = L.ribbonSpec;
     const bus = L.bus;
     if (!task || !ribbonSpec || !bus) return;
@@ -86,11 +93,31 @@ export function installReactRibbonService(runtime: Window): void {
         else if (before.pane && task.registry[before.pane] && !owned.has(before.pane)) task.show(before.pane);
       }
     };
-    bus.on('ui-refresh', () => {
+    release(bus.on('ui-refresh', () => {
       const context = (ribbonSpec().contextual || []).find((item) => sets[item.id] && item.when());
       const id = context ? paneId(context) : '';
       if (id !== shown) { shown = id; follow(id); }
       if (!id) before = { pane: task.current, hidden: !task.el || task.el.hidden };
-    });
+    }));
+  };
+  ribbonUI.select = select;
+  ribbonUI.collapse = collapse;
+  ribbonUI.built = built;
+  ribbonUI.init = init;
+  ribbonUI.follow = follow;
+  const installedValues: Record<string, unknown> = { select, collapse, built, init, follow };
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    for (const off of [...releases].reverse()) { try { off(); } catch { /* cleanup remains best effort */ } }
+    releases.clear();
+    installed.delete(runtime);
+    for (const [name, descriptor] of prior) {
+      const current = Object.getOwnPropertyDescriptor(ribbonUI, name);
+      const installedValue = installedValues[name];
+      if (!current || current.value !== installedValue) continue;
+      if (descriptor) Object.defineProperty(ribbonUI, name, descriptor);
+      else Reflect.deleteProperty(ribbonUI, name);
+    }
   };
 }

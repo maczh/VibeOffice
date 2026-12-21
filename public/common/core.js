@@ -166,13 +166,30 @@
   L.clone = (o) => (o == null ? o : JSON.parse(JSON.stringify(o)));
   L.clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   L.round = (v, d) => { const m = Math.pow(10, d == null ? 2 : d); return Math.round(v * m) / m; };
-  L.debounce = (fn, ms) => { let t; return function (...a) { clearTimeout(t); t = setTimeout(() => fn.apply(this, a), ms); }; };
+  L.debounce = (fn, ms) => {
+    let timer, signal;
+    const cancel = () => {
+      if (timer != null) clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', cancel);
+      signal = timer = null;
+    };
+    return function (...args) {
+      cancel();
+      signal = L.mountSignal();
+      if (signal) signal.addEventListener('abort', cancel, { once: true });
+      timer = setTimeout(() => {
+        cancel();
+        fn.apply(this, args);
+      }, ms);
+    };
+  };
   L.rafThrottle = (fn) => {
     let frame = 0, args, context, scheduled = false, scope = null, cancelOnDispose = null;
     const cancel = () => {
       if (!scheduled) return;
       scheduled = false;
       cancelAnimationFrame(frame);
+      args = context = null;
       frame = 0;
       if (scope && cancelOnDispose) scope.controller.signal.removeEventListener('abort', cancelOnDispose);
       scope = null; cancelOnDispose = null;
@@ -190,7 +207,9 @@
         scheduled = false; frame = 0;
         if (signal && cancelOnDispose) signal.removeEventListener('abort', cancelOnDispose);
         scope = null; cancelOnDispose = null;
-        if (run && !(signal && signal.aborted)) fn.apply(context, args);
+        const receiver = context, values = args;
+        args = context = null;
+        if (run && !(signal && signal.aborted)) fn.apply(receiver, values);
       });
     };
   };

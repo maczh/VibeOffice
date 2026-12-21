@@ -32,7 +32,7 @@ function runtime(host?: HTMLElement): ChartRuntime | undefined { return ((host?.
 export function ChartEditorDialog({ host }: { host: HTMLElement }) {
   const [catalog, setCatalog] = useState<ChartCatalog | null>(null);
   useEffect(() => {
-    let attachedWindow: Window | null = null;
+    let attachedRuntime: ChartRuntime | undefined;
     let restore: (() => void) | undefined;
     let unsubscribe: (() => void) | undefined;
     const refresh = () => {
@@ -41,10 +41,11 @@ export function ChartEditorDialog({ host }: { host: HTMLElement }) {
     };
     const attach = () => {
       const view = host.ownerDocument.defaultView;
-      if (!view || attachedWindow === view || !(view as Window & { L?: ChartRuntime }).L?.chart) return;
+      const engine = runtime(host);
+      if (!view || !engine?.chart || attachedRuntime === engine) return;
       unsubscribe?.();
       restore?.();
-      attachedWindow = view;
+      attachedRuntime = engine;
       restore = installReactChartEditor(view);
       unsubscribe = runtime(host)?.bus?.on('common-chart-editor', refresh);
       refresh();

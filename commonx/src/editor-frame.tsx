@@ -1,4 +1,5 @@
 import { Component, useCallback, useEffect, useRef, useState, type FormEvent, type HTMLAttributes, type ReactNode } from 'react';
+import { isDirectEngineMount } from './direct-host.js';
 import { AboutDialog, type AboutRequest } from './about-dialog.js';
 import { MessageDialog, type MessageRequest } from './message-dialog.js';
 import { Toast, type ToastRequest } from './toast.js';
@@ -52,6 +53,17 @@ export type EditorMount = (context: EditorMountContext) => void | (() => void) |
 export interface EngineRuntimeOptions {
   url: string | URL;
   launch?: 'new' | 'sample';
+}
+
+/** Subscribe before rendering layers which read the engine namespace during render. */
+export function useEngineRuntimeReady(host: HTMLElement): boolean {
+  const [ready, setReady] = useState(() => !host.querySelector('[data-vibeoffice-react-shell]'));
+  useEffect(() => {
+    const attach = () => setReady(true);
+    host.addEventListener('vibeoffice-engine-runtime-ready', attach);
+    return () => host.removeEventListener('vibeoffice-engine-runtime-ready', attach);
+  }, [host]);
+  return ready;
 }
 
 export interface EngineEditorFrameProps extends EditorFrameProps {
@@ -117,9 +129,11 @@ export function EngineEditorFrame({ mount, onMountError, onRenderError, renderEr
     let dispose: void | (() => void);
     const controller = new AbortController();
     const engineWindow = host.ownerDocument.defaultView as (Window & { L?: { createMountScope?: (element: HTMLElement) => { dispose(): void }; mountDomRoot?: (element: HTMLElement) => () => void; ui?: { mount?: (element: HTMLElement) => void | (() => void); unmount?: (element: HTMLElement) => void } } }) | null;
-    const mountScope = engineWindow?.L?.createMountScope?.(host);
-    const uiCleanup = mountScope ? null : engineWindow?.L?.ui?.mount?.(host);
-    const restoreDomRoot = mountScope ? null : engineWindow?.L?.mountDomRoot?.(host);
+    const direct = isDirectEngineMount(mount);
+    const legacy = direct ? undefined : engineWindow?.L;
+    const mountScope = legacy?.createMountScope?.(host);
+    const uiCleanup = mountScope ? null : legacy?.ui?.mount?.(host);
+    const restoreDomRoot = mountScope ? null : legacy?.mountDomRoot?.(host);
     let mounted: void | (() => void) | Promise<void | (() => void)>;
     try { mounted = mount({ host, editor: props.editor, signal: controller.signal }); }
     catch (error) { controller.abort(); mountScope?.dispose(); restoreDomRoot?.(); uiCleanup?.(); throw error; }
@@ -134,7 +148,7 @@ export function EngineEditorFrame({ mount, onMountError, onRenderError, renderEr
       if (dispose) dispose();
       mountScope?.dispose();
       if (typeof uiCleanup === 'function') uiCleanup();
-      else engineWindow?.L?.ui?.unmount?.(host);
+      else legacy?.ui?.unmount?.(host);
       if (!preserveHostChildrenOnUnmount) host.replaceChildren();
     };
   }, [mount, onMountError, props.editor, preserveHostChildrenOnUnmount]);

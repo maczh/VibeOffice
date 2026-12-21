@@ -353,7 +353,10 @@
     }
     if (changed) window.dispatchEvent(new Event('vo-look'));
   };
-  VO.look = {
+  // The React workspace already owns look changes and their storage lifetime.
+  // Do not replace its service with a second, page-lifetime subscription.
+  const packageLook = reactHost && VO.look;
+  if (!reactHost && !packageLook) VO.look = {
     /** [{ id, name, note, layout }] */
     list: () => LOOKS.map((l) => ({ ...l })),
     get: () => lookRoot().dataset.look || 'classic',
@@ -365,8 +368,10 @@
       applyLook(id);
     },
   };
-  applyLook(storedLook());   // a page without the head script, or a stored look that changed meanwhile
-  VO.settings.on((key) => { if (key === LOOK || key === null) applyLook(storedLook()); });
+  if (!packageLook) {
+    applyLook(storedLook());   // a page without the head script, or a stored look that changed meanwhile
+    VO.settings.on((key) => { if (key === LOOK || key === null) applyLook(storedLook()); });
+  }
 
   /* ------------------------------------------------------------ Recent Files */
   const MAX_RECENT = 30;
@@ -513,12 +518,30 @@
   const q = new URLSearchParams(location.search);
   /** how this app page was opened: null (plain: show the sample), { new }, { template: id }, { open: id } or { recent: key };
    *  the desktop app's { doc }: the window has a document (VO.host.document); n: the new document's number */
-  VO.launch = directHost && directHost.launch ? directHost.launch : !reactHost && q.has('open') ? { open: q.get('open') } : !reactHost && q.has('recent') ? { recent: q.get('recent'), draft: q.has('draft') }
-    : q.has('doc') && native ? { doc: true } : q.has('template') ? { template: q.get('template') } : q.has('new') ? { new: true } : null;
-  /* the desktop app numbers new documents across windows (Document2 in the second window that makes one): n */
-  if (VO.launch && (VO.launch.new || VO.launch.template) && +q.get('n') > 0) VO.launch.n = +q.get('n');
+  if (reactHost) {
+    // The shared script runs once, but the host supplies a fresh launch (including null for samples) per mount.
+    Object.defineProperty(VO, 'launch', { configurable: true, enumerable: true, get: () => directHost.launch ?? null });
+  } else {
+    VO.launch = q.has('open') ? { open: q.get('open') } : q.has('recent') ? { recent: q.get('recent'), draft: q.has('draft') }
+      : q.has('doc') && native ? { doc: true } : q.has('template') ? { template: q.get('template') } : q.has('new') ? { new: true } : null;
+    /* the desktop app numbers new documents across windows (Document2 in the second window that makes one): n */
+    if (VO.launch && (VO.launch.new || VO.launch.template) && +q.get('n') > 0) VO.launch.n = +q.get('n');
+  }
 
   let current = null;   // { app, hooks }
+  // The suite is page-scoped; a direct editor's hooks and autosave timers are not.
+  const pendingDrafts = new Set();
+  if (reactHost) VO.detachReactEditor = (root) => {
+    if (directHost.root !== root) return;
+    current = null;
+    VO.reactReady = false;
+    for (const state of pendingDrafts) {
+      clearTimeout(state.timer);
+      state.timer = 0;
+      state.since = null;
+    }
+    pendingDrafts.clear();
+  };
   /** an app is ready: open the file it was launched with, if any, then show the Document Recovery pane when
    *  other documents of this app have unsaved changes.
    *  hooks: open(file, { draft, name, saved }), thumb() -> a canvas (or image) of the first page, message(text),
@@ -529,11 +552,11 @@
    *  new one), close() -> false when the user cancels closing (the "Save changes?" question) */
   VO.attach = async (app, hooks) => {
     app = routeAppId(app);
-    current = { app, hooks: hooks || {} };
+    current = { app, hooks: hooks || {}, token: {} };
     if (!native && !reactHost) VO.recent.refresh();
     readWindows();
     const l = VO.launch;
-    if (l && !l.new) {
+    if (!reactHost && l && !l.new) {
       if (history.replaceState) history.replaceState(null, '', location.pathname);   // a reload starts clean
       if (l.doc) await takeDocument();
       else if (l.open) {
@@ -547,6 +570,7 @@
       } else if (l.recent) await VO.openRecent(l.recent, { draft: l.draft });
     }
     if (reactHost) {
+      bindFileActions(current.token);
       VO.reactReady = true;
       if (directHost && typeof directHost.ready === 'function') directHost.ready(app, current.hooks);
     }
@@ -556,13 +580,15 @@
       if (others.length && current.hooks.showRecovery) current.hooks.showRecovery();
     }, 700);
   };
-  VO.reactClose = async () => !reactHost || !current || !current.hooks.close ? true : !!(await current.hooks.close());
-  VO.reactFileOpen = () => {
-    if (!reactHost) return;
-    return directHost.open();
-  };
-  VO.reactFileSave = (name, blob) => directHost?.save?.(name, blob);
-  VO.reactFileSaveAs = (name, blob) => directHost?.saveAs?.(name, blob);
+  // A retained action must neither retain the old hooks nor target the next editor.
+  function bindFileActions(token) {
+    const live = () => !!token && current?.token === token && !directHost.mountSignal?.aborted;
+    VO.reactClose = async () => !live() || !current.hooks.close || !!(await current.hooks.close());
+    VO.reactFileOpen = () => live() ? directHost.open?.() : undefined;
+    VO.reactFileSave = (name, blob) => live() ? directHost.save?.(name, blob) : undefined;
+    VO.reactFileSaveAs = (name, blob) => live() ? directHost.saveAs?.(name, blob) : undefined;
+  }
+  bindFileActions(null);
   const asFile = (blob, name) => (blob instanceof File && blob.name === name ? blob : new File([blob], name, { type: blob.type }));
   const say = (e) => (current && current.hooks.message || alert)(String(e && e.message || e));
   /** the desktop app: open the document the native side gave this window as it was made */
@@ -739,7 +765,7 @@
     if (reactHost) {
       const id = doc && reactDraftKeys.get(doc);
       if (id) void directHost.removeDraft?.(id);
-      if (doc) { clearTimeout(draftOf(doc).timer); reactDraftKeys.delete(doc); }
+      if (doc) { cancelDraft(doc); reactDraftKeys.delete(doc); }
       return;
     }
     const old = doc && docKeys.get(doc);
@@ -764,16 +790,29 @@
     if (s.since === null) s.since = now;
     clearTimeout(s.timer);
     const at = Math.min(Math.max(now + DRAFT_IDLE, s.last + s.gap), s.since + s.gap);
-    s.timer = setTimeout(() => saveDraft(doc), Math.max(0, at - now));
+    const owner = current;
+    if (reactHost) pendingDrafts.add(s);
+    s.timer = setTimeout(() => {
+      pendingDrafts.delete(s);
+      if (current === owner) return saveDraft(doc, owner, s);
+    }, Math.max(0, at - now));
   };
-  async function saveDraft(doc) {
-    const H = current.hooks, s = draftOf(doc);
+  function cancelDraft(doc) {
+    const s = drafts.get(doc);
+    if (!s) return;
+    clearTimeout(s.timer);
+    pendingDrafts.delete(s);
+    drafts.delete(doc);
+  }
+  async function saveDraft(doc, owner, s) {
+    const H = owner.hooks;
     s.since = null;   // changes from here on wait for the next one
     if ((H.isDirty && !H.isDirty(doc)) || (H.autosave && H.autosave() === false)) return;
     s.last = Date.now();
     const t0 = performance.now();
     let blob = null;
-    try { blob = await H.snapshot(doc); } catch (e) { console.warn('autosave:', e); return; }
+    try { blob = await H.snapshot(doc); } catch (e) { if (current === owner) console.warn('autosave:', e); return; }
+    if (current !== owner || drafts.get(doc) !== s) return;
     if (blob) s.gap = Math.max(DRAFT_GAP, DRAFT_PER_MB * blob.size / 1048576, (performance.now() - t0) * 30);
     if (!blob || (H.isDirty && !H.isDirty(doc))) return;
     const info = H.docInfo(doc);
@@ -812,8 +851,7 @@
   /** the user chose not to keep doc's changes (No in "Do you want to save the changes…?") */
   VO.discard = (doc) => {
     if (!doc) return;
-    clearTimeout(draftOf(doc).timer);
-    drafts.delete(doc);
+    cancelDraft(doc);
     if (reactHost) {
       const id = reactDraftKeys.get(doc);
       if (id) void directHost.removeDraft?.(id);

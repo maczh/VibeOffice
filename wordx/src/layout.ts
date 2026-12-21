@@ -33,6 +33,16 @@ export function installWordxLayout(runtime: Window): void {
 
   LY.mount = function (scroller) {
     LY.scroller = scroller;
+    L.addMountCleanup(() => {
+      if (LY.scroller !== scroller) return;
+      // Keep the module, not the page tree or incremental pagination inputs.
+      LY.scroller = LY.sizer = LY.root = LY.hfEdit = LY.insertAnchor = null;
+      LY.pages = [];
+      LY.lastBlocks = [];
+      LY.labels = LY.lastLabels = LY.noteNums = LY.lastNotes = null;
+      LY.tbChains = LY.resyncOK = null;
+      fieldDoc = fieldCounts = null;
+    });
     const reactSizer = scroller.querySelector(':scope > .sizer[data-react-owned="wordx-page-sizer"]');
     const reactRoot = reactSizer?.querySelector(':scope > #pages.pages[data-react-owned="wordx-pages"]');
     LY.sizer = reactSizer || el('div', 'sizer');

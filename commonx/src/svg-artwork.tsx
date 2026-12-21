@@ -61,7 +61,12 @@ function svgNode(node: Node, key: string, owner: string, root = false): ReactNod
 /** Reconcile a single engine-generated SVG as React elements; reject HTML roots and active/external content. */
 export function SvgArtwork({ markup, owner = 'shared-svg-artwork' }: { markup: string; owner?: string }) {
   const artwork = useMemo(() => {
-    const parsed = new DOMParser().parseFromString(markup, 'text/html');
+    // Chromium checks inline handlers against CSP even in detached SVG trees.
+    // Neutralize their names before HTML parsing; svgNode still filters the
+    // parsed attributes (including these renamed ones) before reconciliation.
+    const inert = markup.replace(/<[^>]+>/g, tag => tag.replace(/"[^"]*"|'[^']*'|(\s)on(?=[\w:-]+\s*=)/gi,
+      (token, space) => space ? `${space}on-inert-` : token));
+    const parsed = new DOMParser().parseFromString(inert, 'text/html');
     const root = parsed.body.firstElementChild;
     if (parsed.body.children.length !== 1 || !root || root.namespaceURI !== 'http://www.w3.org/2000/svg' || root.localName.toLowerCase() !== 'svg') return null;
     return svgNode(root, 'svg', owner, true);

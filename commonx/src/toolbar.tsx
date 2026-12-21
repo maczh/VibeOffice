@@ -114,9 +114,23 @@ export function EditorToolbarLayer({ host }: { host: HTMLElement }) {
       setRequests((current) => [...current.filter((item) => item.target !== request.target), request]);
     };
     host.addEventListener('vibeoffice-react-toolbar', onToolbar);
-    const offRefresh = runtime()?.bus.on('ui-refresh', () => setRefresh((current) => current + 1));
-    const offVisibility = runtime()?.bus.on('toolbar-visibility', () => setRefresh((current) => current + 1));
-    return () => { host.removeEventListener('vibeoffice-react-toolbar', onToolbar); offRefresh?.(); offVisibility?.(); setRequests([]); };
+    const refresh = () => setRefresh((current) => current + 1);
+    let detach = () => {};
+    const attach = () => {
+      detach();
+      const bus = (host.ownerDocument.defaultView as (Window & { L?: ToolbarRuntime }) | null)?.L?.bus;
+      const offRefresh = bus?.on('ui-refresh', refresh);
+      const offVisibility = bus?.on('toolbar-visibility', refresh);
+      detach = () => { offRefresh?.(); offVisibility?.(); };
+    };
+    host.addEventListener('vibeoffice-engine-runtime-ready', attach);
+    attach();
+    return () => {
+      host.removeEventListener('vibeoffice-react-toolbar', onToolbar);
+      host.removeEventListener('vibeoffice-engine-runtime-ready', attach);
+      detach();
+      setRequests([]);
+    };
   }, [host]);
 
   useLayoutEffect(() => {

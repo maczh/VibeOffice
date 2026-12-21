@@ -1,5 +1,6 @@
 /* Excelx — clipboard transactions and paste/cut operations. */
 // @ts-nocheck -- clipboard payloads bridge workbook model, UI notifications, and browser events.
+import { captureEngineMount } from '@vibeoffice/core';
 const installedRuntimes = new WeakSet<object>();
 export function installExcelxClipboard(runtime: Window): void {
   const root = runtime;
@@ -12,6 +13,17 @@ export function installExcelxClipboard(runtime: Window): void {
   const G = () => L.grid;
   let clip = null, marqueeTimer = null, removeMarqueeCleanup = () => {};
   CL.get = () => clip;
+  // Copy history outlives the marquee, but must not outlive the workbook host.
+  CL.bindMount = () => {
+    const { panes, drawing, grid } = L;
+    L.addMountCleanup(() => {
+      stopMarqueeTimer();
+      clip = null;
+      if (grid?.state) grid.state.marquee = null;
+      if (drawing) drawing.clipboard = null;
+      if (panes?.clips) panes.clips.length = 0;
+    });
+  };
   function stopMarqueeTimer() {
     clearInterval(marqueeTimer);
     marqueeTimer = null;
@@ -128,7 +140,7 @@ export function installExcelxClipboard(runtime: Window): void {
     if (e && e.clipboardData) {
       e.clipboardData.setData('text/plain', clip.text);
       try { e.clipboardData.setData('text/html', asHTML(sh, rg, id)); } catch (err) { /* ignore */ }
-    } else if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(clip.text).catch(() => {});
+    } else root.navigator.clipboard?.writeText?.(clip.text).catch(() => {});
     g.state.marquee = { sh, ranges: [rg], phase: 0 };
     stopMarqueeTimer();
     marqueeTimer = setInterval(() => { if (!g.state.marquee) { stopMarqueeTimer(); return; } g.state.marquee.phase = (g.state.marquee.phase + 2) % 8; g.paint(); }, 120);
@@ -163,9 +175,13 @@ export function installExcelxClipboard(runtime: Window): void {
   CL.pasteCommand = async function (opts) {
     if (L.drawing && L.drawing.clipboard) { L.drawing.pasteObject(); return; }
     if (clip) { CL.pasteInternal(opts || {}); return; }
-    try {
-      if (navigator.clipboard && navigator.clipboard.readText) { const t = await navigator.clipboard.readText(); if (t) { pasteText(t); return; } }
-    } catch (err) { /* blocked */ }
+    const current = captureEngineMount(root, L);
+    const workbook = G().wb;
+    let text;
+    try { text = await root.navigator.clipboard?.readText?.(); }
+    catch (err) { /* blocked */ }
+    if (!current() || L.clip !== CL || G().wb !== workbook) return;
+    if (text) { pasteText(text); return; }
     L.ui.msg('Use Ctrl+V to paste from other programs.', { icon: 'info' });
   };
   /** paste destination range for a block of h×w at the selection (tiles when the selection is a multiple) */

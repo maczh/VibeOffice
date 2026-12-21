@@ -1,6 +1,6 @@
 // @ts-nocheck -- Presentation application orchestration uses the established dynamic runtime contracts.
 /* PPTX — application controller. */
-import { standardColorName } from '@vibeoffice/core';
+import { captureEngineMount, standardColorName } from '@vibeoffice/core';
 export function installPptxApp(runtime: Window): void {
   const window = runtime as Window & { L?: any; VO?: any };
   const VO = window.VO;
@@ -553,26 +553,30 @@ export function installPptxApp(runtime: Window): void {
     if (files[0]) A.openFile(files[0]);
   };
   A.openFile = async function (file) {
-    if (window.VO && await VO.elsewhere(file)) return;   // the desktop app: a window of its own
-    if (/\.txt$/i.test(file.name)) { if (!(await confirmDiscard())) return; const text = await L.readAsText(file); const pres = M.newPresentation(Object.assign({ design: 'default', empty: true }, A.newSize())); A.loadPres(pres, file.name.replace(/\.txt$/i, '')); A.outlineToSlides(text, 0); return; }
+    const current = captureEngineMount(window, L);
+    if (!current() || (window.VO && await VO.elsewhere(file)) || !current()) return;
+    if (/\.txt$/i.test(file.name)) { if (!(await confirmDiscard()) || !current()) return; const text = await L.readAsText(file); if (!current()) return; const pres = M.newPresentation(Object.assign({ design: 'default', empty: true }, A.newSize())); A.loadPres(pres, file.name.replace(/\.txt$/i, '')); A.outlineToSlides(text, 0); return; }
     if (/\.ppt$/i.test(file.name)) { ui.msg(L.t('{0} is in the older binary PowerPoint 97–2003 format. Open it in PowerPoint, Keynote, Google Slides or LibreOffice and save it as .pptx, then open the .pptx here.', file.name), { icon: 'warn' }); return; }
-    if (!(await confirmDiscard())) return;
+    if (!(await confirmDiscard()) || !current()) return;
     ui.busy(true, L.t('Opening {0}...', file.name));
     try {
       const buf = await L.readAsArrayBuffer(file);
-      const progress = (i, n) => ui.busy(true, L.t('Opening {0}... (slide {1} of {2})', file.name, i, n));
+      if (!current()) return;
+      const progress = (i, n) => current() && ui.busy(true, L.t('Opening {0}... (slide {1} of {2})', file.name, i, n));
       let pres = null, password, wrong = false;
       for (;;) {
         try { pres = await L.pptx.read(buf, { progress, password }); break; } catch (e) {
+          if (!current()) return;
           if (!(e && (e.code === 'password' || e.code === 'badpassword'))) throw e;
           /* a password to open: ask for it, as PowerPoint does */
           ui.busy(false);
           wrong = e.code === 'badpassword';
           password = await ui.password(file.name, wrong);
-          if (password == null) return;
+          if (!current() || password == null) return;
           ui.busy(true, L.t('Opening {0}...', file.name));
         }
       }
+      if (!current()) return;
       if (!pres.slides.length) pres.slides.push(M.newSlide(pres, 'title', Object.keys(pres.designs)[0]));
       A.loadPres(pres, file.name.replace(/\.(pptx|ppsx|potx|pptm|ppsm|potm)$/i, ''), { saved: true });
       A.fileType = pres.ooxmlFormat || 'pptx';
@@ -583,6 +587,7 @@ export function installPptxApp(runtime: Window): void {
         ui.msg(L.t('{0} found a problem with content in {1} and repaired the presentation.', L.APP, file.name) + '\n' + (lost > 1 ? L.t('{0} slides could not be recovered.', lost) : lost ? L.t('1 slide could not be recovered.') : L.t('Check the slides before you save over the original.')), { icon: 'warn' });
       } else if (/\.pps[xm]$/i.test(file.name)) L.show.start({ from: 0 });
     } catch (e) {
+      if (!current()) return;
       ui.busy(false);
       console.error(e);
       if (e && e.code === 'ole') ui.msg(L.t(e.message), { icon: 'warn' });
@@ -618,6 +623,8 @@ export function installPptxApp(runtime: Window): void {
   /** writes the presentation as `type`: a download (web), or in the desktop app (`how`) its own file ('save') or what
    *  the Save dialog picked ('chosen'); without `how` there, an export that asks where */
   A.exportAs = async function (type, name, how) {
+    const current = captureEngineMount(window, L);
+    if (!current()) return 'declined';
     name = name || A.fileName;
     if (TE.active()) TE.sync();
     const pres = L.pres, before = window.VO ? VO.changeCount(pres) : 0;
@@ -630,11 +637,14 @@ export function installPptxApp(runtime: Window): void {
       else if (type === 'png') blob = await A.slideToPNG(E.slide() || L.pres.slides[0], Math.round(L.pres.W * 2.6667));
       else if (type === 'pdf') blob = await A.buildPDF('slides');
       else if (type === 'txt') blob = new Blob([A.outlineText()], { type: 'text/plain' });
+      if (!current()) return 'declined';
       ui.busy(false);
       if (!blob) return;
-      const losses = L.opc.formats[type] ? await ui.compatibility(L.pres, blob.dropped) : [];
+      const losses = L.opc.formats[type] ? await ui.compatibility(pres, blob.dropped) : [];
+      if (!current()) return 'declined';
       if (losses === null) { if (how === 'chosen') L.file.cancel(); return 'declined'; }
       const w = how === 'react-save-as' ? { result: await L.saveFileAs(`${name}.${ext}`, blob) } : how ? await L.file.write(blob, how, { type, name: `${name}.${ext}` }) : { result: await L.saveFile(`${name}.${ext}`, blob) };
+      if (!current()) return 'declined';
       const r = w.result;
       if (w.name) name = w.name.replace(/\.[^.]+$/, '');   // as the Save dialog left it
       if (r === 'saved') L.opc.acknowledge(L.pres, losses);
@@ -643,6 +653,7 @@ export function installPptxApp(runtime: Window): void {
       if (r === 'saved' && own && PRES_TYPE.test(type)) { A.fileName = name; A.fileType = type; A.saved = true; A.updateTitle(); L.hist.dirty = !!window.VO && VO.changeCount(pres) !== before; A.status(L.t('Saved {0}', `${name}.${ext}`)); if (window.VO) VO.saved(`${name}.${ext}`, blob, L.pres); }
       return r;
     } catch (e) {
+      if (!current()) return 'declined';
       ui.busy(false);
       console.error(e);
       ui.msg(L.t('The file could not be saved: {0}', e.message || e), { icon: 'error' });
@@ -699,8 +710,11 @@ export function installPptxApp(runtime: Window): void {
   A.slideToPNG = async function (slide, width) { return canvasBlob(await A.slideCanvas(slide, width), 'image/png'); };
   /** PDF of the slides (one slide per page, page = slide size) or of the print-preview pages. */
   A.buildPDF = async function (source) {
+    const current = captureEngineMount(window, L);
+    if (!current()) return;
     const pages = [];
     const map = await mediaDataMap();
+    if (!current()) return;
     const jpeg = async (c) => new Uint8Array(await (await canvasBlob(c, 'image/jpeg', 0.92)).arrayBuffer());
     if (source === 'preview') {
       const els = L.$$('.pv-page', L.panes.preview.scroll);
@@ -714,7 +728,9 @@ export function installPptxApp(runtime: Window): void {
         const portrait = hh > w;
         const pw = portrait ? 612 : 792, ph = portrait ? 792 : 612;
         const c = await A.rasterize(clone, w, hh, (pw * 2.5) / w, { map, css });
+        if (!current()) return;
         pages.push({ jpeg: await jpeg(c), iw: c.width, ih: c.height, pw, ph });
+        if (!current()) return;
       }
     } else {
       const slides = L.pres.slides.filter((s) => !s.hidden);
@@ -722,15 +738,29 @@ export function installPptxApp(runtime: Window): void {
       for (const s of slides) {
         ui.busy(true, L.t('Creating PDF... (slide {0} of {1})', ++n, slides.length));
         const c = await A.slideCanvas(s, Math.round(L.pres.W * 2.5), map);
-        pages.push({ jpeg: await jpeg(c), iw: c.width, ih: c.height, pw: L.pres.W, ph: L.pres.H });
+        if (!current()) return;
+        const data = await jpeg(c);
+        if (!current()) return;
+        pages.push({ jpeg: data, iw: c.width, ih: c.height, pw: L.pres.W, ph: L.pres.H });
       }
     }
     return L.buildPDF(pages, { title: L.pres.props.title || A.fileName, author: L.pres.props.author || '' });
   };
   A.previewPDF = async function () {
+    const current = captureEngineMount(window, L);
+    if (!current()) return;
     ui.busy(true, 'Creating PDF...');
-    try { const blob = await A.buildPDF('preview'); ui.busy(false); await L.saveFile(`${A.fileName} (${{ slides: 'Slides', handouts: 'Handouts', notes: 'Notes', outline: 'Outline' }[A.printOpts.what] || 'Print'}).pdf`, blob); }
-    catch (e) { ui.busy(false); console.error(e); ui.msg(L.t('The PDF could not be created: {0}', e.message || e), { icon: 'error' }); }
+    try {
+      const blob = await A.buildPDF('preview');
+      if (!current()) return;
+      ui.busy(false);
+      await L.saveFile(`${A.fileName} (${{ slides: 'Slides', handouts: 'Handouts', notes: 'Notes', outline: 'Outline' }[A.printOpts.what] || 'Print'}).pdf`, blob);
+    } catch (e) {
+      if (!current()) return;
+      ui.busy(false);
+      console.error(e);
+      ui.msg(L.t('The PDF could not be created: {0}', e.message || e), { icon: 'error' });
+    }
   };
   A.buildWebPage = async function () {
     const pres = L.pres;
@@ -2460,9 +2490,22 @@ addEventListener('resize',fit);fit();show(0);`;
 
   /* ================= init ================= */
   A.init = async function () {
-    L.addMountCleanup(() => { clearTimeout(statusTimer); statusTimer = 0; });
+    L.addMountCleanup(() => {
+      clearTimeout(statusTimer);
+      statusTimer = 0;
+      A.clip = null;
+      A.clipHistory.length = 0;
+      A.reactPasteSpecialState = A.reactSpeakerNotesState = A.reactColorSchemeState = null;
+      A.reactAppEvents = A.reactSplitterEvents = null;
+      A.toolbarsEl = A.altView = null;
+      A.sbSlide = A.sbMsg = A.sbDesign = A.sbLang = A.sbZoom = null;
+      tsCache = reactShapeMenu = reactTransparentPick = null;
+      L.hist.clear();
+      L.pres = null;
+    });
     A.loadOpts();
     TE.mount();
+    L.addMountCleanup(L.panes.releaseSurfaces);
     if (window.VO) VO.setIcon(L.icons.app(32));
     buildMenus();
     buildToolbars();
@@ -2512,7 +2555,9 @@ addEventListener('resize',fit);fit();show(0);`;
     ui.refresh();
     if (window.VO) VO.attach('pptx', {
       async open(f, o) {
+        const current = captureEngineMount(window, L);
         await A.openFile(f);
+        if (!current()) return;
         /* a presentation a page made (desktop app): never saved */
         if (o && o.made) { A.saved = false; A.fileName = o.name.replace(/\.(pptx|ppsx|potx|pptm|ppsm|potm)$/i, ''); A.updateTitle(); }
         if (o?.draft) L.opc.recoverLosses(L.pres, o.lossState);

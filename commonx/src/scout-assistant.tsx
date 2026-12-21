@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 interface ScoutMount { element: HTMLElement; avatarElement: HTMLElement; balloonElement: HTMLElement; textElement: HTMLElement; choicesElement: HTMLElement; onText(text: string): void; onChoices(choices: string[], visible: boolean): void }
 interface ScoutAssistantRuntime {
   t?(text: string): string;
+  ui?: { enabled?(command: string): boolean };
   assistant?: { shown?(): boolean; activate?(): void; menuAt?(x: number, y: number): void; scout?(): { choose?(index: number): unknown; closeBalloon?(): unknown; stop?(): unknown; dragStart?(x: number, y: number): boolean; dragMove?(x: number, y: number): boolean; dragEnd?(commit?: boolean): { moved: boolean } | null } | null; attachReactHost?(factory: () => ScoutMount): () => void };
 }
 function runtime(view: Window | null): ScoutAssistantRuntime | undefined { return view ? (view as Window & { L?: ScoutAssistantRuntime }).L : undefined; }
@@ -40,7 +41,11 @@ export function ScoutAssistant({ host }: { host: HTMLElement }) {
     let detach: (() => void) | undefined;
     const attach = () => {
       if (disposed || detach) return;
-      const assistant = runtime(view)?.assistant;
+      // The cached assistant survives unmount but its command service does not.
+      // Wait for this mount's runtime-ready event before it queries commands.
+      const engine = runtime(view);
+      if (!engine?.ui?.enabled) return;
+      const assistant = engine.assistant;
       const element = rootRef.current, avatarElement = avatarRef.current, balloonElement = balloonRef.current, textElement = textRef.current, choicesElement = choicesRef.current;
       if (!assistant?.attachReactHost || !element || !avatarElement || !balloonElement || !textElement || !choicesElement) return;
       detach = assistant.attachReactHost(() => ({ element, avatarElement, balloonElement, textElement, choicesElement, onText: setSpeechText, onChoices: (items, visible) => { setChoices(items); setChoicesVisible(visible); } }));

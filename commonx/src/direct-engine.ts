@@ -1,3 +1,6 @@
+import { installToastBusyService } from './toast-busy-service.js';
+import { installReactStatusService } from './react-status-service.js';
+import { installColorPickerService } from './color-picker-service.js';
 import { installReactBrushService } from './brush.js';
 import { installReactDialogService } from './react-dialog-service.js';
 import { installReactTooltipService } from './tooltip-service.js';
@@ -34,7 +37,9 @@ interface EditorRuntimeManifest {
 const loadedScripts = new WeakMap<Window, Map<string, Promise<void>>>();
 const mountingWindows = new WeakSet<Window>();
 const engineNamespaces = new WeakSet<object>();
-const engineNamespacesByHost = new WeakMap<Window, object>();
+// Classic modules close over the active L; cache both the namespace and its
+// script executions per editor, even when the script URL is shared.
+const engineNamespacesByHost = new WeakMap<Window, Map<string, object>>();
 
 function abortError(): DOMException {
   return new DOMException('The editor mount was cancelled', 'AbortError');
@@ -46,12 +51,14 @@ function assertSameOrigin(url: URL, base: URL): void {
   }
 }
 
-function loadScript(document: Document, url: URL, signal: AbortSignal): Promise<void> {
+function loadScript(document: Document, url: URL, signal: AbortSignal, editor: string): Promise<void> {
   const view = document.defaultView;
   if (!view) return Promise.reject(new Error('The editor host document has no window'));
   let cache = loadedScripts.get(view);
   if (!cache) { cache = new Map(); loadedScripts.set(view, cache); }
-  const existing = cache.get(url.href);
+  // suite.js owns window.VO and its page-wide listeners, not an engine.
+  const key = url.pathname.endsWith('/common/suite.js') ? url.href : `${editor}:${url.href}`;
+  const existing = cache.get(key);
   if (existing) return existing;
 
   const pending = new Promise<void>((resolve, reject) => {
@@ -74,9 +81,9 @@ function loadScript(document: Document, url: URL, signal: AbortSignal): Promise<
     signal.addEventListener('abort', onAbort, { once: true });
     document.head.appendChild(script);
   });
-  cache.set(url.href, pending);
+  cache.set(key, pending);
   return pending.catch((error: unknown) => {
-    cache?.delete(url.href);
+    cache?.delete(key);
     throw error;
   });
 }
@@ -202,7 +209,7 @@ export async function mountLegacyEngineDocument(url: string | URL, { host, signa
   const runtimeWindow = view as Window & {
     __VIBE_OFFICE_DIRECT_HOST__?: Record<string, unknown> & { root?: HTMLElement | null };
     L?: { mountDomRoot?: (element: HTMLElement) => () => void; APP_ID?: string; APP_NAME?: string; APP?: string; ui?: Record<string, unknown> };
-    VO?: { t?: (value: string, ...args: unknown[]) => string; N?: (value: string) => string };
+    VO?: { t?: (value: string, ...args: unknown[]) => string; N?: (value: string) => string; detachReactEditor?: (root: HTMLElement) => void };
     console: Console;
   };
   const directRuntime = runtimeWindow.__VIBE_OFFICE_DIRECT_HOST__ || {};
@@ -210,22 +217,38 @@ export async function mountLegacyEngineDocument(url: string | URL, { host, signa
   directRuntime.preserveHostLook = true;
   if (directRuntime.root?.isConnected) throw new Error('Only one VibeOffice editor can be mounted in a host document at a time');
   const hostEngineDescriptor = Object.getOwnPropertyDescriptor(runtimeWindow, 'L');
-  const hostEngineNamespace = runtimeWindow.L;
-  const cachedEngineNamespace = engineNamespacesByHost.get(view);
+  // Never invoke a host accessor to determine ownership. Keep its descriptor
+  // intact while exposing a writable, mount-owned slot for the classic engine.
+  const hostEngineNamespace = hostEngineDescriptor?.value;
+  const editorKey = directHost.editor ?? 'default';
+  const namespaces = engineNamespacesByHost.get(view) ?? new Map<string, object>();
+  engineNamespacesByHost.set(view, namespaces);
+  const cachedEngineNamespace = namespaces.get(editorKey);
   const preserveHostEngineNamespace = !!hostEngineDescriptor && !engineNamespaces.has(hostEngineNamespace as object);
   if (preserveHostEngineNamespace) {
     if (!hostEngineDescriptor.configurable && !('value' in hostEngineDescriptor && hostEngineDescriptor.writable)) {
       throw new Error('The embedding window.L namespace cannot be isolated for the VibeOffice editor');
     }
-    const isolatedDescriptor = 'value' in hostEngineDescriptor
-      ? { ...hostEngineDescriptor, value: cachedEngineNamespace }
-      : { configurable: hostEngineDescriptor.configurable ?? false, enumerable: hostEngineDescriptor.enumerable ?? false, writable: true, value: cachedEngineNamespace };
-    Object.defineProperty(runtimeWindow, 'L', isolatedDescriptor);
+    Object.defineProperty(runtimeWindow, 'L', {
+      configurable: hostEngineDescriptor.configurable ?? false,
+      enumerable: hostEngineDescriptor.enumerable ?? false,
+      writable: true,
+      value: cachedEngineNamespace,
+    });
+  } else if (hostEngineNamespace !== cachedEngineNamespace) {
+    if (cachedEngineNamespace) runtimeWindow.L = cachedEngineNamespace;
+    else delete runtimeWindow.L;
   }
   let restoreDomRoot: (() => void) | undefined;
   let restoreBrushService: (() => void) | undefined;
   const restoreReactServices: Array<() => void> = [];
-  let hostEngineNamespaceActive = preserveHostEngineNamespace;
+  let ownedNamespace = cachedEngineNamespace;
+  const ownsNamespace = () => {
+    const slot = Object.getOwnPropertyDescriptor(runtimeWindow, 'L');
+    return !!slot && 'value' in slot && slot.value === ownedNamespace && slot.writable &&
+      slot.enumerable === hostEngineDescriptor?.enumerable && slot.configurable === hostEngineDescriptor?.configurable;
+  };
+  let detachEditor: ((root: HTMLElement) => void) | undefined;
   let disposed = false;
   const cleanup = () => {
     if (disposed) return;
@@ -234,9 +257,14 @@ export async function mountLegacyEngineDocument(url: string | URL, { host, signa
     const attempt = (action: () => void) => { try { action(); } catch (error) { errors.push(error); } };
     attempt(releaseReservation);
     attempt(() => {
-      if (runtimeWindow.__VIBE_OFFICE_DIRECT_HOST__ === directRuntime && directRuntime.root === root) {
+      // Clean the original bridge even when the host has replaced the global.
+      if (directRuntime.root === root) {
+        attempt(() => detachEditor?.(root));
         directRuntime.root = null;
-        for (const key of ['launch', 'open', 'save', 'saveAs', 'ready']) delete directRuntime[key];
+        if (directRuntime.mountSignal === signal) delete directRuntime.mountSignal;
+        for (const [key, value] of Object.entries(directHost)) {
+          if (directRuntime[key] === value) delete directRuntime[key];
+        }
       }
     });
     const restoreDomRootNow = restoreDomRoot;
@@ -248,9 +276,8 @@ export async function mountLegacyEngineDocument(url: string | URL, { host, signa
     for (const restore of restoreReactServices.splice(0).reverse()) attempt(restore);
     for (const style of styles.splice(0)) attempt(() => style.remove());
     if (!shellOwnedByReact) attempt(() => root.remove());
-    if (hostEngineNamespaceActive) {
-      hostEngineNamespaceActive = false;
-      attempt(() => Object.defineProperty(runtimeWindow, 'L', hostEngineDescriptor!));
+    if (preserveHostEngineNamespace && ownsNamespace()) {
+      attempt(() => Object.defineProperty(runtimeWindow, 'L', hostEngineDescriptor));
     }
     if (errors.length) {
       const cleanupError = new AggregateError(errors, 'One or more VibeOffice editor cleanup actions failed');
@@ -260,9 +287,8 @@ export async function mountLegacyEngineDocument(url: string | URL, { host, signa
       } catch { /* reporting must not interrupt the remaining mount failure/disposal path */ }
     }
   };
-  if (!shellOwnedByReact) host.append(root);
-
   try {
+    if (!shellOwnedByReact) host.append(root);
     for (const entry of stylesheetEntries) {
       const stylesheetUrl = new URL(entry.href || source.href, source);
       assertSameOrigin(stylesheetUrl, base);
@@ -276,39 +302,46 @@ export async function mountLegacyEngineDocument(url: string | URL, { host, signa
       root.appendChild(scoped);
       styles.push(scoped);
     }
-  } catch (error) { cleanup(); throw error; }
-  parsed?.body.querySelectorAll('script').forEach((script) => script.remove());
-  for (const element of shellOwnedByReact || !parsed ? [] : Array.from(parsed.body.children)) {
-    const copy = element.cloneNode(true) as HTMLElement;
-    for (const asset of [copy, ...Array.from(copy.querySelectorAll<HTMLElement>('[src], [href], [poster]'))]) {
-      for (const attribute of ['src', 'href', 'poster']) {
-        const value = asset.getAttribute(attribute);
-        if (value && !value.startsWith('#') && !/^(data:|blob:|javascript:)/i.test(value)) {
-          asset.setAttribute(attribute, new URL(value, source).href);
+    if (signal.aborted || (preserveHostEngineNamespace && !ownsNamespace())) throw abortError();
+    parsed?.body.querySelectorAll('script').forEach((script) => script.remove());
+    for (const element of shellOwnedByReact || !parsed ? [] : Array.from(parsed.body.children)) {
+      const copy = element.cloneNode(true) as HTMLElement;
+      for (const asset of [copy, ...Array.from(copy.querySelectorAll<HTMLElement>('[src], [href], [poster]'))]) {
+        for (const attribute of ['src', 'href', 'poster']) {
+          const value = asset.getAttribute(attribute);
+          if (value && !value.startsWith('#') && !/^(data:|blob:|javascript:)/i.test(value)) {
+            asset.setAttribute(attribute, new URL(value, source).href);
+          }
         }
       }
+      root.appendChild(copy);
     }
-    root.appendChild(copy);
-  }
 
-  Object.assign(directRuntime, directHost, { root, reactHost: true });
-  const loadedScripts = Array.isArray(directRuntime.loadedLegacyScripts) ? directRuntime.loadedLegacyScripts as string[] : [];
-  loadedScripts.length = 0;
-  directRuntime.loadedLegacyScripts = loadedScripts;
-  runtimeWindow.__VIBE_OFFICE_DIRECT_HOST__ = directRuntime;
-  try {
+    Object.assign(directRuntime, directHost, { root, mountSignal: signal, reactHost: true });
+    const loadedScripts = Array.isArray(directRuntime.loadedLegacyScripts) ? directRuntime.loadedLegacyScripts as string[] : [];
+    loadedScripts.length = 0;
+    directRuntime.loadedLegacyScripts = loadedScripts;
+    runtimeWindow.__VIBE_OFFICE_DIRECT_HOST__ = directRuntime;
     for (const script of scriptUrls) {
       if (signal.aborted) throw abortError();
       const scriptUrl = new URL(script, source);
       assertSameOrigin(scriptUrl, base);
-      const disposeScriptService = beforeLegacyScript?.(runtimeWindow, scriptUrl);
-      if (typeof disposeScriptService === 'function') restoreReactServices.push(disposeScriptService);
+      if (preserveHostEngineNamespace && !ownsNamespace()) throw abortError();
+      try {
+        const disposeScriptService = beforeLegacyScript?.(runtimeWindow, scriptUrl);
+        if (typeof disposeScriptService === 'function') restoreReactServices.push(disposeScriptService);
+      } finally {
+        // A synchronous installer may allocate L and then throw during setup.
+        if (preserveHostEngineNamespace) ownedNamespace = Object.getOwnPropertyDescriptor(runtimeWindow, 'L')?.value;
+      }
       if (preserveHostEngineNamespace && runtimeWindow.L && runtimeWindow.L !== hostEngineNamespace) {
         engineNamespaces.add(runtimeWindow.L);
-        engineNamespacesByHost.set(view, runtimeWindow.L);
+        namespaces.set(editorKey, runtimeWindow.L);
       }
       if (signal.aborted) throw abortError();
       const reactOwnsSharedUi = shellOwnedByReact && scriptUrl.pathname.endsWith('/common/ui.js');
+      const reactOwnsSharedAppearance = shellOwnedByReact && ['/common/look.js', '/common/lang.js', '/common/i18n.js'].some((path) => scriptUrl.pathname.endsWith(path));
+      if (reactOwnsSharedAppearance) continue;
       if (reactOwnsSharedUi) {
         if (!runtimeWindow.L) throw new Error('The shared engine namespace must load before the React UI services');
         const reactUi = runtimeWindow.L.ui || (runtimeWindow.L.ui = {});
@@ -319,6 +352,9 @@ export async function mountLegacyEngineDocument(url: string | URL, { host, signa
         for (const name of Object.keys(reactUi)) originals.set(name, Object.getOwnPropertyDescriptor(reactUi, name));
         [
           installReactCommandService,
+          installColorPickerService,
+          installToastBusyService,
+          installReactStatusService,
           installReactDialogService,
           installReactTooltipService,
           installReactMenuService,
@@ -352,13 +388,16 @@ export async function mountLegacyEngineDocument(url: string | URL, { host, signa
       }
       if (reactOwnsSharedUi || skipLegacyScripts.some((path) => scriptUrl.pathname.endsWith(path)) || (shellOwnedByReact && scriptUrl.pathname.endsWith('/common/ribbon.js'))) continue;
       loadedScripts.push(scriptUrl.pathname);
-      await loadScript(document, scriptUrl, signal);
+      await loadScript(document, scriptUrl, signal, editorKey);
+      if (scriptUrl.pathname.endsWith('/common/suite.js')) detachEditor = runtimeWindow.VO?.detachReactEditor;
+      if (scriptUrl.pathname.endsWith('/common/core.js')) ownedNamespace = runtimeWindow.L;
+      if (preserveHostEngineNamespace && !ownsNamespace()) throw abortError();
       if (scriptUrl.pathname.endsWith('/common/core.js') && runtimeWindow.L && runtimeWindow.VO?.t) {
         Object.assign(runtimeWindow.L, { t: runtimeWindow.VO.t, N: runtimeWindow.VO.N });
       }
       if (scriptUrl.pathname.endsWith('/common/core.js') && runtimeWindow.L) {
         engineNamespaces.add(runtimeWindow.L);
-        engineNamespacesByHost.set(view, runtimeWindow.L);
+        namespaces.set(editorKey, runtimeWindow.L);
       }
       if (scriptUrl.pathname.endsWith('/common/core.js') && runtimeWindow.L?.mountDomRoot) {
         restoreDomRoot = runtimeWindow.L.mountDomRoot(root);
@@ -381,4 +420,17 @@ export async function mountLegacyEngineDocument(url: string | URL, { host, signa
     releaseReservation();
     throw error;
   }
+}
+
+/** Capture per-operation identity: both the host object and the engine can be reused. */
+export function captureEngineMount(runtime: Window, engine: object): () => boolean {
+  const view = runtime as Window & {
+    L?: unknown;
+    __VIBE_OFFICE_DIRECT_HOST__?: { root?: HTMLElement | null; mountSignal?: AbortSignal };
+  };
+  const host = view.__VIBE_OFFICE_DIRECT_HOST__;
+  if (!host) return () => !view.__VIBE_OFFICE_DIRECT_HOST__;
+  const { root, mountSignal } = host;
+  return () => view.L === engine && view.__VIBE_OFFICE_DIRECT_HOST__ === host &&
+    !!root?.isConnected && host.root === root && host.mountSignal === mountSignal && !mountSignal?.aborted;
 }

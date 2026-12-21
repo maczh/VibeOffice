@@ -34,10 +34,15 @@ type EngineHooks = {
   message?: (text: string) => void;
 };
 
+const directMounts = new WeakSet<EditorMount>();
+export function isDirectEngineMount(mount?: EditorMount): boolean {
+  return !!mount && directMounts.has(mount);
+}
+
 /** Mount the existing engine in the host document and route file operations without postMessage. */
 export function createDirectEngineBridge(options: DirectHostOptions): EditorMount {
   const store = options.draftStore ?? createIndexedDbDraftStore<Blob>();
-  return async ({ host, signal }) => {
+  const mount: EditorMount = async ({ host, signal }) => {
     const view = host.ownerDocument.defaultView;
     if (!view) throw new Error('The editor host document has no window');
     const source = new URL(options.engine.url, view.location.href);
@@ -53,6 +58,7 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
     const live = () => !disposed && !signal.aborted;
     const cancelled = () => new view.DOMException('The editor mount was cancelled', 'AbortError');
     const restore = (draft: LocalDraft<Blob>) => {
+      if (!live()) return;
       if (!isDraft(draft, options.editor)) throw new TypeError(`Invalid ${options.editor} draft`);
       if (!hooks?.open) return;
       void hooks.open(new File([draft.snapshot], draft.name), { draft: true, name: draft.name, saved: false, lossState: draft.lossState });
@@ -61,6 +67,7 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
       const drafts = await store.list(options.editor, signal);
       if (!live()) return;
       options.onDraftsAvailable?.(drafts, restore);
+      if (!live()) return;
       const update = {
         editor: options.editor,
         drafts,
@@ -68,7 +75,7 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
         async discard(id: string) {
           if (!live()) return;
           await store.remove(id, signal);
-          await publishDrafts();
+          if (live()) await publishDrafts();
         },
       };
       const recoveryWindow = view as Window & { __vibeofficeDraftRecoveries?: Record<string, typeof update> };
@@ -200,6 +207,9 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
       const recoveryWindow = view as Window & { __vibeofficeDraftRecoveries?: Record<string, typeof latestDraftUpdate> };
       const publishedDrafts = recoveryWindow.__vibeofficeDraftRecoveries;
       if (publishedDrafts && publishedDrafts[options.editor] === latestDraftUpdate) delete publishedDrafts[options.editor];
+      latestDraftUpdate = undefined;
+      hooks = undefined;
+      current = undefined;
       if (typeof stopEngine === 'function') {
         const stop = stopEngine;
         stopEngine = undefined;
@@ -227,6 +237,8 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
     }
     return () => { signal.removeEventListener('abort', dispose); dispose(); };
   };
+  directMounts.add(mount);
+  return mount;
 }
 
 function isDraft(value: unknown, editor: string): value is LocalDraft<Blob> {

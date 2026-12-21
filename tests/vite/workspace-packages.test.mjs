@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { WordxEditor } from '@vibeoffice/wordx';
 import { ExcelxEditor } from '@vibeoffice/excelx';
 import { PptxEditor } from '@vibeoffice/pptx';
-import { AppearanceControls, OfficeDialog, VibeOfficeProvider, installClipArtService, installColorPickerService, installCommandMatcher, installCommandSearchService, installReactCommandService, installReactToolbarService, installReactTooltipService, installReactUiMountService, installReactUiRefreshService, installReactUiTextService, standardColorName } from '@vibeoffice/core';
+import { AppearanceControls, OfficeDialog, VibeOfficeProvider, installClipArtService, installColorPickerService, installCommandMatcher, installCommandSearchService, installReactCommandService, installReactDialogService, installReactToolbarService, installReactTooltipService, installReactUiMountService, installReactUiRefreshService, installReactUiTextService, standardColorName } from '@vibeoffice/core';
 import { createDirectEngineBridge, createIndexedDbDraftStore, openLocalDocument, resolveUnsavedChanges, saveLocalDocument } from '@vibeoffice/core';
 import { IDBFactory } from 'fake-indexeddb';
 import { createRemoteFileCallbacks, createUrlReadProvider, createWebDavProvider, remoteConflict } from '@vibeoffice/core';
@@ -223,6 +223,57 @@ test('React color palette names are translated without the legacy shared UI init
   const request = events[0].detail;
   const palette = request.sections.find((section) => section.layout === 'grid').items;
   assert.deepEqual(palette.map(({ label }) => label), ['translated:Black', 'translated:Dark Red', 'translated:White', '#ABC123']);
+});
+
+test('dialog teardown cancels pending requests without notifying a replacement host', async () => {
+  const events = [];
+  const ui = {};
+  const root = { isConnected: true, dispatchEvent(event) { events.push(event); } };
+  const runtime = { L: { ui, opc: { noticeLosses: () => [{ what: 'shape', place: 'page' }] } },
+    VO: { reactDirectHost: { root } }, CustomEvent, dispatchEvent(event) { events.push(event); } };
+  const dispose = installReactDialogService(runtime);
+  const answered = ui.prompt('name');
+  events[0].detail.respond('accepted');
+  const oldMessage = ui.msg;
+  const replies = Promise.all([answered, ui.password('book'), ui.msg('save?'), ui.compatibility({}, []), ui.about({ name: 'app', text: [] }).done, ui.linkDialog('url').done]);
+  dispose?.();
+  dispose?.();
+  const count = events.length;
+  const releaseNext = installReactDialogService(runtime);
+  const stale = oldMessage('late');
+  assert.equal(events.length, count, 'old message must not emit window or root events');
+  events[1].detail.respond('late password');
+  assert.deepEqual(await replies, ['accepted', null, null, null, 0, undefined]);
+  assert.equal(await stale, null);
+  const current = ui.prompt('new');
+  events.at(-1).detail.respond('active');
+  assert.equal(await current, 'active');
+  releaseNext();
+});
+
+test('disposed color menus cannot deliver picks or open dialogs on the next editor', () => {
+  const events = [];
+  const root = { isConnected: true, dispatchEvent(event) { events.push(event); } };
+  const original = () => {};
+  const ui = { colorMenu: original };
+  const runtime = { L: { ui }, VO: { reactDirectHost: { root } }, CustomEvent };
+  const release = installColorPickerService(runtime);
+  ui.colorMenu({}, {}, () => assert.fail('stale color selection'));
+  const request = events[0].detail;
+  const replacement = () => assert.fail('stale dialog request');
+  ui.moreColors = replacement;
+  release();
+  assert.equal(ui.colorMenu, original);
+  assert.equal(ui.moreColors, replacement);
+  assert.equal(Object.hasOwn(ui, 'addRecentColor'), false);
+  const releaseNext = installColorPickerService(runtime);
+  release();
+  request.choose('#ffffff', true);
+  request.more();
+  ui.colorMenu({}, {}, () => {});
+  assert.equal(events.length, 2);
+  assert.equal(events[1].detail.sections.some(section => section.layout === 'row'), false);
+  releaseNext();
 });
 
 test('React tooltip service disposes only the hide API it owns', () => {

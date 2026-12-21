@@ -137,7 +137,12 @@ export function MenuLayer({ host }: MenuLayerProps) {
       host.removeEventListener('vibeoffice-react-close-menus', closeEvent);
       host.removeEventListener('vibeoffice-react-menu-bar', barEvent);
       host.removeEventListener('vibeoffice-react-dialog', dialogEvent);
-      for (const request of dialogs.current) request.close(null);
+      for (const request of dialogs.current) {
+        // Settle the dialog now, but release its separate React root after this commit.
+        const unmount = request.unmount;
+        request.unmount = () => { if (unmount) queueMicrotask(unmount); };
+        request.close(null);
+      }
       dialogs.current.clear();
       activeHost(false);
       const direct = (window as Window & { VO?: { reactDirectHost?: { menuBarApi?: { active: number | null } } } }).VO?.reactDirectHost;

@@ -535,7 +535,14 @@ export function installPptxTextEdit(runtime: Window): void {
     }
   }
   TE.reactSelectionChange = onSelectionChange;
-  TE.mount = function () { if (!(window.VO && VO.reactDirectHost)) L.addMountListener(document, 'selectionchange', TE.reactSelectionChange); };
+  TE.mount = function () {
+    L.addMountCleanup(() => {
+      // Do not sync a detached contentEditable back into the closing presentation.
+      TE.detach(true);
+      TE.lastSel = TE.pending = null;
+    });
+    if (!(window.VO && VO.reactDirectHost)) L.addMountListener(document, 'selectionchange', TE.reactSelectionChange);
+  };
 
   const SMART = { '"': ['“', '”'], "'": ['‘', '’'] };
   function onBeforeInput(e) {

@@ -1,12 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { AccessLabel } from './access-label.js';
 
 interface TabItem { label: string; body: HTMLElement; onShow?: () => void }
-interface TabsTarget extends HTMLDivElement { __reactSelect?: (index: number) => void }
-interface TabsRequest { target: TabsTarget; bodyHost: HTMLElement; tabs: TabItem[]; active: number; select(index: number): void }
+interface TabsRequest {
+  target: HTMLDivElement;
+  bodyHost: HTMLElement;
+  tabs: TabItem[];
+  getSnapshot(): number;
+  subscribe(listener: () => void): () => void;
+  select(index: number): void;
+}
 interface TabsRuntime { ui: { ampHTML(text: string): string } }
-function runtime(): TabsRuntime | undefined { return (window as Window & { L?: TabsRuntime }).L; }
 
 function TabPanel({ request, tab, index, active }: { request: TabsRequest; tab: TabItem; index: number; active: boolean }) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -28,25 +33,52 @@ function TabPanel({ request, tab, index, active }: { request: TabsRequest; tab: 
   return <div ref={panelRef} className="tab-pane" id={`${request.target.id.replace(/-head$/, '')}-panel-${index}`} role="tabpanel" aria-labelledby={`${request.target.id}-tab-${index}`} hidden={!active} />;
 }
 
+function TabHeaders({ id, labels, active, select }: {
+  id: string; labels: ReactNode[]; active: number; select(index: number): void;
+}) {
+  return labels.map((label, index) => <button key={index} type="button" className={`tab${index === active ? ' on' : ''}`}
+    role="tab" id={`${id}-head-tab-${index}`} aria-controls={`${id}-panel-${index}`}
+    aria-selected={index === active} tabIndex={index === active ? 0 : -1} onClick={() => select(index)}
+    onKeyDown={(event) => {
+      const { key } = event;
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
+      event.preventDefault();
+      const next = key === 'Home' ? 0 : key === 'End' ? labels.length - 1
+        : (index + (key === 'ArrowRight' ? 1 : labels.length - 1)) % labels.length;
+      const head = event.currentTarget.parentElement;
+      select(next);
+      head?.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus();
+    }}>{label}</button>);
+}
+
+/** Keep every panel mounted so switching tabs preserves unsaved form state. */
+export function DialogTabs({ items, initial = 0, className = '' }: {
+  items: readonly { label: ReactNode; body: ReactNode }[]; initial?: number; className?: string;
+}) {
+  const id = useId();
+  const [active, select] = useState(items[initial] ? initial : 0);
+  return <div className={`tabs ${className}`}>
+    <div className="tabs-head vibeoffice-react-tabs-head" role="tablist" id={`${id}-head`}>
+      <TabHeaders id={id} labels={items.map(item => item.label)} active={active} select={select} />
+    </div>
+    <div className="tabs-body">{items.map(({ body }, index) =>
+      <div key={index} className="tab-pane" role="tabpanel" id={`${id}-panel-${index}`}
+        aria-labelledby={`${id}-head-tab-${index}`} hidden={index !== active}>{body}</div>)}</div>
+  </div>;
+}
+
 function TabsControl({ request }: { request: TabsRequest }) {
-  const [active, setActive] = useState(request.active);
+  const [active, setActive] = useState(request.getSnapshot);
   useLayoutEffect(() => {
-    const select = (index: number) => {
-      flushSync(() => setActive(index));
-      request.tabs[index]?.onShow?.();
-    };
-    request.target.__reactSelect = select;
-    return () => { if (request.target.__reactSelect === select) delete request.target.__reactSelect; };
+    // Reconcile selections made while React was rendering, then commit subsequent
+    // changes before the engine's onShow reads the panel visibility.
+    setActive(request.getSnapshot());
+    return request.subscribe(() => flushSync(() => setActive(request.getSnapshot())));
   }, [request]);
-  const html = (label: string) => runtime()?.ui.ampHTML(label) || label;
-  const panelId = (index: number) => `${request.target.id.replace(/-head$/, '')}-panel-${index}`;
-  const headers = createPortal(<>{request.tabs.map((tab, index) => <button key={`${index}:${tab.label}`} type="button" className={`tab${index === active ? ' on' : ''}`} role="tab" id={`${request.target.id}-tab-${index}`} aria-controls={panelId(index)} aria-selected={index === active} tabIndex={index === active ? 0 : -1} onClick={() => request.select(index)} onKeyDown={(event) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
-    event.preventDefault();
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? request.tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : request.tabs.length - 1)) % request.tabs.length;
-    request.select(next);
-    request.target.querySelector<HTMLButtonElement>(`#${CSS.escape(`${request.target.id}-tab-${next}`)}`)?.focus();
-  }}><AccessLabel html={html(tab.label)} /></button>)}</>, request.target);
+  const view = request.target.ownerDocument.defaultView as (Window & { L?: TabsRuntime }) | null;
+  const html = (label: string) => view?.L?.ui?.ampHTML?.(label) || label;
+  const headers = createPortal(<TabHeaders id={request.target.id.replace(/-head$/, '')} active={active}
+    labels={request.tabs.map(tab => <AccessLabel html={html(tab.label)} />)} select={request.select} />, request.target);
   const panels = createPortal(<>{request.tabs.map((tab, index) => <TabPanel key={`${index}:${tab.label}`} request={request} tab={tab} index={index} active={index === active} />)}</>, request.bodyHost);
   return <>{headers}{panels}</>;
 }
@@ -55,13 +87,17 @@ function TabsControl({ request }: { request: TabsRequest }) {
 export function EditorTabsLayer({ host }: { host: HTMLElement }) {
   const [requests, setRequests] = useState<TabsRequest[]>([]);
   useLayoutEffect(() => {
+    const view = host.ownerDocument.defaultView;
+    if (!view) return;
     const onTabs = (event: Event) => {
       const request = (event as CustomEvent<TabsRequest>).detail;
-      if (!request || !(request.target instanceof HTMLDivElement) || !(request.bodyHost instanceof HTMLElement) || !Array.isArray(request.tabs) || typeof request.select !== 'function') return;
+      if (!request || !(request.target instanceof view.HTMLDivElement) || !(request.bodyHost instanceof view.HTMLElement) || !Array.isArray(request.tabs) || typeof request.select !== 'function' || typeof request.subscribe !== 'function' || typeof request.getSnapshot !== 'function') return;
       setRequests((current) => [...current.filter((entry) => entry.target !== request.target), request]);
     };
     host.addEventListener('vibeoffice-react-tabs', onTabs);
-    const observer = new MutationObserver(() => setRequests((current) => current.filter((entry) => entry.target.isConnected)));
+    // A dialog portal can be connected outside the engine host (e.g. Format Cells).
+    const observer = new view.MutationObserver(() => setRequests((current) =>
+      current.every((entry) => entry.target.isConnected) ? current : current.filter((entry) => entry.target.isConnected)));
     observer.observe(host, { childList: true, subtree: true });
     return () => { observer.disconnect(); host.removeEventListener('vibeoffice-react-tabs', onTabs); };
   }, [host]);

@@ -27,11 +27,14 @@ test('React workspace settings and branding never call or preserve a desktop bri
   let page;
   try {
     for (let attempt = 0; attempt < 80 && !await fetch(`${base}/tests/vite/runtime-services-web-only.html`).then((response) => response.ok).catch(() => false); attempt++) await new Promise((resolve) => setTimeout(resolve, 100));
-    page = await openPage(undefined, { url: `${base}/tests/vite/runtime-services-web-only.html`, ready: 'window.checkWorkspaceRuntimeServices !== undefined', timeout: 20000, bypassServiceWorker: true });
+    page = await openPage(undefined, { url: `${base}/tests/vite/runtime-services-web-only.html?lang=en`, ready: 'window.checkWorkspaceRuntimeServices !== undefined', timeout: 20000, bypassServiceWorker: true });
     const result = await page.evaluate('window.checkWorkspaceRuntimeServices()');
     assert.deepEqual(result, {
       settings: { stored: true, value: 'browser-storage', look: 'classic', desktopInvocations: 0, desktopSettingsUntouched: true },
       brand: 'Welcome to Wordx / Excelx / PPTX',
+      delayed: ['Probe', 'Probe', 'Probe', 0, true],
+      embedded: ['paper', null, 'host'], disposed: 'paper', remounted: ['classic', 0, 1], pageTheme: '#123456',
+      remountServices: { sharedSettings: true, rootLook: 'classic', languageReinstalled: true, i18nReinstalled: true, rootLanguage: 'en' },
     });
     assert.deepEqual(page.errors, []);
   } finally {

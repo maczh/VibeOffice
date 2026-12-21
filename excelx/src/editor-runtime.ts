@@ -63,10 +63,18 @@ export function installExcelxEditorRuntime(runtime: Window): void {
       L.$('#fb-fx').addEventListener('pointerdown', (e) => { e.preventDefault(); L.ui.exec('insertFunction'); });
     }
     /* the cell and the bar are two views of one edit: the one with the keyboard is what the edit reads (it copies to the other) */
-    cell.addEventListener('pointerdown', (e) => { if (E.active) { e.stopPropagation(); surface = cell; } });
-    cell.addEventListener('focus', () => { if (E.active) surface = cell; });
-    cell.addEventListener('blur', () => {
-      /* clicking elsewhere in the page (not the grid or formula bar) keeps editing alive; menus commit first */
+    L.addMountListener(cell, 'pointerdown', (e) => { if (E.active) { e.stopPropagation(); surface = cell; } });
+    L.addMountListener(cell, 'focus', () => { if (E.active) surface = cell; });
+    L.addMountCleanup(() => {
+      // Unlike a user cancel, teardown must not refocus or repaint the old sheet.
+      hideAux();
+      for (const [type, listener] of formulaBarListeners || []) fbar.removeEventListener(type, listener);
+      formulaBarListeners = defaultFormulaBar = preferredReactFormulaBar = null;
+      fbar = fbwrap = cell = surface = point = pointBefore = null;
+      orig = '';
+      E.formulaBar = E.sheet = null;
+      E.active = E.initialized = E.reactOwned = false;
+      E.mode = 'ready';
     });
     L.bus.on('selection', () => { if (!E.active) E.show(); });
     L.bus.on('changed', () => { if (!E.active) E.show(); });

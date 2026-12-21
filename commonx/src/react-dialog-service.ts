@@ -1,5 +1,5 @@
 /** Bridges the legacy dialog request API to dialogs rendered by the React host. */
-export function installReactDialogService(runtime: Window): void {
+export function installReactDialogService(runtime: Window): void | (() => void) {
   type Runtime = Window & {
     L?: { APP?: string; VERSION?: string; t?: (text: string, ...args: unknown[]) => string; ui?: Record<string, any>; icons?: { app?: (size: number) => string }; opc?: { noticeLosses?: (doc: unknown, entries: unknown[]) => unknown[] } };
     VO?: { reactDirectHost?: { root?: HTMLElement }; LICENSES?: string; i18n?: { plain?: (text: string) => string } };
@@ -8,12 +8,21 @@ export function installReactDialogService(runtime: Window): void {
   const L = view.L;
   const ui = L?.ui;
   if (!L || !ui) return;
-  const host = () => view.VO?.reactDirectHost?.root;
+  const cancellations = new Set<() => void>();
+  let disposed = false;
+  const host = () => disposed ? undefined : view.VO?.reactDirectHost?.root;
   const CustomEventConstructor = (runtime as Window & typeof globalThis).CustomEvent;
   const request = <R>(type: string, detail: Record<string, unknown>, fallback: R): Promise<R> => new Promise((resolve) => {
     const root = host();
     if (!root?.isConnected) { resolve(fallback); return; }
-    root.dispatchEvent(new CustomEventConstructor(type, { detail: { ...detail, respond: resolve }, bubbles: true }));
+    const cancel = () => resolve(fallback);
+    const respond = (value: R) => {
+      if (cancellations.delete(cancel)) resolve(value);
+    };
+    const event = new CustomEventConstructor(type, { detail: { ...detail, respond }, bubbles: true });
+    cancellations.add(cancel);
+    try { root.dispatchEvent(event); }
+    catch (error) { cancellations.delete(cancel); throw error; }
   });
   const icons: Record<string, string> = {
     info: '<svg width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#2c64c8" stroke="#163b84"/><text x="12.5" y="24" font-family="Georgia,serif" font-size="19" font-weight="bold" fill="#fff">i</text></svg>',
@@ -23,6 +32,7 @@ export function installReactDialogService(runtime: Window): void {
   };
   ui.linkDialog = (url: string) => ({ done: request('vibeoffice-react-link', { url, mail: /^mailto:/i.test(url) }, undefined) });
   ui.msg = (text: string, options?: Record<string, any>) => {
+    if (!host()?.isConnected) return Promise.resolve(null);
     const o = options || {};
     const icon = o.icon || 'info';
     const buttons: string[] = o.buttons || ['OK'];
@@ -45,6 +55,7 @@ export function installReactDialogService(runtime: Window): void {
     text: wrong ? '' : (L.t ? L.t("'{0}' is protected.", fileName) : `'${fileName}' is protected.`), wrong: !!wrong,
   }, null);
   ui.compatibility = async (doc: unknown, entries: unknown[]) => {
+    if (disposed) return null;
     const pending = L.opc?.noticeLosses?.(doc, entries) ?? [];
     if (!pending.length) return [];
     const groups = new Map<string, string[]>();
@@ -57,5 +68,11 @@ export function installReactDialogService(runtime: Window): void {
       groups: Array.from(groups, ([what, places]) => ({ what, places })),
     }, false);
     return proceed ? pending : null;
+  };
+  // The direct engine restores the UI methods; settle callers still awaiting React.
+  return () => {
+    disposed = true;
+    for (const cancel of cancellations) cancel();
+    cancellations.clear();
   };
 }

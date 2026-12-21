@@ -1,5 +1,6 @@
 /* Wordx — command registry. Every menu item, toolbar button and shortcut runs one of these. */
 // @ts-nocheck -- Command definitions retain the existing engine and shared-command contracts.
+import { captureEngineMount } from '@vibeoffice/core';
 const installedRuntimes = new WeakSet<object>();
 export function installWordxCommands(runtime: Window): void {
   const window = runtime;
@@ -208,16 +209,21 @@ export function installWordxCommands(runtime: Window): void {
     return false;
   }
   A.clipItems = [];
-  L.bus.on('clip', (c) => { A.clipItems.unshift(c); A.clipItems.length = Math.min(A.clipItems.length, 24); if (L.panes && L.panes.task.current === 'clipboard') L.panes.task.show('clipboard'); });
+  function rememberClip(c) {
+    A.clipItems.unshift(c);
+    A.clipItems.length = Math.min(A.clipItems.length, 24);
+    if (L.panes?.task.current === 'clipboard') L.panes.task.show('clipboard');
+  }
   async function pasteCmd() {
     if (!E.sel) return;
     if (E.clip) { E.pasteBlocks(E.clip.blocks); return; }
-    try {
-      if (navigator.clipboard && navigator.clipboard.readText) {
-        const t = await navigator.clipboard.readText();
-        if (t) { E.pasteText(t); return; }
-      }
-    } catch (e) { /* reading the clipboard is often blocked */ }
+    const current = captureEngineMount(window, L);
+    const target = doc();
+    let text;
+    try { text = await window.navigator.clipboard?.readText?.(); }
+    catch (e) { /* reading the clipboard is often blocked */ }
+    if (!current() || doc() !== target) return;
+    if (text) { E.pasteText(text); return; }
     ui.msg('Your browser does not let pages read the clipboard from a menu.\nPress Ctrl+V to paste.', { icon: 'info' });
   }
   A.paste = pasteCmd;
@@ -773,26 +779,39 @@ export function installWordxCommands(runtime: Window): void {
     else E.selectAll();
     A.updateStatus();
   };
-  L.bus.on('sel', () => {
+  function extendSelection() {
     if (!E.extend || !A.extAnchor || A.extBusy) return;
     if (A.extLevel) return;
     if (E.sel && !D.eqPos(E.sel.a, A.extAnchor) && D.storyOf(doc(), E.sel.f.p) === D.storyOf(doc(), A.extAnchor.p)) { A.extBusy = true; E.setSel(A.extAnchor, E.sel.f, { noScroll: true }); A.extBusy = false; }
-  });
-  L.bus.on('app-ready', () => {
-    if (!(window.VO && VO.reactDirectHost)) L.addMountListener(L.domHost(), 'keydown', A.reactExtendEscape, true);
-  });
+  }
   A.reactExtendEscape = (e) => { if (e.key === 'Escape' && E.extend) { E.extend = false; A.extAnchor = null; A.updateStatus(); } };
 
   /* ---------- go back (Shift+F5): last three edit locations ---------- */
   A.editTrail = [];
-  L.bus.on('doc-changed', (info) => {
+  function rememberEdit(info) {
     if (!E.sel || (info && info.history)) return;
     const p = E.sel.f;
     const last = A.editTrail[0];
     if (last && last.p === p.p && Math.abs(last.o - p.o) < 40) { A.editTrail[0] = { p: p.p, o: p.o }; return; }
     A.editTrail.unshift({ p: p.p, o: p.o });
     A.editTrail.length = Math.min(A.editTrail.length, 4);
-  });
+  }
+  // Commands are installed once per namespace, but bus listeners belong to a mount.
+  A.mountCommandEvents = () => {
+    const offClip = L.bus.on('clip', rememberClip);
+    const offSelection = L.bus.on('sel', extendSelection);
+    const offEdit = L.bus.on('doc-changed', rememberEdit);
+    if (!VO?.reactDirectHost) L.addMountListener(L.domHost(), 'keydown', A.reactExtendEscape, true);
+    L.addMountCleanup(() => {
+      offClip(); offSelection(); offEdit();
+      E.clip = null;
+      A.clipItems.length = 0;
+      A.editTrail.length = 0;
+      E.extend = false;
+      A.extAnchor = null;
+      A.extLevel = 0;
+    });
+  };
   A.goBack = function () {
     if (A.editTrail.length < 2) { if (A.editTrail[0]) A.gotoPos(D.pos(A.editTrail[0].p, A.editTrail[0].o)); return; }
     const t = A.editTrail.shift();

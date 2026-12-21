@@ -1,5 +1,6 @@
 /* Excelx — application controller: window chrome, workbooks, files, menus, toolbars, status bar, sheet tabs. */
 // @ts-nocheck -- the application controller preserves the existing Excelx workbook and host contracts.
+import { captureEngineMount } from '@vibeoffice/core';
 const installedExcelxApplication = new WeakSet<object>();
 export function installExcelxApplication(runtime: Window): void {
   const window = runtime as Window & { L?: any; VO?: any };
@@ -154,19 +155,27 @@ export function installExcelxApplication(runtime: Window): void {
   };
   /** the type Excelx saves a file of these kinds as, where it is (A.openFile; a recovered draft, VO.attach's open) */
   const FILE_TYPES = { csv: 'csv', txt: 'txt', tsv: 'txt', prn: 'txt', xml: 'xmlss', htm: 'html', html: 'html' };
+  const fileOperationGuard = () => captureEngineMount(window, L);
   A.openFiles = async function (files) {
+    const current = fileOperationGuard();
     for (const f of files) {
-      try { await A.openFile(f); } catch (e) { A.error(e); }
+      if (!current()) return;
+      try { await A.openFile(f); } catch (e) { if (current()) A.error(e); }
     }
   };
   A.openFile = async function (file, password, opts) {
-    if (!password && window.VO && await VO.elsewhere(file)) return;   // the desktop app: a window of its own
+    const busy = ui.busy;
+    const current = fileOperationGuard();
+    if (!current()) return;
+    if (!password && window.VO && await VO.elsewhere(file)) return;
+    if (!current()) return;
     opts = opts || {};
     const name = file.name || 'Book.xlsx';
     const ext = (name.split('.').pop() || '').toLowerCase();
     ui.busy(true, L.t('Opening {0}...', name));
     try {
       const bytes = new Uint8Array(await L.readAsArrayBuffer(file));
+      if (!current()) return;
       let w, type = 'xlsx';
       if ((opts.wizard || /^(csv|txt|tsv|prn)$/.test(ext)) && !(bytes[0] === 0x50 && bytes[1] === 0x4b) && !(bytes[0] === 0xd0 && bytes[1] === 0xcf)) {
         ui.busy(false);
@@ -181,6 +190,7 @@ export function installExcelxApplication(runtime: Window): void {
       } else {
         try { w = await L.xlsxRead.read(bytes, { password }); }
         catch (e) {
+          if (!current()) return;
           if (e.code === 'badpassword') {
             /* as Excel: say so and cancel the open; File ▸ Open again to retry */
             ui.busy(false);
@@ -190,21 +200,23 @@ export function installExcelxApplication(runtime: Window): void {
           if (e.code === 'password') {
             ui.busy(false);
             const pw = ui.password ? await ui.password(name) : await ui.prompt(L.t("'{0}' is protected.\n\nPassword:", name), '', 'Password');
-            if (pw == null) return;
+            if (pw == null || !current()) return;
             return A.openFile(file, pw, opts);
           }
           if (e.code === 'xls') { ui.busy(false); if (L.xls && L.xls.read) { w = await L.xls.read(bytes); type = 'xls'; } else throw Object.assign(new Error(L.t("'{0}' is a binary Excel 97–2003 workbook (.xls). Excelx opens .xlsx, .xlsm, .csv and XML Spreadsheet 2003 files. Open it in Excel or LibreOffice and save it as .xlsx first.", name)), { code: 'xls' }); }
           else throw e;
         }
+        if (!current()) return;
         type = w.ooxmlFormat || (w.macroEnabled ? 'xlsm' : 'xlsx');
         if (w.repaired) ui.toast('This file was damaged; Excelx repaired what it could.');
       }
+      if (!current()) return;
       A.prepare(w);
       const b = A.addBook(w, name, { type });
       if (password) b.password = password;
       if (window.VO && file.name) VO.opened(file, b);
       updateTitle();
-    } finally { ui.busy(false); }
+    } finally { busy(false); }
   };
   /** after loading: dependency graph, values that were never calculated, row heights */
   A.prepare = function (w) {
@@ -283,6 +295,8 @@ export function installExcelxApplication(runtime: Window): void {
    *  workbook's own file ('save') or what the Save dialog picked ('chosen'); without `how` there, an export that asks
    *  where. Whether it was written */
   A.saveAs = async function (type, name, how) {
+    const current = fileOperationGuard();
+    if (!current()) return false;
     if (window.VO && VO.reactHost && !type) { type = 'xlsx'; name = book().name.replace(/\.[^.]+$/, '') + '.xlsx'; how = 'react-save-as'; }
     const b = book();
     if (L.editor.active && !L.editor.commit()) return false;
@@ -295,7 +309,7 @@ export function installExcelxApplication(runtime: Window): void {
       if (type === 'csv' || type === 'txt') {
         if (w.sheets.length > 1) {
           const r = await (ui.busy(false), ui.msg(`The selected file type does not support workbooks that contain multiple sheets.\n\n• To save only the active sheet, click OK.\n• To save all sheets, save them individually using a different file name for each, or choose a file type that supports multiple sheets.`, { icon: 'warn', buttons: ['OK', 'Cancel'] }));
-          if (r !== 0) return false;
+          if (!current() || r !== 0) return false;
           ui.busy(true, 'Saving...');
         }
         blob = L.csv.write(w, sh(), type === 'csv' ? ',' : '\t');
@@ -304,16 +318,20 @@ export function installExcelxApplication(runtime: Window): void {
       else if (type === 'pdf') {
         ui.busy(false);
         const ok = await L.print.exportPDF();
+        if (!current()) return false;
         if (!ok && how === 'chosen') L.file.cancel();
         return !!ok;
       }
       else {
         blob = await L.xlsxWrite.write(w, { type, password: b.password });
       }
+      if (!current()) return false;
       ui.busy(false);
       const losses = L.opc.formats[type] ? await ui.compatibility(w, blob.dropped) : [];
+      if (!current()) return false;
       if (losses === null) { if (how === 'chosen') L.file.cancel(); return false; }
       const written = how === 'react-save-as' ? { result: await L.saveFileAs(name, blob) } : how ? await L.file.write(blob, how, { type, name }) : { result: await L.saveFile(name, blob) };
+      if (!current()) return false;
       if (written.name) name = written.name;   // as the Save dialog left it
       if (written.result === 'saved') {
         L.opc.acknowledge(w, losses);
@@ -331,8 +349,10 @@ export function installExcelxApplication(runtime: Window): void {
         return true;
       }
       return false;
-    } catch (e) { ui.busy(false); A.error(e); return false; }
-    finally { ui.busy(false); }
+    } catch (e) {
+      if (current()) { ui.busy(false); A.error(e); }
+      return false;
+    } finally { if (current()) ui.busy(false); }
   };
 
   /* ------------------------------------------------------------ undo */
@@ -843,8 +863,17 @@ export function installExcelxApplication(runtime: Window): void {
     const reactHost = !!(window.VO && window.VO.reactDirectHost && window.VO.reactDirectHost.root && window.VO.reactDirectHost.root.isConnected);
     bindNameBox(nb, reactHost);
     A.nameBoxInitialized = true;
+    L.addMountCleanup(() => {
+      removeNameBoxListeners();
+      nb = A.nameBox = null;
+      A.nameBoxInitialized = A.nameBoxReactOwned = false;
+      delete A.attachReactNameBox;
+      delete A.reactNameBoxFocus;
+      delete A.reactNameBoxKeyDown;
+      delete A.reactNameBoxOpenMenu;
+    });
     A.attachReactNameBox = (input) => {
-      if (!input?.isConnected) return () => {};
+      if (!nb || !input?.isConnected) return () => {};
       const previous = nb;
       bindNameBox(input, true);
       let attached = true;
@@ -1628,7 +1657,9 @@ export function installExcelxApplication(runtime: Window): void {
     L.bus.emit('app-ready');
     if (window.VO) VO.attach('excelx', {
       async open(f, o) {
+        const current = fileOperationGuard();
         await A.openFiles([f]);
+        if (!current()) return;
         /* an unsaved version: the changes are not saved yet, and a never-saved workbook still needs Save As */
         const b = book();
         /* a workbook a page made (desktop app): never saved */
@@ -1658,7 +1689,19 @@ export function installExcelxApplication(runtime: Window): void {
   A.mount = async function (host) {
     if (!L.createMountScope) throw new Error('Excelx requires the shared mount-scope runtime');
     const scope = L.createMountScope(host);
-    try { await A.init(); }
+    try {
+      // The editor module survives a route change; its workbook list must not.
+      L.addMountCleanup(() => {
+        for (const entry of A.books) entry.wb.undo.onChange = null;
+        A.books.length = 0;
+        A.cur = -1;
+        for (const id of Object.keys(TB)) delete TB[id];
+        sbMode = sbText = sbCalc = null;
+        sbInd = {};
+      });
+      L.clip.bindMount();
+      await A.init();
+    }
     catch (error) { scope.dispose(); throw error; }
     return () => scope.dispose();
   };

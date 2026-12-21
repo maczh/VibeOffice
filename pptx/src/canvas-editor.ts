@@ -22,6 +22,15 @@ export function installPptxEditor(runtime: Window): void {
   /* ---------- DOM ---------- */
   E.mount = function (container) {
     E.wrap = container;
+    L.addMountCleanup(() => {
+      E.cancelFreeform(false);
+      E._ffMove = E.reactEvents = E.tool = E.masterSlide = E.cellSel = null;
+      E.sel = [];
+      clickEdit = null;
+      E.wrap = E.scroller = E.canvas = E.host = E.gridEl = E.overlay = null;
+      E.empty = E.rulerH = E.rulerV = null;
+      E.surfaceOwnedByReact = false;
+    });
     const reactSurface = window.__VIBE_OFFICE_DIRECT_HOST__ && container.querySelector(':scope > .ed-scroll[data-react-owned="pptx-canvas-surface"]');
     if (reactSurface) {
       E.surfaceOwnedByReact = true;

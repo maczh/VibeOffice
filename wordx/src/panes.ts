@@ -27,6 +27,12 @@ export function installWordxPanes(runtime: Window): void {
   const isReactOwnedTaskPane = (id) => !!(window.VO?.reactDirectHost && reactOwnedTaskPanes.has(id));
   TP.mount = function (el) {
     TP.el = el;
+    L.addMountCleanup(() => {
+      TP.el = TP.back = TP.fwd = TP.home = TP.title = TP.body = TP.reactBody = null;
+      TP.stack.length = 0;
+      TP.pos = -1;
+      TP.current = null;
+    });
     TP.back = h('button', { class: 'tp-nav', type: 'button', 'aria-label': 'Back', 'data-tip': 'Back', html: L.icons.get('back') });
     TP.fwd = h('button', { class: 'tp-nav', type: 'button', 'aria-label': 'Forward', 'data-tip': 'Forward', html: L.icons.get('forward') });
     TP.home = h('button', { class: 'tp-nav', type: 'button', 'aria-label': 'Home', 'data-tip': 'Home', html: L.icons.get('home') });
@@ -56,8 +62,8 @@ export function installWordxPanes(runtime: Window): void {
   };
   TP.register = (p) => { TP.registry[p.id] = p; };
   TP.show = function (id) {
-    if (!TP.registry[id]) return;
-    if (L.$('#taskpane').hidden) A().toggleTask(true);
+    if (!TP.el || !TP.registry[id]) return;
+    if (TP.el.hidden) A().toggleTask(true);
     if (TP.stack[TP.pos] !== id) { TP.stack = TP.stack.slice(0, TP.pos + 1); TP.stack.push(id); TP.pos = TP.stack.length - 1; }
     TP.render();
   };
@@ -758,12 +764,17 @@ export function installWordxPanes(runtime: Window): void {
   const DM = (P.docmap = { collapsed: new Set() });
   DM.mount = function (el) {
     DM.el = el;
+    L.addMountCleanup(() => {
+      DM.el = null;
+      DM.collapsed.clear();
+    });
     if (window.__VIBE_OFFICE_DIRECT_HOST__) return;
     L.bus.on('doc-changed', L.debounce(() => { if (!el.hidden) (A().opts.thumbs ? P.thumbs.render() : DM.render()); }, 400));
     L.bus.on('sel', L.debounce(() => { if (!el.hidden && !A().opts.thumbs) DM.mark(); }, 120));
     L.bus.on('doc-loaded', () => { if (!el.hidden) DM.render(); });
   };
   P.reactDocMapCatalog = () => {
+    if (!doc()) return { thumbs: false, items: [], pages: [] };
     if (A().opts.thumbs) {
       const width = Math.max(60, (DM.el?.clientWidth || 100) - 40);
       return { thumbs: true, items: [], pages: LY.pages.map((page, index) => { const scale = width / page.el.offsetWidth; return { index, width, height: page.el.offsetHeight * scale, scale, source: page.el }; }) };

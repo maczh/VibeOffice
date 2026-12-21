@@ -2,11 +2,11 @@
 
 **What to build:** A React host can mount a typed VibeOffice editor package, and the Vite workspace can build the standalone and distributable package entry points.
 
-**Blocked by:** None (can start immediately).
+**Blocked by:** 00: Direct editor-engine mount foundation (complete).
 
-**Status:** in-progress
+**Status:** complete
 
-**Blocked by:** 00: Direct editor-engine mount foundation.
+**Package contract acceptance:** `npm run test:packed` installs four real npm tarballs offline outside the workspace. The host fixture compiles with strict TypeScript NodeNext in an ESM consumer without workspace paths or skipLibCheck. All editor frames render via public imports, all stylesheet exports resolve, and every runtime manifest script and external stylesheet exists. Workspace 47/47 and the packed consumer pass. Together with #00 sequential mount/dispose, these cover the seven criteria below. The static compatibility assets are still shipped; removing them and final delivery remain under #14 and #16–20, not claimed here.
 
 - [x] The workspace contains the requested Wordx, Excelx, and PPTX package boundaries plus one shared package.
 - [x] New React-facing APIs use strict TypeScript, explicit public types, and generated declaration files.

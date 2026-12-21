@@ -17,6 +17,7 @@ interface FormulaEditor {
   attachReactFormulaBar?(input: HTMLTextAreaElement): () => void;
 }
 interface FormulaRuntime {
+  APP_ID?: string;
   editor?: FormulaEditor;
   app?: {
     nameBoxInitialized?: boolean;
@@ -43,6 +44,8 @@ export function ExcelxFormulaBarLayer({ host }: { host: HTMLElement }) {
   const [multi, setMulti] = useState(false);
   useEffect(() => () => { if (valueFrame.current !== null) ownerWindow?.cancelAnimationFrame(valueFrame.current); }, [ownerWindow]);
   useEffect(() => {
+    // A previous editor can still own window.L while the new manifest loads.
+    if (runtime?.APP_ID !== 'excelx') return;
     let adapter: HTMLTextAreaElement | null = null;
     let adapters: HTMLElement[] = [];
     let ownedSlots: HTMLElement[] = [];
