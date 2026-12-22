@@ -6,7 +6,7 @@ import { createServer } from 'vite'
 const root = resolve(import.meta.dirname, '..')
 const servers = []
 try {
-  for (const [workspace, port] of [['rword', 5194], ['rplayground', 5195], ['rexcel', 5196]]) {
+  for (const [workspace, port] of [['rword', 5194], ['rplayground', 5195], ['rexcel', 5196], ['tests/lib', 5198]]) {
     const server = await createServer({
       root: resolve(root, workspace),
       server: { host: '127.0.0.1', port, strictPort: true, watch: null },

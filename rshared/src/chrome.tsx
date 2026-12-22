@@ -5,6 +5,7 @@ export interface ToolItem { id: string; label?: string; title?: string; icon?: R
 function MenuItems({ items, close }: { items: MenuItem[]; close: () => void }) { const [sub, setSub] = useState<string | null>(null); return <>{items.map((item, i) => item.sep ? <div className="vo-menu-sep" key={`sep-${i}`} /> : <div className="vo-menu-row" key={`${item.label}-${i}`} onMouseEnter={() => setSub(item.label)}><button disabled={item.disabled} role="menuitem" onMouseDown={(e) => { e.stopPropagation(); if (!item.sub?.length) { close(); void item.run?.() } }}>{item.checked ? '✓ ' : ''}{item.label}{item.key && <span className="vo-menu-key">{item.key}</span>}{item.sub?.length ? ' ▶' : ''}</button>{sub === item.label && item.sub?.length ? <div className="vo-menu-sub" role="menu"><MenuItems items={item.sub} close={close} /></div> : null}</div>)}</> }
 export function MenuBar({ menus }: { menus: MenuDef[] }) { const [open, setOpen] = useState<string | null>(null); useEffect(() => { const close = () => setOpen(null); document.addEventListener('mousedown', close); return () => document.removeEventListener('mousedown', close) }, []); return <nav className="vo-menubar" aria-label="Application menu">{menus.map((menu) => <div className="vo-menu" key={menu.label}><button onMouseDown={(e) => { e.stopPropagation(); setOpen(open === menu.label ? null : menu.label) }}>{menu.label}</button>{open === menu.label && <div className="vo-menu-pop" role="menu"><MenuItems items={menu.items} close={() => setOpen(null)} /></div>}</div>)}</nav> }
 const toolbarPaths: Record<string, string> = {
+  underline: 'M4 2v6a4 4 0 0 0 8 0V2M2 15h12',
   crop: 'M4 1v11h11M1 4h11v11M6 10l9-9',
   resetCrop: 'M3 6a6 6 0 1 1 0 5M3 2v4h4M7 5v5h5M5 7h5v5',
   brightnessUp: 'M5 2v2M1 7h1M5 10v2M8 7h1M3 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M12 9v6M9 12h6',
@@ -12,6 +13,11 @@ const toolbarPaths: Record<string, string> = {
   contrastUp: 'M5 2a4 4 0 1 0 0 8a4 4 0 1 0 0-8v8M3 4v4M12 9v6M9 12h6',
   contrastDown: 'M5 2a4 4 0 1 0 0 8a4 4 0 1 0 0-8v8M3 4v4M9 12h6',
   grayscale: 'M1 3h14v10H1zM3 3v10M5 3v10M8 3v10M12 3v10',
+  blackWhite: 'M1 3h14v10H1zM3 3v10M5 3v10M7 3v10',
+  duotone: 'M6 2a5 5 0 1 0 0 10a5 5 0 1 0 0-10M10 4a5 5 0 1 0 0 10a5 5 0 1 0 0-10M7 6v5M9 5v6',
+  customDuotone: 'M1 2h9v6H1zM5 8v6h9V8M12 4h4M14 2v4',
+  transparencyUp: 'M6 1Q1 7 1 10a5 5 0 0 0 7 4M6 1l4 6M12 9v6M9 12h6',
+  transparencyDown: 'M6 1Q1 7 1 10a5 5 0 0 0 7 4M6 1l4 6M9 12h6',
   resetCorrections: 'M3 6a6 6 0 1 1 0 5M3 2v4h4M6 10l2-2 2 2 2-1',
   rotatePicture: 'M3 7a5 5 0 1 1 1 5M3 3v4h4',
   flipH: 'M8 1v14M6 3v10H1zM10 3v10h5z',

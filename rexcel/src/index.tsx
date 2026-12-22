@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import {
   ContextMenu, Dialog, ErrorBoundary, MenuBar, OnlineDialog, Ribbon, StatusBar, Toolbar,
-  downloadBlob, fetchOnline, saveOnline, useDirtyGuard, useI18n,
+  FileSession, downloadBlob, fetchOnline, saveOnline, useDirtyGuard, useI18n,
   type MenuDef, type OfficeApi, type OfficeProps, type OpenInput, type SaveTarget, type Package,
 } from '@voffice/react-shared'
 import {
@@ -15,7 +15,6 @@ export type { OfficeApi, OfficeProps, OpenInput, SaveTarget }
 export interface RExcelProps extends OfficeProps {
   onReady?: () => void
   onChange?: (dirty: boolean) => void
-  onSave?: (blob: Blob, name: string) => void
   onError?: (error: Error) => void
 }
 
@@ -70,9 +69,12 @@ export const RExcel = forwardRef<OfficeApi, RExcelProps>(function RExcel(
   const cell = getCell(sheet, r, c)
   const cellStyle = wb.styles[cell?.s ?? 0]
   useDirtyGuard(dirty)
+  const [session] = useState(() => new FileSession())
   useEffect(() => { onChange?.(dirty) }, [dirty])
 
   function reset(book: Workbook, filename: string, input: OpenInput | null, original: Package | null, sheetParts: string[]) {
+    session.replace()
+    setBusy(false)
     source.current = input
     pkg.current = original
     parts.current = sheetParts
@@ -86,6 +88,7 @@ export const RExcel = forwardRef<OfficeApi, RExcelProps>(function RExcel(
   }
 
   async function open(input: OpenInput, requestedName?: string) {
+    const currentOpen = session.beginOpen()
     try {
       setBusy(true)
       const file = input instanceof Blob
@@ -94,33 +97,34 @@ export const RExcel = forwardRef<OfficeApi, RExcelProps>(function RExcel(
       const filename = requestedName ?? file.name
       if (/\.(csv|txt|tsv)$/i.test(filename)) {
         const book = parseCsv(await file.blob.text(), /\.csv$/i.test(filename) ? ',' : '\t')
+        if (!currentOpen()) return
         reset(book, filename.replace(/\.[^.]+$/, '.xlsx'), null, null, [])
       } else {
         const result = await readXlsx(new Uint8Array(await file.blob.arrayBuffer()))
+        if (!currentOpen()) return
         recalc(result.wb)
         reset(result.wb, filename, input, result.pkg, result.sheetParts)
       }
       onReady?.()
     } catch (error) {
+      if (!currentOpen()) return
       const failure = error instanceof Error ? error : new Error(String(error))
       setMessage(failure.message)
       onError?.(failure)
-    } finally { setBusy(false) }
+    } finally { if (currentOpen()) setBusy(false) }
   }
 
   const getBlob = () => writeXlsx(wb, { pkg: pkg.current ?? undefined, sheetParts: parts.current, format: name.split('.').pop()?.toLowerCase() })
   async function saveAs(requestedName = name) {
+    const currentSave = session.beginSave()
     const blob = await getBlob()
+    if (!currentSave()) return blob
     downloadBlob(blob, /\.[a-z0-9]+$/i.test(requestedName) ? requestedName : `${requestedName}.xlsx`)
     setSaved(wb.sheets)
     return blob
   }
   async function save() {
-    const target = source.current
-    const blob = await getBlob()
-    if (target && typeof target !== 'string' && target.kind && target.kind !== 'http') await saveOnline(target, blob, name)
-    else (onSave ?? downloadBlob)(blob, name)
-    setSaved(wb.sheets)
+    if (await session.save(readonly ? null : source.current, name, getBlob, onSave, onError)) setSaved(wb.sheets)
   }
   const newDocument = () => reset(newWorkbook(), 'Book1.xlsx', null, null, [])
   const confirmReplace = () => !dirty || window.confirm(t('Discard unsaved changes in {0}?', name))
@@ -218,19 +222,58 @@ export const RExcel = forwardRef<OfficeApi, RExcelProps>(function RExcel(
       setMessage(t('Cannot insert rows or columns without updating formula references.'))
     }
   }
-  function format(key: 'bold' | 'italic' | 'currency') {
+  function format(key: 'bold' | 'italic' | 'underline' | 'currency') {
+    if ((range.r2 - range.r1 + 1) * (range.c2 - range.c1 + 1) > 100000) {
+      setMessage(t('Select at most 100,000 cells to format at once.'))
+      return
+    }
     change((next, target) => {
-      const style = key === 'currency'
-        ? { ...cellStyle, numFmt: '$#,##0.00' }
-        : { ...cellStyle, font: { ...cellStyle?.font, [key]: !cellStyle?.font?.[key] } }
-      setCell(target, r, c, { ...cell, s: styleIndex(next, style) })
+      const styles = new Map<number, number>()
+      for (let row = range.r1; row <= range.r2; row++) {
+        for (let col = range.c1; col <= range.c2; col++) {
+          const original = getCell(target, row, col)
+          const index = original?.s ?? 0
+          let s = styles.get(index)
+          if (s === undefined) {
+            const base = wb.styles[index]
+            const style = key === 'currency'
+              ? { ...base, numFmt: '$#,##0.00' }
+              : { ...base, font: { ...base?.font, [key]: !cellStyle?.font?.[key] } }
+            s = styleIndex(next, style)
+            styles.set(index, s)
+          }
+          setCell(target, row, col, { ...original, s })
+        }
+      }
     })
   }
 
+  function calculateNow() {
+    const next = cloneWorkbook(wb)
+    recalc(next)
+    if (!dirty) setSaved(next.sheets)
+    setWorkbook(next)
+    setMessage('')
+  }
+  const calculations = [
+    { id: 'calcNow', label: t('Calculate Now'), run: calculateNow, disabled: busy },
+    { id: 'calcSheet', label: t('Calculate Sheet'), run: calculateNow, disabled: busy },
+  ]
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (busy || dialog || !(event.ctrlKey || event.metaKey)) return
+      if (busy || dialog || event.isComposing) return
+      if (event.key === 'F9' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault()
+        calculateNow()
+        return
+      }
+      if (!(event.ctrlKey || event.metaKey)) return
       const key = event.key.toLowerCase()
+      if (!event.altKey && !event.shiftKey && ['b', 'i', 'u'].includes(key)) {
+        event.preventDefault()
+        if (!locked) format(key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline')
+        return
+      }
       if (!['s', 'z', 'y', 'n', 'o'].includes(key)) return
       event.preventDefault()
       if (event.target instanceof HTMLInputElement) event.target.blur()
@@ -252,8 +295,9 @@ export const RExcel = forwardRef<OfficeApi, RExcelProps>(function RExcel(
   const formats = [
     { id: 'bold', label: t('Bold'), checked: cellStyle?.font?.bold, run: () => format('bold') },
     { id: 'italic', label: t('Italic'), checked: cellStyle?.font?.italic, run: () => format('italic') },
+    { id: 'underline', label: t('Underline'), checked: cellStyle?.font?.underline, run: () => format('underline') },
     { id: 'currency', label: t('Currency'), run: () => format('currency') },
-  ]
+  ].map(item => ({ ...item, disabled: !!locked }))
   const view = [
     { id: 'grid', label: t('Gridlines'), checked: showGrid, run: () => setShowGrid(!showGrid) },
     { id: 'in', label: t('Zoom In'), run: () => setZoom(Math.min(2, zoom + 0.1)) },
@@ -273,7 +317,8 @@ export const RExcel = forwardRef<OfficeApi, RExcelProps>(function RExcel(
     ] },
     { label: t('View'), items: view },
     { label: t('Insert'), items: inserts.map(item => ({ ...item, disabled: locked })) },
-    { label: t('Format'), items: formats.map(item => ({ ...item, disabled: locked })) },
+    { label: t('Format'), items: formats },
+    { label: t('Tools'), items: calculations },
     { label: t('Help'), items: [{ label: t('About Ledger'), run: about }] },
   ]
   const tools = [
@@ -291,7 +336,7 @@ export const RExcel = forwardRef<OfficeApi, RExcelProps>(function RExcel(
       event.target.value = ''
     }} />
     <MenuBar menus={menus} /><Toolbar items={tools} />
-    <Ribbon tabs={[{ id: 'home', label: t('Home'), items: [...tools, ...formats] }, { id: 'insert', label: t('Insert'), items: inserts }, { id: 'view', label: t('View'), items: view }]} />
+    <Ribbon tabs={[{ id: 'home', label: t('Home'), items: [...tools, ...formats] }, { id: 'insert', label: t('Insert'), items: inserts }, { id: 'view', label: t('View'), items: view }, { id: 'formulas', label: t('Formulas'), items: calculations }]} />
     <SheetGrid key={wb.active} wb={wb} cursor={cursor} select={select} readonly={locked} edit={edit} undo={undo} copy={copy} clear={clear}
       zoom={zoom} showGrid={showGrid} switchSheet={switchSheet} context={setContext} />
     <StatusBar>{busy ? t('Opening…') : message || `${sheet.name} · ${addr(r, c)} · ${cell?.v ?? ''}`}</StatusBar>

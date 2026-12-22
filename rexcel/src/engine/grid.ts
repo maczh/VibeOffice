@@ -2,6 +2,14 @@
 import { type Sheet, type Workbook, type Cell, addr, colName } from './model'
 import { formatValue } from './numfmt'
 
+function paintText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, size: number, underline?: boolean) {
+  ctx.fillText(text, x, y)
+  if (!underline) return
+  const width = ctx.measureText(text).width
+  const left = ctx.textAlign === 'right' ? x - width : ctx.textAlign === 'center' ? x - width / 2 : x
+  ctx.fillRect(left, Math.round(y + size * 0.45), width, Math.max(1, size / 16))
+}
+
 export const HDR_W = 46
 export const HDR_H = 22
 
@@ -110,7 +118,7 @@ export function drawGrid(canvas: HTMLCanvasElement, st: DrawState): void {
         else if (align === 'center') { tx = rect.x + rect.w / 2; ctx.textAlign = 'center' }
         ctx.save()
         ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.w, rect.h); ctx.clip()
-        ctx.fillText(text, tx, rect.y + rect.h / 2)
+        paintText(ctx, text, tx, rect.y + rect.h / 2, size, f?.underline)
         ctx.restore()
       }
     }
@@ -160,7 +168,7 @@ export function drawGrid(canvas: HTMLCanvasElement, st: DrawState): void {
         const pad = 3; let tx = x + pad; ctx.textAlign = 'left'
         if (align === 'right') { tx = x + rect.w - pad; ctx.textAlign = 'right' }
         else if (align === 'center') { tx = x + rect.w / 2; ctx.textAlign = 'center' }
-        ctx.save(); ctx.beginPath(); ctx.rect(x, y, rect.w, rect.h); ctx.clip(); ctx.fillText(text, tx, y + rect.h / 2); ctx.restore()
+        ctx.save(); ctx.beginPath(); ctx.rect(x, y, rect.w, rect.h); ctx.clip(); paintText(ctx, text, tx, y + rect.h / 2, size, f?.underline); ctx.restore()
       }
     }
     ctx.strokeStyle = hdrLine; ctx.lineWidth = 1 / st.zoom

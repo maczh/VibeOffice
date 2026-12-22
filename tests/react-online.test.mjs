@@ -3,6 +3,45 @@ import test from 'node:test'
 
 const shared = await import('@voffice/react-shared')
 
+test('FileSession serializes writes and drops queued saves after replacement', async () => {
+  const session = new shared.FileSession()
+  const writes = []
+  const first = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const save = name => session.save(null, name, async () => new Blob([name]), async blob => {
+    if (name === 'old') {
+      started.resolve()
+      await first.promise
+    }
+    writes.push(await blob.text())
+  })
+  const old = save('old')
+  await started.promise
+  const latest = save('latest')
+  await new Promise(setImmediate)
+  first.resolve()
+  assert.deepEqual(await Promise.all([old, latest]), [false, true])
+  assert.deepEqual(writes, ['old', 'latest'])
+  const blocked = Promise.withResolvers()
+  const pending = session.save(null, 'A', async () => new Blob(), () => blocked.promise)
+  await new Promise(setImmediate)
+  const queued = save('A2')
+  await new Promise(setImmediate)
+  session.replace()
+  blocked.resolve()
+  assert.deepEqual(await Promise.all([pending, queued, save('B')]), [false, false, true])
+  assert.deepEqual(writes, ['old', 'latest', 'B'])
+})
+
+test('GET-only presigned files save a local copy without writing the source', async () => {
+  const session = new shared.FileSession()
+  const saved = []
+  const result = await session.save({ kind: 'presigned', url: 'https://files.test/read' }, 'copy', async () => new Blob(),
+    (_, name) => { saved.push(name) }, error => assert.fail(error.message))
+  assert.equal(result, true)
+  assert.deepEqual(saved, ['copy'])
+})
+
 function response(body = '', init = {}) {
   return new Response(body, { status: 200, ...init })
 }

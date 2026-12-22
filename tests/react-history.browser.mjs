@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import test from 'node:test'
+import test, { beforeEach } from 'node:test'
 
+// A closing daemon can still own its socket when the next case starts.
+let session = 0
+beforeEach(() => { session++ })
 const browser = (...args) => execFileSync('agent-browser', args, {
-  env: { ...process.env, AGENT_BROWSER_SESSION: `rword-history-${process.pid}` },
+  env: { ...process.env, AGENT_BROWSER_SESSION: `rword-history-${process.pid}-${session}` },
   encoding: 'utf8', timeout: 20000,
 }).trim()
 const evaluate = script => JSON.parse(browser('eval', script))
@@ -17,7 +20,7 @@ function savedContent() {
     const text = p => p.runs.map(r => r.text || '').join('')
     const cell = doc.blocks.find(b => b.kind === 'tbl').rows[0][0]
     window.resetDownload()
-    return { first: doc.blocks.slice(0, 2).map(text), cell: cell.paras.map(text), fill: cell.fill, neighbor: doc.blocks.find(b => b.kind === 'p' && text(b).startsWith('A word processor'))?.runs }
+    return { heading: doc.blocks[0].pPr?.style, first: doc.blocks.slice(0, 2).map(text), cell: cell.paras.map(text), fill: cell.fill, neighbor: doc.blocks.find(b => b.kind === 'p' && text(b).startsWith('A word processor'))?.runs }
   })()`)
 }
 
@@ -34,6 +37,13 @@ test('RWord saves cell deletions and split/joined paragraphs without rewriting a
     getSelection().collapse(document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode(), 3)
   }; place('.pg-col td .p')`)
   const before = savedContent()
+  browser('eval', `place('.pg-col .p')`)
+  browser('click', '#tb-style + button')
+  browser('click', '.combo-list [role=menuitem]:nth-child(3)')
+  assert.equal(savedContent().heading, 'Heading2')
+  browser('press', 'Control+z')
+  assert.equal(savedContent().heading, before.heading)
+  browser('eval', `place('.pg-col td .p')`)
   assert.equal(before.cell[0], 'Feature')
   browser('press', 'Backspace')
   const shorter = savedContent()

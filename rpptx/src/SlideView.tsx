@@ -1,5 +1,5 @@
-import { useRef, useState, type PointerEvent } from 'react'
-import { emu, fontFamily, gradientCss, presetSvg, px, pictureBounds, pictureFilter, styledParagraph, type Presentation, type Shape } from './engine'
+import { useId, useRef, useState, type PointerEvent } from 'react'
+import { duotoneMatrix, stretchFrame, tilePattern, emu, fontFamily, gradientCss, presetSvg, px, pictureBounds, pictureFilter, displayParagraphs, paragraphStyle, runDecoration, tabFields, type Presentation, type Shape } from './engine'
 
 interface SlideViewProps {
   pres: Presentation
@@ -28,13 +28,19 @@ function color(value?: string) {
   return value && /^#[a-f\d]{6}$/i.test(value) ? value : null
 }
 
+function DuoFilter({ id, colors }: { id: string; colors: Shape['duotone'] }) {
+  return colors ? <defs><filter id={id} colorInterpolationFilters="sRGB"><feColorMatrix type="matrix" values={duotoneMatrix(colors)} /></filter></defs> : null
+}
+
 function ShapeContent({ shape }: { shape: Shape }) {
+  const filterId = useId()
   const w = Math.max(1, px(shape.w)), h = Math.max(1, px(shape.h))
   if (shape.raw) return <rect width={w} height={h} fill="none" stroke="currentColor" strokeDasharray="5 4" />
   if (shape.image?.url) {
     const bounds = pictureBounds(shape)
     return <svg width={w} height={h} overflow="hidden">
-      <image href={shape.image.url} style={{ filter: pictureFilter(shape) }} preserveAspectRatio="none"
+      <DuoFilter id={filterId} colors={shape.duotone} />
+      <image href={shape.image.url} style={{ filter: pictureFilter(shape, filterId) }} preserveAspectRatio="none"
         x={bounds.x * w} y={bounds.y * h} width={bounds.width * w} height={bounds.height * h}
         transform={`translate(${shape.flipH ? w : 0} ${shape.flipV ? h : 0}) scale(${shape.flipH ? -1 : 1} ${shape.flipV ? -1 : 1})`} />
     </svg>
@@ -42,17 +48,21 @@ function ShapeContent({ shape }: { shape: Shape }) {
   const geometry = presetSvg(shape.preset || 'rect', w, h, color(shape.fill?.color), color(shape.line?.color), (shape.line?.width ?? 1) * 4 / 3)
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${geometry}</svg>`
   return <>
-    <image width={w} height={h} href={`data:image/svg+xml,${encodeURIComponent(svg)}`} />
+    <image width={w} height={h} href={`data:image/svg+xml,${encodeURIComponent(svg)}`}
+      transform={`translate(${shape.flipH ? w : 0} ${shape.flipV ? h : 0}) scale(${shape.flipH ? -1 : 1} ${shape.flipV ? -1 : 1})`} />
     {shape.text && <foreignObject width={w} height={h}>
       <div style={{ padding: '4px 9px', color: '#000', font: '18pt/1.15 Calibri, Carlito, sans-serif', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-        {shape.text.map(styledParagraph).map((p, index) => <div key={index} style={{ textAlign: p.align, minHeight: '1em', paddingLeft: `${(p.lvl ?? 0) * 18}px` }}>
-          {p.bullet && '• '}
-          {p.runs.map((run, i) => <span key={i} style={{
-            color: color(run.rPr?.color) ?? 'inherit', fontFamily: fontFamily(run.rPr, run.text),
-            fontSize: run.rPr?.size ? `${run.rPr.size}pt` : undefined,
-            fontWeight: run.rPr?.bold ? 'bold' : undefined, fontStyle: run.rPr?.italic ? 'italic' : undefined,
-            textDecoration: run.rPr?.underline ? 'underline' : undefined,
-          }}>{run.text}</span>)}
+        {displayParagraphs(shape.text).map((p, index) => <div key={index} style={paragraphStyle(p)}>
+          {tabFields(p, w - 18).map((field, j) => {
+            const runs = field.runs.map((run, i) => <span key={i} style={{
+              color: color(run.rPr?.color) ?? 'inherit', fontFamily: fontFamily(run.rPr, run.text),
+              fontSize: run.rPr?.size ? `${run.rPr.size}pt` : undefined,
+              lineHeight: p.lnSpc?.unit === 'spcPts' ? 0 : undefined,
+              fontWeight: run.rPr?.bold ? 'bold' : undefined, fontStyle: run.rPr?.italic ? 'italic' : undefined,
+              textDecoration: runDecoration(run.rPr),
+            }}>{run.text}</span>)
+            return field.style ? <div key={j} style={field.style}>{!j && p.prefix}{runs}</div> : [p.prefix, ...runs]
+          })}
         </div>)}
       </div>
     </foreignObject>}
@@ -61,6 +71,12 @@ function ShapeContent({ shape }: { shape: Shape }) {
 
 export function SlideView({ pres, index, selected, select, move, resize }: SlideViewProps) {
   const slide = pres.slides[index]
+  const image = !slide.background && slide.backgroundImage
+  const backgroundBounds = image && pictureBounds(image)
+  const frame = stretchFrame(image ? image.stretch : undefined)
+  const frameWidth = px(pres.slideW) * frame.width, frameHeight = px(pres.slideH) * frame.height
+  const tileId = useId()
+  const pattern = image && image.tile && tilePattern(image.tile, pres)
   const [drag, setDrag] = useState<{ shape: Shape; startX: number; startY: number; x: number; y: number } | null>(null)
   const [resizeDrag, setResizeDrag] = useState<{ shape: Shape; startX: number; startY: number; bounds: Pick<Shape, 'x' | 'y' | 'w' | 'h'> } | null>(null)
   const resizeRef = useRef<typeof resizeDrag>(null)
@@ -75,7 +91,21 @@ export function SlideView({ pres, index, selected, select, move, resize }: Slide
     {!slide.background && slide.gradient && <foreignObject width="100%" height="100%">
       <div style={{ height: '100%', backgroundImage: gradientCss(slide.gradient, pres) }} />
     </foreignObject>}
-    {!slide.background && slide.backgroundImage && <image width="100%" height="100%" href={slide.backgroundImage.url} preserveAspectRatio="none" />}
+    {image && <DuoFilter id={`${tileId}-duo`} colors={image.duotone} />}
+    {image && backgroundBounds && <svg x={frame.x * px(pres.slideW)} y={frame.y * px(pres.slideH)} width={frameWidth} height={frameHeight} overflow="hidden" style={{ filter: pictureFilter(image, `${tileId}-duo`) }}>
+      {pattern && image.tile ? <>
+        <defs><pattern id={tileId} patternUnits="userSpaceOnUse" x={pattern.x} y={pattern.y} width={pattern.width} height={pattern.height}>
+          {pattern.transforms.map(transform => <g key={transform} transform={transform}>
+            <svg width={image.tile!.w} height={image.tile!.h} overflow="hidden">
+              <image href={image.url} x={`${backgroundBounds.x * 100}%`} y={`${backgroundBounds.y * 100}%`}
+                width={`${backgroundBounds.width * 100}%`} height={`${backgroundBounds.height * 100}%`} preserveAspectRatio="none" />
+            </svg>
+          </g>)}
+        </pattern></defs>
+        <rect width="100%" height="100%" fill={`url(#${tileId})`} />
+      </> : <image x={backgroundBounds.x * frameWidth} y={backgroundBounds.y * frameHeight}
+        width={backgroundBounds.width * frameWidth} height={backgroundBounds.height * frameHeight} href={image.url} preserveAspectRatio="none" />}
+    </svg>}
     {slide.shapes.map(shape => {
       const bounds = resizeDrag?.shape === shape ? resizeDrag.bounds : shape
       const x = px(drag?.shape === shape ? drag.x : bounds.x), y = px(drag?.shape === shape ? drag.y : bounds.y)

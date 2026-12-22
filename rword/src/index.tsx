@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react'
-import { ErrorBoundary, downloadBlob, fetchOnline, saveOnline, useDirtyGuard, type OfficeApi, type OfficeProps, type OpenInput, type SaveTarget } from '@voffice/react-shared'
+import { ErrorBoundary, FileSession, downloadBlob, fetchOnline, saveOnline, useDirtyGuard, type OfficeApi, type OfficeProps, type OpenInput, type SaveTarget } from '@voffice/react-shared'
 import type { Package } from '@voffice/react-shared'
 import {
   docText, emptyPara, htmlToText, imageRun, insertTable, newDoc, readMarkdown, renderBlock, resolveMarkers,
@@ -37,7 +37,7 @@ export { FormattingPanel, type FormattingPanelProps } from './components/Formatt
 export { CommandSurface, type CommandSurfaceProps } from './components/CommandSurface'
 
 export type { OfficeApi, OfficeProps, OpenInput, SaveTarget }
-export interface RWordProps extends OfficeProps { onReady?: () => void; onChange?: (dirty: boolean) => void; onSave?: (blob: Blob, name: string) => void; onError?: (error: Error) => void }
+export interface RWordProps extends OfficeProps { onReady?: () => void; onChange?: (dirty: boolean) => void; onError?: (error: Error) => void }
 
 type Pane = 'getting-started' | 'help' | 'new' | 'search' | 'styles' | 'reveal' | 'mailmerge' | 'menu'
 type Dialog = 'open' | 'save' | 'about' | 'find' | 'table' | 'wordcount' | 'font' | 'paragraph' | 'pagesetup' | 'zoom'
@@ -203,6 +203,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     else { prevViewRef.current = view; setPvZoomed(false); setView('preview') }
   }, [view])
   useDirtyGuard(dirty)
+  const [session] = useState(() => new FileSession())
 
   /* Keep the document model authoritative; the editing surface is rendered from it. */
   const commit = useCallback((options?: { mode?: 'reset' | 'restore'; label?: string; keepSurface?: boolean }) => {
@@ -227,6 +228,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   }, [mark])
 
   const open = useCallback(async (input: OpenInput, requestedName?: string): Promise<void> => {
+    const currentOpen = session.beginOpen()
     try {
       setBusy('Opening…')
       const file = input instanceof Blob
@@ -234,6 +236,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
         : await fetchOnline(typeof input === 'string' ? { kind: 'http', url: input } : input)
       const ext = file.name.split('.').pop()?.toLowerCase()
       const bytes = new Uint8Array(await file.blob.arrayBuffer())
+      if (!currentOpen()) return
       if (ext === 'md' || ext === 'markdown') {
         docRef.current = docFromMarkdown(readMarkdown(new TextDecoder().decode(bytes)).text)
         pkgRef.current = null
@@ -245,10 +248,13 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
         pkgRef.current = null
       } else {
         const result = await readDocx(bytes)
+        if (!currentOpen()) return
         docRef.current = result.doc
         pkgRef.current = result.pkg
         partRef.current = result.part
       }
+      session.replace()
+      setBusy('')
       sourceRef.current = input
       surfaceRefs.current = []
       setLayoutHeight(0)
@@ -257,9 +263,9 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
       commit({ mode: 'reset' })
       onReady?.()
     } catch (error) {
-      onError?.(error instanceof Error ? error : new Error(String(error)))
-    } finally { setBusy('') }
-  }, [commit, mark, onReady, onError])
+      if (currentOpen()) onError?.(error instanceof Error ? error : new Error(String(error)))
+    } finally { if (currentOpen()) setBusy('') }
+  }, [commit, session, onReady, onError])
 
   const getBlob = useCallback(async (): Promise<Blob> => {
     const format = docRef.current.format
@@ -270,27 +276,29 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   }, [name])
 
   const saveAs = useCallback(async (requestedName = name): Promise<Blob> => {
+    const currentSave = session.beginSave()
     const saving = snapshot.current
     const blob = await getBlob()
     const output = /\.[a-z0-9]+$/i.test(requestedName) ? requestedName : `${requestedName}.docx`
+    if (!currentSave()) return blob
     downloadBlob(blob, output)
     savedSnapshot.current = saving
     mark(snapshot.current !== saving)
     return blob
-  }, [getBlob, name, mark])
+  }, [getBlob, name, mark, session])
 
   const save = useCallback(async (): Promise<void> => {
     const saving = snapshot.current
-    const blob = await getBlob()
-    const source = sourceRef.current
-    if (source && typeof source !== 'string' && 'kind' in source && source.kind !== 'http') await saveOnline(source as SaveTarget, blob, name)
-    else if (onSave) onSave(blob, name)
-    else downloadBlob(blob, name)
+    if (!await session.save(readonly ? null : sourceRef.current, name, getBlob, onSave, onError)) return
     savedSnapshot.current = saving
     mark(snapshot.current !== saving)
-  }, [getBlob, name, onSave, mark])
+  }, [session, readonly, getBlob, name, onSave, onError, mark])
 
-  const newDocument = useCallback((welcome = false) => {
+  const confirmReplace = useCallback(() => snapshot.current === savedSnapshot.current || window.confirm(t('Discard unsaved changes in {0}?', name)), [name])
+  const newDocument = useCallback((welcome = false, confirmed = false) => {
+    if (!confirmed && !confirmReplace()) return false
+    session.replace()
+    setBusy('')
     docRef.current = welcome ? buildWelcomeDoc() : newDoc()
     surfaceRefs.current = []
     setLayoutHeight(0)
@@ -299,10 +307,11 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     sourceRef.current = null
     setName('Document.docx')
     commit({ mode: 'reset' })
-  }, [commit])
+    return true
+  }, [commit, session, confirmReplace])
 
   useImperativeHandle(ref, () => ({
-    open, newDocument: () => newDocument(), getBlob, save, saveAs, name, dirty,
+    open, newDocument: () => { newDocument(false, true) }, getBlob, save, saveAs, name, dirty,
     saveTo: async (target, requestedName) => saveOnline(target, await getBlob(), requestedName ?? name),
   }), [open, newDocument, getBlob, save, saveAs, name, dirty])
 
@@ -476,9 +485,13 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
 
   const menusRef = useRef<QMenu[]>([])
 
-  useEffect(() => { if (src) void open(src) }, [src]) // eslint-disable-line react-hooks/exhaustive-deps
+  const loaded = useRef<OpenInput | undefined>(undefined)
   useEffect(() => {
-    if (snapshot.current) return
+    if (src && src !== loaded.current) void open(src)
+    loaded.current = src
+  }, [src, open])
+  useEffect(() => {
+    if (snapshot.current || src) return
     newDocument(true)
     /* Quire fits the whole page into a narrow window before the first paint. */
     if (window.innerWidth < 820) setZoom(Math.max(0.4, (window.innerWidth - 40) / 816))
@@ -766,7 +779,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     keyboardHelp: () => { setPane('help'); setTaskPane(true) },
     about: () => setDialog('about'),
     mailMerge: () => { setPane('mailmerge'); setTaskPane(true) },
-    sample: () => { newDocument(true); flash('Welcome document opened.') },
+    sample: () => { if (newDocument(true)) flash('Welcome document opened.') },
     exitApp: () => { window.close(); flash(t('Close this window to exit.')) },
     sendMail: () => {
       const rows = docRef.current.merge?.rows || []
@@ -798,10 +811,17 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
       else if (value === 'Text Width') setZoom(Math.max(0.1, Math.min(1, contentW / (pageW - margin.left - margin.right))))
     },
     setStyle: (value?: string) => {
-      if (!value) return
+      if (!canEdit || !value) return
       setStyle(value)
-      const id = /^Heading([1-3])$/.exec(value)
-      runCommand(id ? 'styleH' + id[1] : value === 'Normal' ? 'styleNormal' : 'styleNormal')
+      const id = /^Heading\s?([1-3])$/i.exec(value)
+      if (id) runCommand('styleH' + id[1])
+      else if (value === 'Normal') runCommand('styleNormal')
+      else if (value === 'Title' || value === 'Subtitle') {
+        const para = activeLocation()?.para
+        if (!para) return
+        para.pPr = { ...para.pPr, style: value, outlineLvl: undefined }
+        commit({ label: t(value) })
+      }
     },
     setFont: (value?: string) => { if (!value) return; setFont(value); exec('fontName', value) },
     setSize: (value?: string) => { if (!value) return; setSize(value); exec('fontSize', value) },
@@ -1079,7 +1099,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     if (pane === 'styles') return <div className="tp-sec"><div className="tp-h">{t('Styles and Formatting')}</div>
       <div className="sf-list">
         {['Normal', 'Heading 1', 'Heading 2', 'Heading 3', 'Title', 'Subtitle'].map((s) =>
-          <button className={`sf-item${style === s ? ' on' : ''}`} key={s} onClick={() => { setStyle(s); exec('formatBlock', s) }}>
+          <button className={`sf-item${style === s ? ' on' : ''}`} key={s} onMouseDown={event => event.preventDefault()} onClick={() => A.setStyle(s)}>
             <span>{t(s)}</span><span>¶</span>
           </button>)}
       </div>
@@ -1131,7 +1151,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     <div className={`app${view === 'reading' ? ' reading' : ''}${view === 'preview' ? ' preview' : ''}`} aria-label={t('Quire word processor')}
       data-view={view} data-look="classic">
       <input ref={fileRef} id="rword-file" hidden type="file" accept=".docx,.docm,.dotx,.dotm,.md,.markdown,.html,.htm,.txt"
-        onChange={(e) => { const file = e.target.files?.[0]; if (file) void open(file); e.target.value = '' }} />
+        onChange={(e) => { const file = e.target.files?.[0]; if (file && confirmReplace()) void open(file); e.target.value = '' }} />
       <input ref={imageRef} id="rword-image" hidden type="file" accept="image/*"
         onChange={(e) => { const file = e.target.files?.[0]; if (file) void insertImage(file); e.target.value = '' }} />
       <input ref={csvRef} id="rword-csv" hidden type="file" accept=".csv,.tsv,text/csv"

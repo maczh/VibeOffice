@@ -19,6 +19,8 @@
 .vo-ribbon-tabs button { height: 23px; padding: 3px 10px; border: 1px solid transparent; border-radius: 0; }
 .vo-ribbon-tabs button.active { background: var(--surface, #fff); border-color: var(--tb-border, #8aa2c8); border-bottom-color: var(--surface, #fff); }
 .vo-ribbon-items { min-height: 26px; padding: 2px 5px; gap: 2px; }
+.vo-lectern .vo-ribbon-items { flex-wrap: wrap; }
+.vo-lectern .vo-ribbon-item { white-space: nowrap; }
 .vo-ribbon-items button { height: 22px; padding: 0 6px; border: 1px solid transparent; border-radius: 0; background: none; }
 .vo-editor { flex: 1; min-height: 0; padding: 14px 10px; overflow: auto; background: var(--canvas, #c9d6ee); }
 .vo-editor textarea { display: block; width: min(8.5in, 100%); min-height: calc(100vh - 190px); margin: 0 auto; padding: 1in; border: 0; border-radius: 0; box-shadow: 0 0 0 1px #4a4a4a, 3px 3px 0 1px #3c3c3c; background: #fff; color: #000; font: 16px/1.25 Calibri, Arial, sans-serif; resize: none; }

@@ -18,7 +18,62 @@ export type OpenInput = (File & { kind?: undefined }) | (Blob & { kind?: undefin
 export interface OnlineFile { blob: Blob; name: string }
 export interface WebDavEntry { name: string; href: string; isDir: boolean; size?: number; modified?: string }
 export interface OfficeApi { open(input: OpenInput, name?: string): Promise<void>; newDocument(): void; getBlob(): Promise<Blob>; save(): Promise<void>; saveAs(name?: string): Promise<Blob>; saveTo(target: SaveTarget, name?: string): Promise<void>; readonly name: string; readonly dirty: boolean }
-export interface OfficeProps { src?: OpenInput; fileName?: string; readonly?: boolean }
+export interface OfficeProps {
+  src?: OpenInput
+  fileName?: string
+  readonly?: boolean
+  onSave?: (blob: Blob, name: string) => void | boolean | Promise<void | boolean>
+}
+
+export class FileSession {
+  private opening = 0
+  private document = 0
+  private saving = 0
+  private writing = Promise.resolve()
+
+  beginOpen() {
+    const ticket = ++this.opening
+    return () => ticket === this.opening
+  }
+
+  replace() {
+    this.opening++
+    this.document++
+  }
+
+  beginSave() {
+    const ticket = ++this.saving
+    const document = this.document
+    return () => ticket === this.saving && document === this.document
+  }
+
+  async save(source: OpenInput | null, name: string, getBlob: () => Promise<Blob>, onSave: OfficeProps['onSave'], onError?: (error: Error) => void) {
+    const current = this.beginSave()
+    try {
+      const blob = await getBlob()
+      if (!current()) return false
+      const write = this.writing.then(async () => {
+        if (!current()) return false
+        if (source && typeof source !== 'string' && source.kind && source.kind !== 'http' &&
+            (source.kind !== 'presigned' || source.putUrl)) {
+          await saveOnline(source, blob, name)
+        } else if (onSave) {
+          if (await onSave(blob, name) === false) return false
+        } else downloadBlob(blob, name)
+        return true
+      })
+      this.writing = write.then(() => {}, () => {})
+      return await write && current()
+    } catch (error) {
+      if (current()) {
+        const failure = error instanceof Error ? error : new Error(String(error))
+        if (onError) onError(failure)
+        else window.alert(failure.message)
+      }
+      return false
+    }
+  }
+}
 export function nameFromUrl(url: string): string { try { return decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || 'document') } catch { return 'document' } }
 function headers(s: WebDavSource): Record<string,string> { if (s.token) return { Authorization: `Bearer ${s.token}` }; if (s.username != null) return { Authorization: `Basic ${btoa(unescape(encodeURIComponent(`${s.username}:${s.password ?? ''}`)))}` }; return {} }
 export async function fetchOnline(source: OnlineSource): Promise<OnlineFile> {
