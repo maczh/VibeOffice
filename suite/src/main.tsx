@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { initializeSharedRuntime } from '@vibeoffice/core';
+import { ThemeGallery } from './theme-gallery';
 import { AboutDialog, AppearanceFields, createUrlReadProvider, createWebDavProvider, OfficeDialog, saveLocalDocument, VibeOfficeProvider, useVibeOffice } from '@vibeoffice/core';
 import { createIndexedDbDraftStore } from '@vibeoffice/core';
 import type { LocalDocument, LocalDraft, RemoteFile, RemoteStorageProvider, SaveFileOperation } from '@vibeoffice/core';
@@ -33,6 +34,7 @@ const UI_TEXT = {
   recoverTitle: mark('Recover unsaved work'), recover: mark('Recover'), dismiss: mark('Dismiss'), savedAt: mark('Saved {0}'),
 };
 const draftStore = createIndexedDbDraftStore<Blob>();
+const pickerAccept = [...new Set(apps.flatMap(app => app.extensions))].map(ext => `.${ext}`).join(',');
 function appForName(name: string): Entry | undefined {
   const extension = name.split('.').pop()?.toLowerCase();
   return apps.find((candidate) => candidate.extensions.includes(extension || ''));
@@ -83,6 +85,14 @@ function ActiveEditor({ app, file, document, template, allowedRemoteOrigins, onS
 function Suite() {
   const office = useVibeOffice();
   const { translate } = office;
+  const [fontRevision, setFontRevision] = useState(0);
+  const [fontError, setFontError] = useState('');
+  useEffect(() => office.localFonts.subscribe(() => setFontRevision(value => value + 1)), [office.localFonts]);
+  const loadFonts = async () => {
+    setFontError('');
+    try { await office.localFonts.load(); }
+    catch (error) { setFontError(error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'SecurityError') ? translate('The fonts on this computer could not be listed: permission was not given.') : translate('The fonts on this computer could not be listed: {0}', error instanceof Error ? error.message : String(error))); }
+  };
   const [active, setActive] = useState<{ app: Entry; file?: File; document?: LocalDocument; template?: string } | null>(null);
   const initialTitle = useRef(document.title);
   const [recoverable, setRecoverable] = useState<LocalDraft<Blob>[]>([]);
@@ -154,11 +164,58 @@ function Suite() {
     setActive({ app: shortcutApp });
   }, []);
 
+  const [launchFiles, setLaunchFiles] = useState<FileSystemFileHandle[]>([]);
+  const [launchError, setLaunchError] = useState('');
+  useEffect(() => {
+    const queue = (window as Window & { launchQueue?: {
+      setConsumer(callback: (params: { files?: FileSystemFileHandle[] }) => void): void;
+    } }).launchQueue;
+    if (!queue) return;
+    queue.setConsumer(({ files }) => {
+      if (files?.length) setLaunchFiles(current => [...current, ...files]);
+    });
+    return () => queue.setConsumer(() => {});
+  }, []);
+
+  // The installed app can receive more files while a document is dirty. Only
+  // read the next handle after the user has completed the normal close flow.
+  const pending = launchFiles[0];
+  useEffect(() => {
+    if (!pending || active || appearanceOpen || aboutOpen || urlOpen || webDavOpen || launchError) return;
+    let cancelled = false;
+    const open = async () => {
+      try {
+        const file = await pending.getFile();
+        if (cancelled) return;
+        const app = appForName(file.name);
+        if (!app) throw new Error(translate(UI_TEXT.unsupported));
+        setActive({ app, document: { file, handle: pending } });
+      } catch (error) {
+        if (!cancelled) setLaunchError(translate(UI_TEXT.openError, error instanceof Error ? error.message : String(error)));
+      } finally {
+        if (!cancelled) setLaunchFiles(current => current.slice(1));
+      }
+    };
+    void open();
+    return () => { cancelled = true; };
+  }, [pending, active, appearanceOpen, aboutOpen, urlOpen, webDavOpen, launchError, translate]);
+
+  const [draggingFile, setDraggingFile] = useState(false);
+  const dragDepth = useRef(0);
+  const resetDrop = useCallback(() => { dragDepth.current = 0; setDraggingFile(false); }, []);
+  const dropBlocked = !!appearanceOpen || aboutOpen || urlOpen || webDavOpen;
+  useEffect(() => {
+    if (active || dropBlocked) resetDrop();
+  }, [active, dropBlocked, resetDrop]);
   const openFile = (file?: File) => {
     if (!file) return;
-    const ext = file.name.split('.').pop()?.toLowerCase();
-    const app = apps.find((candidate) => candidate.extensions.includes(ext || ''));
-    if (app) setActive({ app, file });
+    const app = appForName(file.name);
+    if (!app) {
+      setLaunchError(`${file.name}: ${translate(UI_TEXT.unsupported)}`);
+      return;
+    }
+    setLaunchError('');
+    setActive({ app, file });
   };
   const create = (app: Entry, template?: string) => setActive({ app, ...(template ? { template } : {}) });
   const askCredential = (label: string, secret: boolean) => new Promise<string | null>((resolve) => {
@@ -323,7 +380,26 @@ function Suite() {
     </main>;
   }
 
-  return <div className="suite-start">
+  return <div className="suite-start"
+    onDragEnter={event => {
+      if (!dropBlocked && event.dataTransfer.types.includes('Files')) {
+        dragDepth.current++;
+        setDraggingFile(true);
+      }
+    }}
+    onDragLeave={() => { if (--dragDepth.current <= 0) resetDrop(); }}
+    onDragOver={event => {
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = dropBlocked ? 'none' : 'copy';
+    }}
+    onDrop={event => {
+      resetDrop();
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      if (!dropBlocked) openFile(event.dataTransfer.files[0]);
+    }}>
+    {draggingFile && !dropBlocked && <div className="suite-drop" role="status">{translate('Drop to open')}</div>}
     <nav className="suite-side" aria-label={translate('Start')}>
       <div className="suite-brand"><img src="/icons/icon.svg" alt="" /><span><b translate="no">VibeOffice.work</b><small>{translate('Office suite in your browser')}</small></span></div>
       <div className="suite-actions">
@@ -349,9 +425,10 @@ function Suite() {
         <button type="button" onClick={() => setAppearanceOpen('themes')}><StartFooterIcon kind="themes" />{translate('Themes')}</button>
         <button type="button" onClick={() => setAboutOpen(true)}><StartFooterIcon kind="about" />{translate('About')}</button>
       </div>
-      <input ref={picker} type="file" hidden onChange={(event) => { const selected = event.currentTarget.files?.[0]; event.currentTarget.value = ''; openFile(selected); }} />
+      <input ref={picker} type="file" accept={pickerAccept} hidden onChange={(event) => { const selected = event.currentTarget.files?.[0]; event.currentTarget.value = ''; openFile(selected); }} />
     </nav>
     <main className="suite-main">
+      {launchError && <p className="suite-launch-error" role="alert">{launchError} <button type="button" onClick={() => setLaunchError('')}>{translate(UI_TEXT.dismiss)}</button></p>}
       <header className="suite-bar"><h1>{translate('Create File')}</h1><span className="suite-bar-spacer" />
         <button type="button" onClick={openUrl}>{translate(UI_TEXT.openUrl)}</button><button type="button" onClick={() => openWebDav()}>{translate(UI_TEXT.webdav)}</button>
       </header>
@@ -364,6 +441,16 @@ function Suite() {
     </main>
     {urlOpen && <OfficeDialog title={translate(UI_TEXT.openUrl)} className="credential" onRequestClose={() => setUrlOpen(false)}><form onSubmit={(event) => void submitUrl(event)}><label>{translate('URL')}<input autoFocus required type="url" aria-label={translate('URL')} value={urlValue} onChange={(event) => setUrlValue(event.currentTarget.value)} /></label><button type="button" onClick={() => setUrlOpen(false)}>{translate(UI_TEXT.cancel)}</button><button type="submit" disabled={urlBusy}>{translate('Open')}</button></form>{urlError && <p role="alert">{urlError}</p>}</OfficeDialog>}
     {appearanceOpen && <OfficeDialog title={translate(appearanceOpen === 'settings' ? 'Settings' : 'Themes')} className="credential suite-preferences" onRequestClose={() => setAppearanceOpen(null)}>
+      {appearanceOpen === 'themes' && <ThemeGallery />}
+      {appearanceOpen === 'settings' && <div className="suite-fonts">
+        <p>{office.localFonts.list().length ? translate('The Font boxes also list the {0} fonts installed on this computer.', office.localFonts.list().length) : translate('The Font boxes list the frequently used Office fonts and the document\'s own. They can also list the fonts installed on this computer, once you allow it.')}</p>
+        {office.localFonts.supported() ? <div className="suite-font-actions">
+          <button className="suite-font-load" type="button" onClick={() => void loadFonts()}>{office.localFonts.list().length ? translate('Reload fonts on this computer') : translate('Load fonts on this computer')}</button>
+          {!!office.localFonts.list().length && <button className="suite-font-forget" type="button" onClick={() => office.localFonts.forget()}>{translate('Forget the list')}</button>}
+        </div> : null}
+        {fontError && <p role="alert">{fontError}</p>}
+        <span hidden>{fontRevision}</span>
+      </div>}
       <AppearanceFields
         look={office.look}
         looks={appearanceOpen === 'themes' ? office.looks.map(({ id, name }) => ({ value: id, label: translate(name) })) : []}

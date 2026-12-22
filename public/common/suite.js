@@ -754,7 +754,11 @@
   /** the app opened a file (from any source) as doc */
   VO.opened = (file, doc) => {
     if (!current) return;
-    if (reactHost) return;
+    if (reactHost) {
+      const id = directHost.documentOpened?.(file, doc);
+      if (id && doc) reactDraftKeys.set(doc, id);
+      return;
+    }
     if (native) { thumbLater(); return; }   // the native side made its entry as it gave the window the file
     if (file.voDraft) { bind(doc, file.voDraft); return; }   // an unsaved version: keep its entry as it is
     VO.recent.put(current.app, file.name, file, true).then((key) => { if (key) bind(doc, key); thumbLater(key); }, (e) => console.warn('recent files:', e));

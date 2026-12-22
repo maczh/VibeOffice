@@ -781,7 +781,9 @@ function WordxStatusBar({ L }: { L: WordxRuntime }) {
   return <div className="react-wordx-statusbar" role="status" style={{ display: 'flex', flex: '1', minWidth: 0 }}>{cells.map((cell) => {
     const action = actions[cell.id];
     const handleKey = (event: KeyboardEvent<HTMLDivElement>) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate(cell.id); } };
-    const props = { className: `${cell.className} ${cell.id}`, 'data-tip': cell.tip || undefined, role: action ? 'button' : undefined, tabIndex: action ? 0 : undefined, onClick: cell.id === 'spell' ? () => activate(cell.id) : undefined, onDoubleClick: cell.id !== 'spell' && action ? () => activate(cell.id) : undefined, onKeyDown: action ? handleKey : undefined };
+    // The document canvas owns .pages and the dialog layout owns .col.
+    const cellClass = cell.id === 'pages' || cell.id === 'col' ? `sb-${cell.id}` : cell.id;
+    const props = { className: `${cell.className} ${cellClass}`, 'data-tip': cell.tip || undefined, role: action ? 'button' : undefined, tabIndex: action ? 0 : undefined, onClick: cell.id === 'spell' ? () => activate(cell.id) : undefined, onDoubleClick: cell.id !== 'spell' && action ? () => activate(cell.id) : undefined, onKeyDown: action ? handleKey : undefined };
     return cell.html ? <div key={cell.id} {...props}><SvgArtwork markup={cell.html} owner="wordx-task-content" /></div> : <div key={cell.id} {...props}>{cell.text}</div>;
   })}</div>;
 }
@@ -2041,10 +2043,14 @@ function AutoCorrectFormatDialogBody({ L }: { L: WordxRuntime }) {
 type AutoTextState={entries:Array<{name:string;text:string}>;selected:string;name:string;preview:string;autoComplete:boolean};
 function AutoTextDialogBody({ L }: { L: WordxRuntime }) {
   const adapter=L.dlg as (typeof L.dlg & {reactAutoTextCatalog?():AutoTextState;reactAutoTextSetName?(value:string):void;reactAutoTextAction?(action:string,value?:string):AutoTextState;reactAutoCorrectMainAction?(action:string,value?:any):unknown})|undefined;
-  const catalog=adapter?.reactAutoTextCatalog?.()||{entries:[],selected:'',name:'',preview:'',autoComplete:true};
-  const [state,setState]=useState<AutoTextState>(catalog),[name,setName]=useState(catalog.name);
+  const [state,setState] = useState<AutoTextState>(() => adapter?.reactAutoTextCatalog?.() || {entries:[],selected:'',name:'',preview:'',autoComplete:true});
+  const [name,setName] = useState(state.name);
+  const toggleAutoComplete = (enabled: boolean) => {
+    adapter?.reactAutoCorrectMainAction?.('option', {key:'autoComplete', enabled});
+    setState(previous => ({ ...previous, autoComplete: enabled }));
+  };
   const act=(action:string,value?:string)=>{const next=adapter?.reactAutoTextAction?.(action,value);if(next){setState(next);setName(next.name);}};
-  return <div className="col" id="react-wordx-autotext-body"><label><input type="checkbox" checked={catalog.autoComplete!==false} onChange={(event)=>adapter?.reactAutoCorrectMainAction?.('option',{key:'autoComplete',enabled:event.currentTarget.checked})}/>{tr(L,'Show AutoComplete suggestions')}</label><label htmlFor="react-wordx-autotext-name">{tr(L,'Enter AutoText entries here:')}</label><input id="react-wordx-autotext-name" value={name} onChange={(event)=>{const value=event.currentTarget.value;setName(value);adapter?.reactAutoTextSetName?.(value);}}/><select aria-label={tr(L,'AutoText entries')} size={7} value={state.selected} onChange={(event)=>act('select',event.currentTarget.value)}>{state.entries.map((entry)=><option key={entry.name} value={entry.name}>{entry.name}</option>)}</select><div className="cd-cap">{tr(L,'Preview')}</div><div className="tp-box" style={{minHeight:40,whiteSpace:'pre-wrap'}} translate="no">{state.preview}</div><div className="tp-btns"><button type="button" className="btn small" onClick={()=>act('add',name)}>{tr(L,'Add')}</button><button type="button" className="btn small" disabled={!state.selected} onClick={()=>act('delete',state.selected)}>{tr(L,'Delete')}</button><button type="button" className="btn small" disabled={!state.selected} onClick={()=>act('insert',state.selected)}>{tr(L,'Insert')}</button></div></div>;
+  return <div className="col" id="react-wordx-autotext-body"><label><input type="checkbox" checked={state.autoComplete!==false} onChange={event => toggleAutoComplete(event.currentTarget.checked)}/>{tr(L,'Show AutoComplete suggestions')}</label><label htmlFor="react-wordx-autotext-name">{tr(L,'Enter AutoText entries here:')}</label><input id="react-wordx-autotext-name" value={name} onChange={(event)=>{const value=event.currentTarget.value;setName(value);adapter?.reactAutoTextSetName?.(value);}}/><select aria-label={tr(L,'AutoText entries')} size={7} value={state.selected} onChange={(event)=>act('select',event.currentTarget.value)}>{state.entries.map((entry)=><option key={entry.name} value={entry.name}>{entry.name}</option>)}</select><div className="cd-cap">{tr(L,'Preview')}</div><div className="tp-box" style={{minHeight:40,whiteSpace:'pre-wrap'}} translate="no">{state.preview}</div><div className="tp-btns"><button type="button" className="btn small" onClick={()=>act('add',name)}>{tr(L,'Add')}</button><button type="button" className="btn small" disabled={!state.selected} onClick={()=>act('delete',state.selected)}>{tr(L,'Delete')}</button><button type="button" className="btn small" disabled={!state.selected} onClick={()=>act('insert',state.selected)}>{tr(L,'Insert')}</button></div></div>;
 }
 
 type FontState={font?:string;sz?:number;b?:boolean;i?:boolean;u?:string;uColor?:string;color?:string;strike?:boolean;dstrike?:boolean;vert?:string;shadow?:boolean;outline?:boolean;emboss?:boolean;imprint?:boolean;smallCaps?:boolean;caps?:boolean;hidden?:boolean;w?:number;spacing?:number;position?:number;kern?:number;effect?:string;tab:number;target:boolean;fonts:string[];sizes:string[];underlines:Array<[string,string]>;animations:Array<[string,string]>;effects:Array<[string,string]>;sample:string;caption:string;[key:string]:any};
@@ -2239,25 +2245,48 @@ function IndexTablesDialogBody({ L }: { L: WordxRuntime }) {
   </div>;
 }
 
-type LetterWizardState = { dates: Array<{ value: string; label: string }>; styles: Array<[string,string]>; salutations: string[]; closings: string[]; name: string; address: string };
+type LetterWizardState = { dates: Array<{ value: string; label: string }>; styles: Array<[string,string]>; salutations: string[]; closings: string[]; draft: LetterWizardDraft };
 type LetterWizardDraft = { date: boolean; datePic: string; style: string; recipient: string; delivery: string; salutation: string; reference: string; subject: string; cc: string; sender: string; returnAddress: string; closing: string; title: string; enclosures: number };
 function LetterWizardDialogBody({ L }: { L: WordxRuntime }) {
   const adapter=L.dlg as (typeof L.dlg & {reactLetterWizardCatalog?():LetterWizardState;reactLetterWizardSet?(value:Partial<LetterWizardDraft>):void})|undefined;
-  const catalog=adapter?.reactLetterWizardCatalog?.()||{dates:[],styles:[],salutations:['Dear '],closings:['Sincerely,'],name:'',address:''};
-  const [tab,setTab]=useState('format'),[date,setDate]=useState(true),[datePic,setDatePic]=useState(catalog.dates[0]?.value||'MMMM d, yyyy'),[style,setStyle]=useState('full');
-  const [recipient,setRecipient]=useState(''),[delivery,setDelivery]=useState(''),[salutation,setSalutation]=useState('Dear '),[reference,setReference]=useState(''),[subject,setSubject]=useState(''),[cc,setCc]=useState('');
-  const [sender,setSender]=useState(catalog.name),[returnAddress,setReturnAddress]=useState(catalog.address),[closing,setClosing]=useState('Sincerely,'),[title,setTitle]=useState(''),[enclosures,setEnclosures]=useState(0);
-  const update=(value:Partial<LetterWizardDraft>)=>adapter?.reactLetterWizardSet?.(value);
-  const tabs=[['format','Letter Format'],['recipient','Recipient Info'],['other','Other Elements'],['sender','Sender Info']] as const;
-  const tabKeyDown=(event:KeyboardEvent<HTMLButtonElement>,index:number)=>{
-    const next=event.key==='ArrowRight'?(index+1)%tabs.length:event.key==='ArrowLeft'?(index-1+tabs.length)%tabs.length:event.key==='Home'?0:event.key==='End'?tabs.length-1:-1;
-    if(next<0)return;const destination=tabs[next];if(!destination)return;event.preventDefault();setTab(destination[0]);event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  const [catalog] = useState(() => adapter?.reactLetterWizardCatalog?.());
+  const [draft, setDraft] = useState(catalog?.draft);
+  if (!catalog || !draft) return null;
+  const update = (value: Partial<LetterWizardDraft>) => {
+    setDraft(previous => previous && { ...previous, ...value });
+    adapter?.reactLetterWizardSet?.(value);
   };
-  return <div className="col" id="react-wordx-letter-wizard-body"><div className="tabs-head" role="tablist" aria-label={tr(L,'Letter wizard sections')}>{tabs.map(([name,label],index)=><button key={name} type="button" role="tab" aria-selected={tab===name} tabIndex={tab===name?0:-1} className={`tab${tab===name?' on':''}`} onClick={()=>setTab(name)} onKeyDown={(event)=>tabKeyDown(event,index)}>{tr(L,label)}</button>)}</div>
-    {tab==='format'&&<div className="col" role="tabpanel"><label><input id="react-wordx-letter-date" type="checkbox" checked={date} onChange={(event)=>{const value=event.currentTarget.checked;setDate(value);update({date:value});}}/>{tr(L,'Date line:')}</label><label>{tr(L,'Date format:')}<select id="react-wordx-letter-date-format" value={datePic} onChange={(event)=>{const value=event.currentTarget.value;setDatePic(value);update({datePic:value});}}>{catalog.dates.map((item)=><option key={item.value} value={item.value}>{item.label}</option>)}</select></label><label>{tr(L,'Page design / Letter style:')}<select id="react-wordx-letter-style" value={style} onChange={(event)=>{const value=event.currentTarget.value;setStyle(value);update({style:value});}}>{catalog.styles.map(([value,label])=><option key={value} value={value}>{tr(L,label)}</option>)}</select></label></div>}
-    {tab==='recipient'&&<div className="col" role="tabpanel"><label>{tr(L,"Recipient's name:")}<input id="react-wordx-letter-recipient" value={recipient} onChange={(event)=>{const value=event.currentTarget.value;setRecipient(value);update({recipient:value});}}/></label><label>{tr(L,'Delivery address:')}<textarea id="react-wordx-letter-delivery" rows={4} value={delivery} onChange={(event)=>{const value=event.currentTarget.value;setDelivery(value);update({delivery:value});}}/></label><label>{tr(L,'Salutation:')}<input id="react-wordx-letter-salutation" list="react-wordx-letter-salutations" value={salutation} onChange={(event)=>{const value=event.currentTarget.value;setSalutation(value);update({salutation:value});}}/><datalist id="react-wordx-letter-salutations">{catalog.salutations.map((value)=><option key={value} value={value}/>)}</datalist></label></div>}
-    {tab==='other'&&<div className="col" role="tabpanel"><label>{tr(L,'Reference line:')}<input id="react-wordx-letter-reference" placeholder={tr(L,'In reply to:')} value={reference} onChange={(event)=>{const value=event.currentTarget.value;setReference(value);update({reference:value});}}/></label><label>{tr(L,'Subject:')}<input id="react-wordx-letter-subject" value={subject} onChange={(event)=>{const value=event.currentTarget.value;setSubject(value);update({subject:value});}}/></label><label>{tr(L,'Courtesy copies (cc):')}<input id="react-wordx-letter-cc" value={cc} onChange={(event)=>{const value=event.currentTarget.value;setCc(value);update({cc:value});}}/></label></div>}
-    {tab==='sender'&&<div className="col" role="tabpanel"><label>{tr(L,"Sender's name:")}<input id="react-wordx-letter-sender" value={sender} onChange={(event)=>{const value=event.currentTarget.value;setSender(value);update({sender:value});}}/></label><label>{tr(L,'Return address:')}<textarea id="react-wordx-letter-return" rows={3} value={returnAddress} onChange={(event)=>{const value=event.currentTarget.value;setReturnAddress(value);update({returnAddress:value});}}/></label><label>{tr(L,'Complimentary closing:')}<input id="react-wordx-letter-closing" list="react-wordx-letter-closings" value={closing} onChange={(event)=>{const value=event.currentTarget.value;setClosing(value);update({closing:value});}}/><datalist id="react-wordx-letter-closings">{catalog.closings.map((value)=><option key={value} value={value}/>)}</datalist></label><label>{tr(L,'Job title:')}<input id="react-wordx-letter-title" value={title} onChange={(event)=>{const value=event.currentTarget.value;setTitle(value);update({title:value});}}/></label><label>{tr(L,'Enclosures:')}<input id="react-wordx-letter-enclosures" type="number" min={0} value={enclosures} onChange={(event)=>{const value=Number(event.currentTarget.value);setEnclosures(value);update({enclosures:value});}}/></label></div>}
+  const text = (key: Exclude<keyof LetterWizardDraft, 'date' | 'enclosures'>) => ({
+    value: draft[key],
+    onChange: (event: {currentTarget: {value: string}}) => update({ [key]: event.currentTarget.value }),
+  });
+  return <div className="col" id="react-wordx-letter-wizard-body">
+    <DialogTabs ariaLabel={tr(L, 'Letter wizard sections')} items={[
+      { label: tr(L,'Letter Format'), body: <div className="col">
+        <label><input id="react-wordx-letter-date" type="checkbox" checked={draft.date} onChange={event => update({date:event.currentTarget.checked})}/>{tr(L,'Date line:')}</label>
+        <label>{tr(L,'Date format:')}<select id="react-wordx-letter-date-format" {...text('datePic')}>{catalog.dates.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+        <label>{tr(L,'Page design / Letter style:')}<select id="react-wordx-letter-style" {...text('style')}>{catalog.styles.map(([value,label]) => <option key={value} value={value}>{tr(L,label)}</option>)}</select></label>
+      </div> },
+      { label: tr(L,'Recipient Info'), body: <div className="col">
+        <label>{tr(L,"Recipient's name:")}<input id="react-wordx-letter-recipient" {...text('recipient')}/></label>
+        <label>{tr(L,'Delivery address:')}<textarea id="react-wordx-letter-delivery" rows={4} {...text('delivery')}/></label>
+        <label>{tr(L,'Salutation:')}<input id="react-wordx-letter-salutation" list="react-wordx-letter-salutations" {...text('salutation')}/></label>
+        <datalist id="react-wordx-letter-salutations">{catalog.salutations.map(value => <option key={value} value={value}/>)}</datalist>
+      </div> },
+      { label: tr(L,'Other Elements'), body: <div className="col">
+        <label>{tr(L,'Reference line:')}<input id="react-wordx-letter-reference" placeholder={tr(L,'In reply to:')} {...text('reference')}/></label>
+        <label>{tr(L,'Subject:')}<input id="react-wordx-letter-subject" {...text('subject')}/></label>
+        <label>{tr(L,'Courtesy copies (cc):')}<input id="react-wordx-letter-cc" {...text('cc')}/></label>
+      </div> },
+      { label: tr(L,'Sender Info'), body: <div className="col">
+        <label>{tr(L,"Sender's name:")}<input id="react-wordx-letter-sender" {...text('sender')}/></label>
+        <label>{tr(L,'Return address:')}<textarea id="react-wordx-letter-return" rows={3} {...text('returnAddress')}/></label>
+        <label>{tr(L,'Complimentary closing:')}<input id="react-wordx-letter-closing" list="react-wordx-letter-closings" {...text('closing')}/></label>
+        <datalist id="react-wordx-letter-closings">{catalog.closings.map(value => <option key={value} value={value}/>)}</datalist>
+        <label>{tr(L,'Job title:')}<input id="react-wordx-letter-title" {...text('title')}/></label>
+        <label>{tr(L,'Enclosures:')}<input id="react-wordx-letter-enclosures" type="number" min={0} value={draft.enclosures} onChange={event => update({enclosures: Number(event.currentTarget.value)})}/></label>
+      </div> },
+    ]}/>
   </div>;
 }
 
@@ -2326,8 +2355,8 @@ function TemplatePickerDialogBody({ L }: { L: WordxRuntime }) {
 type OrganizerStyle = { id: string; name: string; builtin?: boolean };
 type OrganizerState = { mineName: string; otherName: string; mine: OrganizerStyle[]; theirs: OrganizerStyle[] };
 function OrganizerDialogBody({ L }: { L: WordxRuntime }) {
-  const adapter = L.dlg as (typeof L.dlg & { reactOrganizerCatalog?(): OrganizerState; reactOrganizerAction?(action: string, value?: { ids?: string[]; name?: string }): Promise<OrganizerState> | OrganizerState }) | undefined;
-  const [state, setState] = useState<OrganizerState>(adapter?.reactOrganizerCatalog?.() || { mineName: '', otherName: '', mine: [], theirs: [] });
+  const adapter = L.dlg as (typeof L.dlg & { reactOrganizerCatalog?(): OrganizerState; reactOrganizerAction?(action: string, value?: { ids?: string[]; name?: string }): Promise<OrganizerState | undefined> | OrganizerState }) | undefined;
+  const [state, setState] = useState<OrganizerState>(() => adapter?.reactOrganizerCatalog?.() || { mineName: '', otherName: '', mine: [], theirs: [] });
   const [mine, setMine] = useState<string[]>([]);
   const [theirs, setTheirs] = useState<string[]>([]);
   const [newName, setNewName] = useState('');
@@ -2342,7 +2371,7 @@ function OrganizerDialogBody({ L }: { L: WordxRuntime }) {
 
 type TemplatesState = { name: string; update: boolean };
 function TemplatesDialogBody({ L }: { L: WordxRuntime }) {
-  const adapter = L.dlg as (typeof L.dlg & { reactTemplatesCatalog?(): TemplatesState; reactTemplatesSet?(value: boolean): void; reactTemplatesAction?(action: string, value?: boolean): Promise<TemplatesState> | TemplatesState }) | undefined;
+  const adapter = L.dlg as (typeof L.dlg & { reactTemplatesCatalog?(): TemplatesState; reactTemplatesSet?(value: boolean): void; reactTemplatesAction?(action: string, value?: boolean): Promise<TemplatesState | undefined> | TemplatesState }) | undefined;
   const [state, setState] = useState<TemplatesState>(adapter?.reactTemplatesCatalog?.() || { name: 'Normal', update: false });
   const act = async (action: string, value?: boolean) => { const next = await adapter?.reactTemplatesAction?.(action, value); if (next) setState(next); };
   const setUpdate = (update: boolean) => {
@@ -3147,7 +3176,7 @@ function WordxTaskContentBody({ host }: { host: HTMLElement }) {
       if (nextBordersDialog !== bordersDialogTarget) { bordersDialogTarget = nextBordersDialog; setBordersDialogMount(bordersDialogTarget); }
       const nextTablePropsDialog = host.querySelector<HTMLElement>('#react-wordx-table-properties-root');
       if (nextTablePropsDialog !== tablePropsDialogTarget) { tablePropsDialogTarget = nextTablePropsDialog; setTablePropsDialogMount(tablePropsDialogTarget); }
-      const nextRulerCorner = host.querySelector<HTMLElement>('#rcorner');
+      const nextRulerCorner = host.querySelector<HTMLElement>('#rcorner') || host.ownerDocument.querySelector<HTMLElement>('#rcorner');
       if (nextRulerCorner !== rulerCornerTarget) { rulerCornerTarget = nextRulerCorner; setRulerCornerMount(rulerCornerTarget); }
       const nextRulerCanvas = host.querySelector<HTMLElement>('#react-wordx-ruler-canvas-root');
       if (nextRulerCanvas !== rulerCanvasTarget) { rulerCanvasTarget = nextRulerCanvas; setRulerCanvasMount(rulerCanvasTarget); }
@@ -3304,7 +3333,13 @@ function WordxTaskContentBody({ host }: { host: HTMLElement }) {
     const observer = hostMutationObserver(host, attach);
     observer.observe(host, { childList: true, subtree: true });
     attach();
-    return () => { observer.disconnect(); off?.(); target?.classList.remove('vibeoffice-react-owned'); target?.style.removeProperty('display'); restoreMap(); restoreReview(); readingRoot?.remove(); readingRoot = null; taskHeadRoot?.remove(); if (taskHeadTarget) taskHeadTarget.style.display = taskHeadLegacyDisplay; statusRoot?.remove(); hiddenStatusChildren.forEach((display, child) => { child.style.display = display; }); hiddenStatusChildren.clear(); };
+    // Some legacy layout surfaces are created by the engine after the first
+    // mutation batch and do not themselves mutate the task host. Keep a short
+    // bounded retry so React portals (notably the ruler corner selector) do not
+    // miss that late mount.
+    let retries = 0;
+    const retry = view?.setInterval(() => { if (++retries > 40 || (rulerCornerTarget && target)) { view.clearInterval(retry); return; } attach(); }, 50);
+    return () => { if (retry) view?.clearInterval(retry); observer.disconnect(); off?.(); target?.classList.remove('vibeoffice-react-owned'); target?.style.removeProperty('display'); restoreMap(); restoreReview(); readingRoot?.remove(); readingRoot = null; taskHeadRoot?.remove(); if (taskHeadTarget) taskHeadTarget.style.display = taskHeadLegacyDisplay; statusRoot?.remove(); hiddenStatusChildren.forEach((display, child) => { child.style.display = display; }); hiddenStatusChildren.clear(); };
   }, [host, L]);
   useLayoutEffect(() => {
     const body = host.querySelector<HTMLElement>('#taskpane > .tp-body');

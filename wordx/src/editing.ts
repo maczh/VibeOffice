@@ -290,7 +290,15 @@ export function installWordxEditing(runtime: Window): void {
     if (!s.rangeCount) return null;
     const rng = document.createRange();
     try { rng.setStart(s.focusNode, s.focusOffset); rng.collapse(true); } catch (e) { return null; }
-    return rng.getClientRects()[0] || null;
+    const rect = rng.getClientRects()[0];
+    if (rect) return rect;
+    // Chromium returns no collapsed range rect before an empty paragraph's filler.
+    // Measure the break itself without moving the browser selection or inserting text.
+    const filler = s.focusNode?.childNodes[s.focusOffset];
+    if (filler?.matches?.('br.fill') && LY.root?.contains(filler)) {
+      return filler.getClientRects()[0] || null;
+    }
+    return null;
   };
 
   /* ---------- editing primitives ---------- */

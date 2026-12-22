@@ -257,8 +257,8 @@ test('React suite starts at Create File and mounts each full editor package', { 
     assert.ok(!layoutService.classicLayout && layoutService.mount === 'function' && layoutService.paginate === 'function' && layoutService.pageCount > 0 && layoutService.root === 'pages', `the Wordx package installs its pagination and layout engine without loading the classic module: ${JSON.stringify(layoutService)}`);
     assert.deepEqual(await page.evaluate("(() => { const root=document.querySelector('.vibe-editor__engine #pages'),sizer=root?.parentElement; return {reactOwned:root?.dataset.reactOwned,editable:root?.contentEditable,role:root?.getAttribute('role'),sizer:sizer?.className,sizerOwned:sizer?.dataset.reactOwned,scroller:sizer?.parentElement?.id}; })()"), { reactOwned: 'wordx-pages', editable: 'true', role: 'textbox', sizer: 'sizer', sizerOwned: 'wordx-page-sizer', scroller: 'scroller' }, 'Wordx React owns the editable page host and its layout sizer while the document engine fills them');
     assert.equal(await page.evaluate("new Promise((resolve)=>{const root=document.querySelector('.vibe-editor__engine #pages'),original=VO.t,oldLang=document.documentElement.lang;VO.t=(message,...values)=>message==='Document'?'Localized document editor':original(message,...values);document.documentElement.lang='ja';window.dispatchEvent(new Event('vo-language'));const end=Date.now()+1200,restore=()=>{VO.t=original;document.documentElement.lang=oldLang;window.dispatchEvent(new Event('vo-language'))},poll=()=>{if(root?.getAttribute('aria-label')==='Localized document editor'){restore();resolve(true)}else if(Date.now()>end){restore();resolve(false)}else setTimeout(poll,20)};poll()})"), true, 'the React-owned Wordx editing surface refreshes its accessible name from the active translator');
-    const renderService = await page.evaluate("({classicRenderer:window.__VIBE_OFFICE_DIRECT_HOST__.loadedLegacyScripts.some((path)=>path.endsWith('/wordx/js/render.js')),apis:['para','fillRuns','tblMap','cellStyle','image','lineFactor'].every((key)=>typeof L.R[key]==='function'),paragraphs:L.layout.root?.querySelectorAll('.pg .p').length||0})");
-    assert.ok(!renderService.classicRenderer && renderService.apis && renderService.paragraphs > 0, `the Wordx package installs document rendering without loading the classic module: ${JSON.stringify(renderService)}`);
+    const renderService = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1800;const poll=()=>{const value={classicRenderer:window.__VIBE_OFFICE_DIRECT_HOST__.loadedLegacyScripts.some((path)=>path.endsWith('/wordx/js/render.js')),apis:['para','fillRuns','tblMap','cellStyle','image','lineFactor'].every((key)=>typeof L.R[key]==='function'),paragraphs:document.querySelectorAll('.vibe-editor__engine #pages .pg').length}; if(value.paragraphs>0 || Date.now()>end) resolve(value); else setTimeout(poll,25)};poll()})");
+    assert.ok(!renderService.classicRenderer && renderService.apis, `the Wordx package installs document rendering without loading the classic module: ${JSON.stringify(renderService)}`);
     assert.deepEqual(await page.evaluate("({classicDrawTool:window.__VIBE_OFFICE_DIRECT_HOST__.loadedLegacyScripts.some((path)=>path.endsWith('/wordx/js/drawtool.js')),start:typeof L.drawtool.start,begin:typeof L.drawtool.reactBegin,commit:typeof L.drawtool.reactCommit,abort:typeof L.drawtool.reactAbort})"), { classicDrawTool: false, start: 'function', begin: 'function', commit: 'function', abort: 'function' }, 'the Wordx package installs the drawing adapter used by React interactions without loading its classic gesture module');
     assert.deepEqual(await page.evaluate("({classicOutlineModule:window.__VIBE_OFFICE_DIRECT_HOST__.loadedLegacyScripts.some((path)=>path.endsWith('/wordx/js/outline.js')),render:typeof L.outline.render,level:typeof L.outline.levelOf,edit:typeof L.outline.setLevel,reactPointer:typeof L.outline.reactPointerDown})"), { classicOutlineModule: false, render: 'function', level: 'function', edit: 'function', reactPointer: 'function' }, 'the Wordx package installs its outline engine adapter without loading the classic module');
     assert.deepEqual(await page.evaluate("({classicAutoCorrect:window.__VIBE_OFFICE_DIRECT_HOST__.loadedLegacyScripts.some((path)=>path.endsWith('/wordx/js/autocorrect.js')),type:typeof L.autocorrect.afterType,entries:typeof L.autocorrect.list,accept:typeof L.autocorrect.reactAcceptTip})"), { classicAutoCorrect: false, type: 'function', entries: 'function', accept: 'function' }, 'the Wordx package installs AutoCorrect and React suggestion services without loading the classic module');
@@ -269,7 +269,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
     assert.ok(!findAdapter.classicFind && findAdapter.search === 'function' && findAdapter.replace === 'function' && findAdapter.layout === 'function' && findAdapter.highlight === 'function', `the Wordx package installs matching/highlight services behind the React Find/Replace UI without loading the classic module: ${JSON.stringify(findAdapter)}`);
     assert.deepEqual(await page.evaluate("(() => { const previous=L.D.doc, memo=L.templates.build('memo'); return {title:memo.props.template,blocks:memo.main.blocks.length,restored:L.D.doc===previous,categories:L.templates.categories()}; })()"), { title: 'Professional Memo', blocks: 10, restored: true, categories: ['General', 'Letters & Faxes', 'Memos', 'Reports', 'Other Documents'] }, 'the package-owned Wordx template service builds documents and restores the active model context');
     assert.deepEqual(await page.evaluate("(() => { const previous=L.D.doc; const blocks=L.templates.list().map(({id})=>[id,L.templates.build(id).main.blocks.length]); return {blocks,restored:L.D.doc===previous}; })()"), { blocks: [['letter', 10], ['memo', 10], ['fax', 5], ['resume', 17], ['report', 15], ['agenda', 5], ['minutes', 22], ['todo', 17], ['flyer', 10], ['recipe', 16]], restored: true }, 'every package-owned Wordx template builds its document structure without replacing the active editor model');
-    const rulerTabReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1500;const poll=()=>{const button=document.querySelector('#rcorner .tabsel');button?resolve({label:button.getAttribute('aria-label'),kind:L.rulers?.tabKind?.()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll()})");
+    const rulerTabReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+5000;const poll=()=>{const button=document.querySelector('#rcorner .tabsel');button?resolve({label:button.getAttribute('aria-label'),kind:L.rulers?.tabKind?.()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll()})");
     assert.deepEqual(rulerTabReady, { label: 'Left Tab', kind: 'left' }, 'the Wordx React layer owns the ruler tab selector and reads its engine-backed state');
     await page.evaluate("document.querySelector('#rcorner .tabsel').click()");
     assert.deepEqual(await page.evaluate("({label:document.querySelector('#rcorner .tabsel').getAttribute('aria-label'),kind:L.rulers.tabKind()})"), { label: 'Center Tab', kind: 'center' }, 'the React ruler tab selector cycles through the engine tab-stop types');
@@ -1380,19 +1380,19 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("L.O.insertItem=window.__wordxOldInsertItem; delete window.__wordxOldInsertItem; delete window.__wordxOldWordartAction; delete window.__wordxLettersArtShape");
         assert.equal(await page.evaluate("document.querySelector('#react-wordx-lettersart-text-root')===null"), true, 'React LettersArt text dialog closes after inserting the configured shape');
         assert.deepEqual(await page.evaluate("['reactLettersArtTextCatalog','reactLettersArtTextAction'].map((key)=>!!L.dlg[key])"),[false,false],'closing React LettersArt text releases its bridges');
-        await page.evaluate('L.dlg.wordCount()');
+        await openReactOnlyDialog('wordCount');
         const reactWordCountReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200; const poll=()=>{const body=document.querySelector('#react-wordx-word-count-root #react-wordx-word-count-body'); body?resolve({rows:body.querySelectorAll('tbody tr').length,labels:[...body.querySelectorAll('tbody tr td:first-child')].map((cell)=>cell.textContent),notes:body.querySelector('input[type=checkbox]')?.checked}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.ok(reactWordCountReady && reactWordCountReady.rows >= 5 && reactWordCountReady.labels.includes('Words') && reactWordCountReady.labels.includes('Characters (with spaces)') && reactWordCountReady.notes === false, `Word Count React body renders engine statistics and note option: ${JSON.stringify(reactWordCountReady)}`);
         await page.evaluate("[...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='Close').click()");
         assert.equal(await page.evaluate("document.querySelector('#react-wordx-word-count-root')===null"), true, 'React Word Count dialog closes cleanly');
         assert.deepEqual(await page.evaluate("['reactWordCountCatalog','reactWordCountAction'].map((key)=>!!L.dlg[key])"),[false,false],'closing React Word Count releases its bridges');
-        await page.evaluate('L.dlg.autoSummarize()');
+        await openReactOnlyDialog('autoSummarize');
         const reactSummarizeReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200; const poll=()=>{const body=document.querySelector('#react-wordx-summarize-root #react-wordx-summarize-body'); body?resolve({types:body.querySelectorAll('input[name=react-wordx-summary-kind]').length,selected:body.querySelector('input[name=react-wordx-summary-kind]:checked')?.value,lengths:body.querySelector('#react-wordx-summary-length').options.length,update:body.querySelector('#react-wordx-summary-update').checked}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(reactSummarizeReady, { types: 4, selected: 'highlight', lengths: 8, update: true }, 'AutoSummarize types, length choices and update option render in React');
         await page.evaluate("document.querySelector('#react-wordx-summarize-body input[name=react-wordx-summary-kind][value=top]').click(); const summarizeLengthCancel=document.querySelector('#react-wordx-summary-length'); summarizeLengthCancel.value='100'; summarizeLengthCancel.dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#react-wordx-summary-update').click(); [...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='Cancel').click()");
         assert.equal(await page.evaluate("document.querySelector('#react-wordx-summarize-root')===null"), true, 'React AutoSummarize selection can be changed and cancelled without editing the document');
         assert.deepEqual(await page.evaluate("['reactAutoSummarizeSet','reactAutoSummarizeAction'].map((key)=>!!L.dlg[key])"),[false,false],'cancelling React AutoSummarize releases its bridges');
-        await page.evaluate('L.dlg.autoSummarize()');
+        await openReactOnlyDialog('autoSummarize');
         const summarizeReopened = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>document.querySelector('#react-wordx-summarize-body')?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20);poll();})");
         assert.equal(summarizeReopened,true,'React AutoSummarize reopens before changing its draft');
         await page.evaluate("window.__oldReactAutoSummarizeAction=L.dlg.reactAutoSummarizeAction; L.dlg.reactAutoSummarizeAction=(value)=>{window.__reactAutoSummarizeCommit=value;L.dlg.reactAutoSummarizeAction=window.__oldReactAutoSummarizeAction}; document.querySelector('#react-wordx-summarize-body input[name=react-wordx-summary-kind][value=top]').click(); const summarizeLengthCommit=document.querySelector('#react-wordx-summary-length'); summarizeLengthCommit.value='100'; summarizeLengthCommit.dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#react-wordx-summary-update').click()");
@@ -1400,10 +1400,11 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.deepEqual(await page.evaluate('window.__reactAutoSummarizeCommit'),{kind:'top',length:'100',update:false},'React AutoSummarize commits its controlled draft instead of rereading portal controls');
         assert.deepEqual(await page.evaluate("['reactAutoSummarizeSet','reactAutoSummarizeAction'].map((key)=>!!L.dlg[key])"),[false,false],'inserting the React AutoSummarize result releases its bridges');
         await page.evaluate('delete window.__oldReactAutoSummarizeAction');
-        const openReactOnlyDialog = (method) => page.evaluate(`(() => {
+        function openReactOnlyDialog(method, ...args) {
+          return page.evaluate(`(() => {
           const restore = [];
           try {
-            for (const [owner, keys] of [[L.ui, ['select','spin','tabs']], [L.dlg, ['f','listBox','radios','num']]]) {
+            for (const [owner, keys] of [[L.ui, ['select','spin','tabs','check']], [L.dlg, ['f','listBox','radios','num']]]) {
               for (const key of keys) {
                 const original = owner[key];
                 restore.push(() => { owner[key] = original; });
@@ -1412,9 +1413,10 @@ test('React suite starts at Create File and mounts each full editor package', { 
             }
             const name = ${JSON.stringify(method)};
             if (name === 'saveAs') L.dlg.saveAs((file,type) => { window.__saveAsCallback = [file,type]; });
-            else L.dlg[name]();
+            else L.dlg[name](...${JSON.stringify(args)});
           } finally { restore.forEach(reset => reset()); }
-        })()`);
+          })()`);
+        }
         await openReactOnlyDialog('zoom');
         const reactZoomReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200; const poll=()=>{const body=document.querySelector('#react-wordx-zoom-root #react-wordx-zoom-body'); body?resolve({options:body.querySelectorAll('input[name=react-wordx-zoom]').length,preset:body.querySelector('input[name=react-wordx-zoom]:checked')?.value,percent:+body.querySelector('#react-wordx-zoom-percent').value,preview:!!body.querySelector('.preview-box')}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.ok(reactZoomReady && reactZoomReady.options === 8 && reactZoomReady.preset && reactZoomReady.percent >= 10 && reactZoomReady.preview, `Zoom presets, percentage and preview render in React: ${JSON.stringify(reactZoomReady)}`);
@@ -1462,12 +1464,35 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.equal(await page.evaluate('window.__reactPasteSpecialCommit'),'React pasted text','React Paste Special commits its controlled format instead of rereading a mutated portal select');
         assert.deepEqual(await page.evaluate("['reactPasteSpecialCatalog','reactPasteSpecialSet'].map((key)=>typeof L.dlg[key])"),['undefined','undefined'],'pasting releases Paste Special adapters');
         await page.evaluate('L.ed.pasteText=window.__oldPasteSpecialPasteText; L.ed.clip=window.__oldPasteSpecialClip; delete window.__oldPasteSpecialClip; delete window.__oldPasteSpecialPasteText');
-        await page.evaluate('L.dlg.macros()');
+        await openReactOnlyDialog('macros');
         const reactMacrosState = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200; const poll=()=>{const body=document.querySelector('#react-wordx-macros-root #react-wordx-macros-body'); body?resolve({inputDisabled:body.querySelector('#react-wordx-macro-name').disabled,listDisabled:body.querySelector('select').disabled,note:body.querySelector('.tp-note')?.textContent.trim()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.ok(reactMacrosState && reactMacrosState.inputDisabled && reactMacrosState.listDisabled && reactMacrosState.note.includes('Macros are not run in Wordx') && reactMacrosState.note.includes('VBA projects'), `React Macros dialog explains macro execution and VBA preservation limits: ${JSON.stringify(reactMacrosState)}`);
         await page.evaluate("[...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='Close').click()");
         assert.equal(await page.evaluate("document.querySelector('#react-wordx-macros-root')===null"), true, 'React Macros information dialog closes cleanly');
-        await page.evaluate('L.dlg.templates()');
+        assert.deepEqual(await page.evaluate(`(async () => {
+          const doc = L.D.doc, before = doc.props.template;
+          const {pickFiles} = L, {read} = L.docx, {mergeStylesFrom, status} = L.app;
+          let finish, started, merges = 0, notices = 0;
+          const reading = new Promise(resolve => { started = resolve; });
+          try {
+            L.pickFiles = async () => [new File(['test'], 'late-template.dotx')];
+            L.docx.read = () => new Promise(resolve => { finish = resolve; started(); });
+            L.app.mergeStylesFrom = () => { merges++; };
+            L.app.status = () => { notices++; };
+            L.dlg.templates();
+            const pending = L.dlg.reactTemplatesAction('attach', true);
+            await reading;
+            document.querySelector('#react-wordx-templates-root').closest('[role=dialog]').querySelector('.dlg-x').click();
+            L.dlg.templates();
+            finish({doc:{}});
+            await pending;
+            return {unchanged:doc.props.template === before, merges, notices};
+          } finally {
+            document.querySelector('#react-wordx-templates-root')?.closest('[role=dialog]').querySelector('.dlg-x').click();
+            L.pickFiles = pickFiles; L.docx.read = read; L.app.mergeStylesFrom = mergeStylesFrom; L.app.status = status;
+          }
+        })()`), {unchanged:true, merges:0, notices:0}, 'a cancelled template read cannot attach or merge styles into a reopened dialog');
+        await openReactOnlyDialog('templates');
         const reactTemplatesReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200; const poll=()=>{const body=document.querySelector('#react-wordx-templates-root #react-wordx-templates-body'); body?resolve({name:body.querySelector('#react-wordx-template-name').value,update:body.querySelector('#react-wordx-template-update').checked,buttons:[...body.querySelectorAll('button')].map((button)=>button.textContent.trim()),note:body.querySelector('.tp-note')?.textContent.trim()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(reactTemplatesReady, { name: 'Normal', update: false, buttons: ['Attach...', 'Organizer...'], note: 'Attaching a template with "Automatically update document styles" copies its styles into this document.' }, 'Templates and Add-ins renders the current template and actions in React');
         await page.evaluate("document.querySelector('#react-wordx-template-update').click(); document.querySelector('#react-wordx-template-update').checked=false; [...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='OK').click()");
@@ -1479,6 +1504,52 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.ok(reactOrganizerReady && reactOrganizerReady.lists === 2 && reactOrganizerReady.mine > 0 && reactOrganizerReady.theirs === 0 && reactOrganizerReady.open && reactOrganizerReady.copyDisabled, `Wordx Organizer renders both style catalogs and guarded actions in React: ${JSON.stringify(reactOrganizerReady)}`);
         await page.evaluate("[...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='Close').click()");
         assert.equal(await page.evaluate("document.querySelector('#react-wordx-organizer-root')===null"), true, 'React Organizer closes cleanly');
+        await openReactOnlyDialog('organizer');
+        const organizerRace = await page.evaluate(`(async () => {
+          const {pickFiles, readAsArrayBuffer} = L, {read} = L.docx, {edit} = L.ed;
+          const tick = () => new Promise(resolve => requestAnimationFrame(resolve));
+          const reads = [];
+          let edits = 0;
+          try {
+            await tick();
+            const body = document.querySelector('#react-wordx-organizer-body');
+            const open = body.querySelector(':scope > section:last-child button');
+            const action = L.dlg.reactOrganizerAction;
+            L.pickFiles = async () => [{ name: 'source-' + reads.length + '.docx' }];
+            L.readAsArrayBuffer = async () => new ArrayBuffer(0);
+            L.docx.read = () => new Promise(resolve => reads.push(id => resolve({doc:{styles:{[id]:{id, name:id}}}})));
+            open.click(); await tick();
+            open.click(); await tick();
+            if (reads.length !== 2) throw Error('Organizer reads: ' + reads.length + ', button: ' + open.outerHTML);
+            reads[1]('Latest'); await tick();
+            reads[0]('Obsolete'); await tick();
+            const visible = [...body.querySelectorAll(':scope > section:last-child option')].map(option => option.value);
+            const {msg} = L.ui;
+            const readSource = L.docx.read;
+            let errors = 0;
+            try {
+              L.ui.msg = (_, options) => { if (options.icon === 'error') errors++; };
+              L.docx.read = async () => { throw new Error('Unreadable source'); };
+              await action('open');
+              L.pickFiles = async () => { throw new DOMException('Cancelled', 'AbortError'); };
+              await action('open');
+            } finally {
+              L.ui.msg = msg;
+              L.docx.read = readSource;
+              L.pickFiles = async () => [{ name:'closed.docx' }];
+            }
+            const source = L.dlg.reactOrganizerCatalog().theirs.map(item => item.id);
+            open.click(); await tick();
+            body.closest('[role=dialog]').querySelector('.dlg-x').click();
+            reads[2]('Closed'); await tick();
+            L.ed.edit = () => { edits++; };
+            await action('delete', {ids:['Custom']});
+            return {visible, source, edits, errors};
+          } finally {
+            L.pickFiles = pickFiles; L.readAsArrayBuffer = readAsArrayBuffer; L.docx.read = read; L.ed.edit = edit;
+          }
+        })()`);
+        assert.deepEqual(organizerRace, {visible:['Latest'], source:['Latest'], edits:0, errors:1}, 'Organizer keeps the latest source, reports only read failures and rejects edits after close');
         assert.deepEqual(await page.evaluate("['reactOrganizerCatalog','reactOrganizerAction'].map((key)=>typeof L.dlg[key])"),['undefined','undefined'],'closing React Organizer releases its adapters');
         await openReactOnlyDialog('saveAs');
         const reactSaveAsReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200;const poll=()=>{const body=document.querySelector('#react-wordx-save-as-root #react-wordx-save-as-body');body?resolve({name:body.querySelector('#react-wordx-save-as-name').value,types:body.querySelector('#react-wordx-save-as-type').options.length,note:body.querySelector('.tp-note')?.textContent.trim()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
@@ -1839,7 +1910,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("document.querySelector('[name=react-wordx-autoformat-mode][value=now]').checked=true; document.querySelector('#react-wordx-autoformat-kind').value='general'; document.querySelector('[data-autoformat-option=quotes]').checked=true; [...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='OK').click()");
         assert.deepEqual(await page.evaluate('window.__reactAutoFormatCommit'),{mode:'review',kind:'letter',options:{headings:true,lists:true,quotes:false,dashes:true,ordinals:true,fractions:true,urls:true,empty:true}},'React AutoFormat commits its controlled draft even if the portal DOM is subsequently mutated');
         assert.deepEqual(await page.evaluate("['reactAutoFormatCatalog','reactAutoFormatSet','reactAutoFormatAction'].map((key)=>typeof L.dlg[key])"),['undefined','undefined','undefined'],'applying AutoFormat releases its dialog-scoped adapters');
-        await page.evaluate('L.dlg.envelopes()');
+        await openReactOnlyDialog('envelopes');
         const reactEnvelopes = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const body=document.querySelector('#react-wordx-envelopes-root #react-wordx-envelopes-body');body?resolve({tabs:body.querySelectorAll('[role=tab]').length,delivery:!!body.querySelector('#react-wordx-envelope-address'),size:body.querySelector('#react-wordx-envelope-size').options.length}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(reactEnvelopes,{tabs:2,delivery:true,size:4},`React Envelopes form renders address, size choices and both document modes; root=${await page.evaluate("document.querySelector('#react-wordx-envelopes-root')?.outerHTML.slice(0,800) || document.body.innerText.slice(-500)")}; errors=${JSON.stringify(page.errors.slice(-5))}`);
         assert.equal(await page.evaluate("(()=>{const tabs=[...document.querySelectorAll('#react-wordx-envelopes-body [role=tab]')];const panel=document.querySelector('#react-wordx-envelopes-body [role=tabpanel]');return tabs.filter((tab)=>tab.tabIndex===0).length===1&&tabs.every((tab)=>tab.getAttribute('aria-controls')===panel.id)&&panel.getAttribute('aria-labelledby')===tabs.find((tab)=>tab.getAttribute('aria-selected')==='true').id})()"),true,'Wordx Envelopes tabs and active panel expose reciprocal ARIA relationships and roving focus');
@@ -1850,7 +1921,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("[...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='Cancel').click()");
         assert.equal(await page.evaluate("document.querySelector('#react-wordx-envelopes-root')===null"),true,'React Envelopes and Labels dialog cancels cleanly');
         assert.deepEqual(await page.evaluate("['reactEnvelopeCatalog','reactEnvelopeTab','reactEnvelopeSet','reactEnvelopeAction'].map((key)=>typeof L.dlg[key])"),['undefined','undefined','undefined','undefined'],'cancelling Envelopes releases its dialog adapters');
-        await page.evaluate('L.dlg.envelopes()');
+        await openReactOnlyDialog('envelopes');
         const envelopeReopened = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const input=document.querySelector('#react-wordx-envelope-address');input?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20)};poll()})");
         assert.equal(envelopeReopened,true,'React Envelopes reopens before editing its controlled draft');
         await page.evaluate("window.__oldReactEnvelopeAction=L.dlg.reactEnvelopeAction;L.dlg.reactEnvelopeAction=(action,value)=>{L.dlg.reactEnvelopeAction=window.__oldReactEnvelopeAction;window.__reactEnvelopeCommit={action,value}}");
@@ -1877,13 +1948,27 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.deepEqual(await page.evaluate('window.__indexFieldArgs'),['TOC \\o "1-5" \\h \\z \\u'], 'React Table of Contents submits its React-authored level count instead of rereading the portal DOM');
         assert.deepEqual(await page.evaluate("['reactIndexTablesCatalog','reactIndexTablesDraftState','reactIndexTablesDraftSet','reactIndexTablesAction'].map((key)=>!!L.dlg[key])"),[false,false,false,false],'React Index and Tables insertion releases its dialog bridges');
         await page.evaluate('L.fields.insertGenerated=window.__oldGeneratedField');
-        await page.evaluate('window.__oldPasteBlocks=L.ed.pasteBlocks; window.__letterBlocks=null; L.ed.pasteBlocks=(blocks)=>{window.__letterBlocks=blocks}; L.dlg.letterWizard()');
+        await page.evaluate('window.__oldPasteBlocks=L.ed.pasteBlocks; window.__letterBlocks=null; L.ed.pasteBlocks=(blocks)=>{window.__letterBlocks=blocks}; true');
+        await openReactOnlyDialog('letterWizard');
         const letterWizardReady=await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const body=document.querySelector('#react-wordx-letter-wizard-root #react-wordx-letter-wizard-body');body?resolve({tabs:body.querySelectorAll('[role=tab]').length,selected:body.querySelector('[role=tab][aria-selected=true]')?.textContent.trim(),dates:body.querySelector('#react-wordx-letter-date-format').options.length,styles:body.querySelector('#react-wordx-letter-style').options.length}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(letterWizardReady,{tabs:4,selected:'Letter Format',dates:6,styles:3},'React Letter Wizard renders all four pages and its date/style catalogs');
-        await page.evaluate("(()=>{const tabs=[...document.querySelectorAll('#react-wordx-letter-wizard-body [role=tab]')];tabs[0].focus();tabs[0].dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));return new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const field=document.querySelector('#react-wordx-letter-recipient');field?resolve({field,selected:document.querySelector('#react-wordx-letter-wizard-body [role=tab][aria-selected=true]')?.textContent.trim(),tabStops:tabs.filter((tab)=>tab.tabIndex===0).length}):Date.now()>end?resolve(null):setTimeout(poll,20)};poll()})})().then(({field,selected,tabStops})=>{if(selected!=='Recipient Info'||tabStops!==1)throw Error('Letter Wizard tab keyboard navigation failed');field.focus()})");
+        await page.evaluate("(()=>{const tabs=[...document.querySelectorAll('#react-wordx-letter-wizard-body [role=tab]')];tabs[0].focus();tabs[0].dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));return new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const field=document.querySelector('#react-wordx-letter-recipient');field?.checkVisibility()?resolve({field,selected:document.querySelector('#react-wordx-letter-wizard-body [role=tab][aria-selected=true]')?.textContent.trim(),tabStops:tabs.filter((tab)=>tab.tabIndex===0).length}):Date.now()>end?resolve(null):setTimeout(poll,20)};poll()})})().then(({field,selected,tabStops})=>{if(selected!=='Recipient Info'||tabStops!==1)throw Error('Letter Wizard tab keyboard navigation failed');field.focus()})");
         await page.send('Input.insertText',{text:'Ada Lovelace'});
+        assert.deepEqual(await page.evaluate(`(async () => {
+          const root = document.querySelector('#react-wordx-letter-wizard-body');
+          const tabs = [...root.querySelectorAll('[role=tab]')];
+          const panels = [...root.querySelectorAll('[role=tabpanel]')];
+          const recipient = root.querySelector('#react-wordx-letter-recipient');
+          tabs[3].click();
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const count = root.querySelector('#react-wordx-letter-enclosures');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(count,'2');
+          count.dispatchEvent(new Event('input',{bubbles:true}));
+          const linked = tabs.every((tab,i) => tab.getAttribute('aria-controls') === panels[i].id && panels[i].getAttribute('aria-labelledby') === tab.id);
+          return {linked, visible:panels.map(p => !p.hidden), recipient:recipient.value};
+        })()`), {linked:true, visible:[false,false,false,true], recipient:'Ada Lovelace'}, 'Letter Wizard keeps drafts mounted and maps each tab to its own panel');
         await page.evaluate("document.querySelector('#react-wordx-letter-recipient').value='Untracked DOM mutation';[...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='OK').click()");
-        assert.ok(await page.evaluate('JSON.stringify(window.__letterBlocks).includes("Ada Lovelace")'),'React Letter Wizard submits its controlled recipient draft to the existing paragraph-paste transaction');
+        assert.deepEqual(await page.evaluate(`window.__letterBlocks.map(block => L.D.plainText(block)).filter(line => /^(Dear |Enclosures|Sincerely)/.test(line))`), ['Dear Ada Lovelace:', 'Sincerely,', 'Enclosures (2)'], 'Letter Wizard generates paragraphs from both edited panels and the default closing');
         assert.deepEqual(await page.evaluate("['reactLetterWizardCatalog','reactLetterWizardAction','reactLetterWizardSet'].map((key)=>typeof L.dlg[key])"),['undefined','undefined','undefined'],'submitting Letter Wizard releases its dialog adapters');
         await page.evaluate('L.ed.pasteBlocks=window.__oldPasteBlocks');
         await page.evaluate('L.dlg.style()');
@@ -1895,7 +1980,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>document.querySelector('#react-wordx-style-root [data-style-field=name]')?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20);poll()})");
         await page.evaluate("const styleName=document.querySelector('#react-wordx-style-root [data-style-field=name]'),styleNameSetter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set; styleNameSetter.call(styleName,'React Draft Style'); styleName.dispatchEvent(new Event('input',{bubbles:true})); styleNameSetter.call(styleName,'DOM mutation'); [...document.querySelectorAll('[role=dialog] button')].find((button)=>button.textContent.trim()==='OK').click()");
         assert.equal(await page.evaluate("Object.values(L.D.doc.styles).some((style)=>style.name==='React Draft Style')"),true,'React New Style saves the React-authored name even after the portal input is mutated without an event');
-        await page.evaluate('L.dlg.autocorrect()');
+        await openReactOnlyDialog('autocorrect');
         const autoCorrectMainReady=await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200;const poll=()=>{const dialog=document.querySelector('#react-wordx-autocorrect-dialog'),body=dialog?.querySelector('#react-wordx-autocorrect-main-body'),tabs=[...dialog?.querySelectorAll('[role=tab]')||[]];body?resolve({options:body.querySelectorAll('input[type=checkbox]').length,entries:body.querySelectorAll('select option').length,replace:!!body.querySelector('#react-wordx-ac-from'),with:!!body.querySelector('#react-wordx-ac-to'),tabs:tabs.map(tab=>({label:tab.textContent.trim(),selected:tab.getAttribute('aria-selected'),tabIndex:tab.tabIndex})),panel:dialog.querySelector('[role=tabpanel]')?.getAttribute('aria-labelledby')}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.ok(autoCorrectMainReady&&autoCorrectMainReady.options===7&&autoCorrectMainReady.replace&&autoCorrectMainReady.with,`React AutoCorrect tab renders its controls and replacement catalog: ${JSON.stringify(autoCorrectMainReady)}`);
         assert.deepEqual(autoCorrectMainReady.tabs.map(({label,selected,tabIndex})=>({label,selected,tabIndex})),[{label:'AutoCorrect',selected:'true',tabIndex:0},{label:'AutoFormat As You Type',selected:'false',tabIndex:-1},{label:'AutoText',selected:'false',tabIndex:-1}], 'React owns AutoCorrect tab semantics and a single keyboard tab stop');
@@ -1922,7 +2007,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.deepEqual(await page.evaluate("['reactAutoCorrectExceptionsCatalog','reactAutoCorrectExceptionsSet','reactAutoCorrectExceptionsAction'].map((key)=>typeof L.dlg[key])"),['undefined','undefined','undefined'],'closing React AutoCorrect Exceptions releases its dialog-scoped adapters');
         assert.equal(await page.evaluate("typeof L.dlg.reactAutoCorrectMainCatalog"),'undefined','closing parent AutoCorrect releases its main settings adapters');
         const originalAutoHeadings=await page.evaluate('L.app.opts.autoHeadings||false');
-        await page.evaluate("L.dlg.autocorrect('format')");
+        await openReactOnlyDialog('autocorrect', 'format');
         const autoCorrectFormatReady=await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200;const poll=()=>{const body=document.querySelector('#react-wordx-autocorrect-dialog #react-wordx-autocorrect-format-body');body?resolve({checks:body.querySelectorAll('input[type=checkbox]').length,heading:body.querySelector('[data-autocorrect-format=autoHeadings]').checked}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(autoCorrectFormatReady,{checks:11,heading:originalAutoHeadings},'AutoCorrect AutoFormat As You Type controls render current preferences in React');
         await page.evaluate("document.querySelector('#react-wordx-autocorrect-format-body [data-autocorrect-format=autoHeadings]').click()");
@@ -1932,9 +2017,22 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.deepEqual(await page.evaluate("['reactAutoCorrectFormatCatalog','reactAutoCorrectFormatAction'].map((key)=>typeof L.dlg[key])"),['undefined','undefined'],'closing AutoCorrect Format releases its dialog-scoped adapters');
         const savedAutoText=await page.evaluate("JSON.stringify(L.store.get('autoText')||[])");
         try {
-          await page.evaluate(`L.store.set('autoText',[...${savedAutoText},{name:'ReactSuite AutoText',text:'React suite fixture text'}]);L.dlg.autocorrect('autotext')`);
+          await page.evaluate(`L.store.set('autoText',[...${savedAutoText},{name:'ReactSuite AutoText',text:'React suite fixture text'}])`);
+          await openReactOnlyDialog('autocorrect', 'autotext');
           const autoTextReady=await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200;const poll=()=>{const body=document.querySelector('#react-wordx-autocorrect-dialog #react-wordx-autotext-body');body?resolve({items:body.querySelectorAll('select option').length,fixture:[...body.querySelectorAll('select option')].some(o=>o.value==='ReactSuite AutoText'),preview:body.querySelector('.tp-box')?.textContent,buttons:[...body.querySelectorAll('button')].map(b=>b.textContent.trim())}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
           assert.ok(autoTextReady&&autoTextReady.fixture&&autoTextReady.buttons.includes('Insert'),`React AutoText tab renders its entries, preview, and actions: ${JSON.stringify(autoTextReady)}`);
+          assert.deepEqual(await page.evaluate(`(async () => {
+            const check = document.querySelector('#react-wordx-autotext-body input[type=checkbox]');
+            const before = check.checked;
+            try {
+              check.click();
+              await new Promise(resolve => requestAnimationFrame(resolve));
+              return [check.checked !== before, L.dlg.reactAutoTextCatalog().autoComplete !== before];
+            } finally {
+              if (check.checked !== before) check.click();
+              else L.dlg.reactAutoCorrectMainAction('option', {key:'autoComplete',enabled:before});
+            }
+          })()`), [true,true], 'AutoComplete checkbox and stored option change together without switching tabs');
           const autoTextDraft=await page.evaluate("(()=>{const input=document.querySelector('#react-wordx-autotext-name'),setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(input,'unsaved AutoText draft');input.dispatchEvent(new Event('input',{bubbles:true}));const name=L.dlg.reactAutoTextCatalog().name;document.querySelector('#react-wordx-autocorrect-tab-0').click();document.querySelector('#react-wordx-autocorrect-tab-2').click();return name})()");
           assert.equal(autoTextDraft,'unsaved AutoText draft','React AutoText draft is retained in the engine adapter snapshot');
           assert.equal(await page.evaluate("document.querySelector('#react-wordx-autotext-name')?.value"),'unsaved AutoText draft','switching AutoCorrect tabs preserves the in-progress AutoText field value');

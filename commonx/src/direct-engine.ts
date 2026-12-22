@@ -114,21 +114,20 @@ function scopeSelector(selector: string): string {
   return `${root} ${selector}`;
 }
 
-function serializeScopedRules(rules: CSSRuleList): string {
-  return Array.from(rules).map((rule) => {
-    const styleRule = rule as CSSStyleRule;
-    if (typeof styleRule.selectorText === 'string') {
-      return `${splitSelectorList(styleRule.selectorText).map(scopeSelector).join(', ')} { ${styleRule.style.cssText} }`;
+// Mutate selectors only: serializing CSSStyleDeclaration loses var() shorthands
+// with partial overrides (e.g. border: 1px solid var(--line); border-bottom: 0).
+function scopeRules(rules: CSSRuleList): void {
+  for (const rule of Array.from(rules)) {
+    if (rule.type === CSSRule.STYLE_RULE) {
+      const style = rule as CSSStyleRule;
+      const original = style.selectorText;
+      const scoped = splitSelectorList(original).map(scopeSelector).join(', ');
+      style.selectorText = scoped;
+      if (scoped !== original && style.selectorText === original) throw new Error(`Cannot scope editor selector: ${original}`);
+    } else if (rule.type !== CSSRule.KEYFRAMES_RULE && 'cssRules' in rule) {
+      scopeRules((rule as CSSGroupingRule).cssRules);
     }
-    const cssText = rule.cssText;
-    if (/^@(?:-\w+-)?keyframes\b/i.test(cssText)) return cssText;
-    const grouping = rule as CSSGroupingRule;
-    if (grouping.cssRules) {
-      const brace = cssText.indexOf('{');
-      if (brace >= 0) return `${cssText.slice(0, brace).trim()} { ${serializeScopedRules(grouping.cssRules)} }`;
-    }
-    return cssText;
-  }).join('\n');
+  }
 }
 
 function scopedStylesheet(document: Document, source: string, sourceUrl: URL, media: string, root: HTMLElement): HTMLStyleElement {
@@ -139,17 +138,22 @@ function scopedStylesheet(document: Document, source: string, sourceUrl: URL, me
     if (!value || /^(?:data:|blob:|https?:|\/\/|#)/i.test(value)) return `url("${value}")`;
     return `url("${new URL(value, sourceUrl).href}")`;
   });
-  const parser = document.createElement('style');
-  parser.textContent = absoluteUrls;
-  root.appendChild(parser);
+  const output = document.createElement('style');
+  output.media = 'not all';
+  output.textContent = absoluteUrls;
+  root.appendChild(output);
   try {
-    const rules = parser.sheet?.cssRules;
-    if (!rules) throw new Error(`Could not parse editor stylesheet ${sourceUrl.pathname}`);
-    const output = document.createElement('style');
-    output.media = media || 'all';
-    output.textContent = serializeScopedRules(rules);
+    const sheet = output.sheet;
+    if (!sheet) throw new Error(`Could not parse editor stylesheet ${sourceUrl.pathname}`);
+    scopeRules(sheet.cssRules);
+    // Only activate this scoped sheet. A cloned style node reparses the original
+    // source, so its HTML media attribute must stay inert.
+    sheet.media.mediaText = media || 'all';
     return output;
-  } finally { parser.remove(); }
+  } catch (error) {
+    output.remove();
+    throw error;
+  }
 }
 
 /** Load editor styles and ordered classic modules, using either the legacy shell or a package-owned React shell. */
@@ -299,7 +303,6 @@ export async function mountLegacyEngineDocument(url: string | URL, { host, signa
         })
         : entry.css || '';
       const scoped = scopedStylesheet(document, css, stylesheetUrl, entry.media || '', root);
-      root.appendChild(scoped);
       styles.push(scoped);
     }
     if (signal.aborted || (preserveHostEngineNamespace && !ownsNamespace())) throw abortError();

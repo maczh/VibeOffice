@@ -11,7 +11,7 @@ export function ExcelxEngineShell() {
           <input id="namebox" aria-label={translate('Name Box')} autoComplete="off" spellCheck={false} />
           <div id="react-namebox" />
         </div>
-        <div className="fb-btns fb-react-btns" id="react-fbar-buttons" />
+        <div id="react-fbar-buttons" />
         <div className="fb-edit" id="fb-edit">
           <textarea className="fb-input" id="fbinput" rows={1} aria-label={translate('Formula Bar')} spellCheck={false} autoComplete="off" />
           <div id="react-fbar" />

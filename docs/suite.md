@@ -26,7 +26,13 @@ Over plain http (Plain http, below) a yellow bar above the view says the site is
 
 **Settings** (what applies to every app): UI size (the desktop app's zoom, 100–400 %; on the web, a pointer to the browser's own zoom: CSS zoom breaks the apps' hit-testing) and Fonts on this computer (load, reload or forget the list Local Font Access gave, where the browser has it). Per-app settings stay in each app's Tools ▸ Options.
 
- A file dropped anywhere on the page, picked with Open File… or passed by the operating system (installed app, `launchQueue`) goes to the app for its extension (`VO.appFor`); other files get a message in the bar.
+ A file dropped anywhere on the classic page, picked with Open File… or passed by the operating system (installed app, `launchQueue`) goes to the app for its extension (`VO.appFor`); other files get a message in the bar.
+
+In the React Start Center, Themes shows live previews of Classic, Paper and Paper 2016. Settings also exposes browser local-font access when `queryLocalFonts()` is available: loading asks for permission only on demand, stores sorted family names locally, and provides Forget/Reload controls. Permission denial stays in the dialog and never blocks document opening. Selecting a card or using the Look list changes the appearance immediately. Pending file launches wait for the Themes or Settings dialog to close.
+
+The React Start Center accepts a local file through Open File… or a drop on the sidebar or gallery. The picker filters by the editors’ supported extensions. As in the classic page, a drop opens the first file only. Unsupported formats show a dismissible error without leaving the Start Center.
+
+The React Start Center registers its own `launchQueue` consumer. System file handles wait in memory in delivery order and are read only when the Start Center is available. An active editor keeps its document until the normal close flow succeeds. Each opened document retains its original handle for local saves. An inaccessible or unsupported launch shows a dismissible error before the next queued file opens. The queue does not create a Recent Files list.
 
 Installed (display mode standalone) or in the desktop app, app pages open in a new window and the Start Center stays, as in LibreOffice (`VO.host.newWindow`); in a browser tab they open in the same tab (Back returns).
 

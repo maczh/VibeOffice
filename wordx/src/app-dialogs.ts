@@ -477,7 +477,7 @@ export function installWordxAppDialogs(runtime: Window): void {
     const nm = 'Document' + (++A().untitled);
     A().fileName = nm;
     A().fileType = 'docx';
-    doc().dirty = true;
+    D.markDirty(doc());
     A().updateTitle();
   };
 
@@ -488,10 +488,10 @@ export function installWordxAppDialogs(runtime: Window): void {
     const selOnly = E.sel && !E.collapsed();
     let includeNotes = !!L.store.get('wcNotes', false);
     const incl = direct ? null : ui.check('Include &footnotes and endnotes', includeNotes, () => { includeNotes = incl.input.checked; L.store.set('wcNotes', includeNotes); draw(); });
-    const tbl = h('table', { class: 'wc-table' });
+    const tbl = direct ? null : h('table', { class: 'wc-table' });
     let rows = [];
     const draw = () => {
-      L.clear(tbl);
+      if (tbl) L.clear(tbl);
       let paras;
       if (selOnly) { const [a, b] = E.range(); paras = D.parasBetween(d, a.p, b.p).map((p) => (p === a.p || p === b.p ? D.para(D.sliceRuns(p, p === a.p ? a.o : 0, p === b.p ? b.o : D.plen(p))) : p)); }
       else { paras = D.allParas(d); if (includeNotes) for (const k of ['fn', 'en']) for (const id in d[k]) D.walk(d[k][id], (b) => { if (b.t === 'p') paras.push(b); }); }
@@ -516,9 +516,9 @@ export function installWordxAppDialogs(runtime: Window): void {
   /* ================= AutoSummarize ================= */
   G.autoSummarize = function () {
     const direct = !!(window.VO && VO.reactDirectHost);
-    const kind = G.radios('as-k', [['highlight', '&Highlight key points'], ['top', '&Insert an executive summary or abstract at the top of the document'], ['new', '&Create a new document and put the summary there'], ['hide', 'Hide &everything but the summary without leaving the original document']], 'highlight');
-    const pct = ui.select([[10, '10 sentences'], [20, '20 sentences'], [100, '100 words or less'], [500, '500 words or less'], ['10%', '10%'], ['25%', '25%'], ['50%', '50%'], ['75%', '75%']], '25%', null, { id: 'as-pct' });
-    const upd = ui.check('&Update document statistics', true, null);
+    const kind = direct ? null : G.radios('as-k', [['highlight', '&Highlight key points'], ['top', '&Insert an executive summary or abstract at the top of the document'], ['new', '&Create a new document and put the summary there'], ['hide', 'Hide &everything but the summary without leaving the original document']], 'highlight');
+    const pct = direct ? null : ui.select([[10, '10 sentences'], [20, '20 sentences'], [100, '100 words or less'], [500, '500 words or less'], ['10%', '10%'], ['25%', '25%'], ['50%', '50%'], ['75%', '75%']], '25%', null, { id: 'as-pct' });
+    const upd = direct ? null : ui.check('&Update document statistics', true, null);
     const reactRoot = h('div', { id: 'react-wordx-summarize-root' });
     let draft = { kind: 'highlight', length: '25%', update: true };
     const draftSet = (value) => { draft = { kind: value.kind, length: value.length, update: !!value.update }; };
@@ -613,20 +613,15 @@ export function installWordxAppDialogs(runtime: Window): void {
     const direct = !!(window.VO && VO.reactDirectHost);
     const d = doc();
     let sel = E.sel && !E.collapsed() ? O.textRange(...E.range(), '\n') : '';
-    const addr = h('textarea', { rows: 5, id: 'el-addr', style: 'width:100%' });
-    addr.value = sel;
-    const ret = h('textarea', { rows: 4, id: 'el-ret', style: 'width:100%' });
-    ret.value = L.store.get('userAddress', '') || (L.store.get('userName', '') + '\n');
-    const omit = ui.check('&Omit', false, null);
-    const size = ui.select([['10', 'Size 10 (4 1/8 x 9 1/2 in)'], ['DL', 'DL (110 x 220 mm)'], ['C5', 'C5 (162 x 229 mm)'], ['Monarch', 'Monarch (3 7/8 x 7 1/2 in)']], '10', null, { id: 'el-size' });
-    const laddr = h('textarea', { rows: 5, id: 'el-laddr', style: 'width:100%' });
-    laddr.value = sel;
-    const lprod = ui.select(LABELS.map((x) => [x[0], x[1]]), '5160', null, { id: 'el-prod' });
-    const full = G.radios('el-full', [['full', '&Full page of the same label'], ['single', 'Single &label']], 'full');
-    const row = G.num(1, { min: 1, max: 30, id: 'el-row' }), colN = G.num(1, { min: 1, max: 4, id: 'el-col' });
+    const returnAddress = L.store.get('userAddress', '') || (L.store.get('userName', '') + '\n');
+    const current = captureEngineMount(window, L);
+    function printEnvelope(values) {
+      addEnvelope(values);
+      setTimeout(() => { if (current() && doc() === d) A().printPDF(); }, 100);
+    }
     let cur = tab === 'labels' ? 1 : 0;
     const reactRoot = h('div', { id: 'react-wordx-envelopes-root' });
-    const reactEnvelopeState = { tab: cur, selectedText: sel, address: sel, returnAddress: ret.value, omit: false, size: '10', labelAddress: sel, product: '5160', printMode: 'full', row: 1, column: 1 };
+    const reactEnvelopeState = { tab: cur, selectedText: sel, address: sel, returnAddress, omit: false, size: '10', labelAddress: sel, product: '5160', printMode: 'full', row: 1, column: 1 };
     G.reactEnvelopeCatalog = () => ({ ...reactEnvelopeState, products: LABELS.map(([id, name]) => ({ id, name })) });
     G.reactEnvelopeTab = (value) => { cur = value === 'labels' ? 1 : 0; reactEnvelopeState.tab = cur; };
     G.reactEnvelopeSet = (value) => { Object.assign(reactEnvelopeState, value); };
@@ -634,15 +629,39 @@ export function installWordxAppDialogs(runtime: Window): void {
       cur = value.tab === 'labels' ? 1 : 0;
       Object.assign(reactEnvelopeState, value, { tab: cur });
       if (action === 'add') { if (cur === 0) addEnvelope(value); else newLabels(value); }
-      else if (action === 'print') { if (cur === 0) { addEnvelope(value); setTimeout(() => A().printPDF(), 100); } else newLabels(value); }
+      else if (action === 'print') { if (cur === 0) printEnvelope(value); else newLabels(value); }
       return G.reactEnvelopeCatalog();
     };
     const envelopeCatalog = G.reactEnvelopeCatalog, envelopeTab = G.reactEnvelopeTab, envelopeSet = G.reactEnvelopeSet, envelopeAction = G.reactEnvelopeAction;
-    const tabs = ui.tabs([
+    let tabs, legacyValues;
+    if (!direct) {
+      const addr = h('textarea', { rows: 5, id: 'el-addr', style: 'width:100%' });
+      addr.value = sel;
+      const ret = h('textarea', { rows: 4, id: 'el-ret', style: 'width:100%' });
+      ret.value = returnAddress;
+      const omit = ui.check('&Omit', false, null);
+      const size = ui.select([['10', 'Size 10 (4 1/8 x 9 1/2 in)'], ['DL', 'DL (110 x 220 mm)'], ['C5', 'C5 (162 x 229 mm)'], ['Monarch', 'Monarch (3 7/8 x 7 1/2 in)']], '10', null, { id: 'el-size' });
+      const laddr = h('textarea', { rows: 5, id: 'el-laddr', style: 'width:100%' });
+      laddr.value = sel;
+      const lprod = ui.select(LABELS.map((x) => [x[0], x[1]]), '5160', null, { id: 'el-prod' });
+      const full = G.radios('el-full', [['full', '&Full page of the same label'], ['single', 'Single &label']], 'full');
+      const row = G.num(1, { min: 1, max: 30, id: 'el-row' }), colN = G.num(1, { min: 1, max: 4, id: 'el-col' });
+      legacyValues = () => ({ address: addr.value, returnAddress: ret.value, omit: omit.input.checked, size: size.value,
+        labelAddress: laddr.value, product: lprod.value, printMode: full.get(), row: row.get(), column: colN.get() });
+      tabs = ui.tabs([
       { label: '&Envelopes', body: h('div', { class: 'col' }, h('label', { for: 'el-addr', html: ui.ampHTML('&Delivery address:') }), addr, G.row(h('label', { for: 'el-ret', html: ui.ampHTML('&Return address:') }), omit), ret, G.f('Envelope si&ze:', size)), onShow: () => { cur = 0; } },
       { label: '&Labels', body: h('div', { class: 'col' }, h('label', { for: 'el-laddr', html: ui.ampHTML('&Address:') }), laddr, G.f('Label &product:', lprod), ui.group('Print', full, G.row(G.f('Ro&w:', row, 'narrow'), G.f('Colu&mn:', colN, 'narrow')))), onShow: () => { cur = 1; } },
-    ], cur);
-    ui.dialog({ title: 'Envelopes and Labels', width: 420, body: direct ? reactRoot : tabs, buttons: [{ label: '&Add to Document', primary: true, onClick: () => { if (direct) G.reactEnvelopeAction('add', envelopeValues()); else if (cur === 0) addEnvelope(); else newLabels(); } }, { label: cur === 0 ? '&Print (PDF)...' : 'New &Document', onClick: () => { if (direct) G.reactEnvelopeAction('print', envelopeValues()); else if (cur === 0) { addEnvelope(); setTimeout(() => A().printPDF(), 100); } else newLabels(); } }, { label: 'Cancel' }], onClose: () => {
+      ], cur);
+    }
+    const submit = (action) => {
+      if (!current() || doc() !== d) return;
+      if (direct) G.reactEnvelopeAction(action, envelopeValues());
+      else envelopeAction(action, { ...legacyValues(), tab: cur ? 'labels' : 'envelopes' });
+    };
+    ui.dialog({ title: 'Envelopes and Labels', width: 420, body: direct ? reactRoot : tabs, buttons: [
+      { label: '&Add to Document', primary: true, onClick: () => submit('add') },
+      { label: cur === 0 ? '&Print (PDF)...' : 'New &Document', onClick: () => submit('print') },
+      { label: 'Cancel' }], onClose: () => {
       if (G.reactEnvelopeCatalog === envelopeCatalog) delete G.reactEnvelopeCatalog;
       if (G.reactEnvelopeTab === envelopeTab) delete G.reactEnvelopeTab;
       if (G.reactEnvelopeSet === envelopeSet) delete G.reactEnvelopeSet;
@@ -650,7 +669,7 @@ export function installWordxAppDialogs(runtime: Window): void {
     } });
     function envelopeValues() { return { ...reactEnvelopeState, tab: reactEnvelopeState.tab === 1 ? 'labels' : 'envelopes' }; }
     function addEnvelope(values) {
-      const returnAddress = values ? values.returnAddress : ret.value, omitReturn = values ? values.omit : omit.input.checked, delivery = values ? values.address : addr.value, envelopeSize = values ? values.size : size.value;
+      const { returnAddress, omit: omitReturn, address: delivery, size: envelopeSize } = values;
       L.store.set('userAddress', returnAddress);
       const sz = { 10: [684, 297], DL: [623.6, 311.8], C5: [649.15, 459.2], Monarch: [540, 279] }[envelopeSize];
       E.edit('Add Envelope', () => {
@@ -668,9 +687,9 @@ export function installWordxAppDialogs(runtime: Window): void {
       });
     }
     function newLabels(values) {
-      const spec = LABELS.find((x) => x[0] === (values ? values.product : lprod.value));
+      const spec = LABELS.find((x) => x[0] === values.product);
       const [, , nc, nr, lw, lh, ml, mt, gap] = spec;
-      const text = values ? values.labelAddress : laddr.value;
+      const { labelAddress: text, printMode, row, column } = values;
       A().newDocument({ build: (nd) => {
         nd.sect.ml = ml; nd.sect.mr = 0; nd.sect.mt = mt; nd.sect.mb = 0; nd.sect.hdr = 0; nd.sect.ftr = 0;
         if (/A4/.test(spec[1])) { nd.sect.pgW = 595.3; nd.sect.pgH = 841.9; }
@@ -682,7 +701,7 @@ export function installWordxAppDialogs(runtime: Window): void {
           for (let c = 0; c < cols.length; c++) {
             const isGap = gap && c % 2 === 1;
             const lr = Math.floor(c / (gap ? 2 : 1));
-            const fill = !isGap && ((values ? values.printMode : full.get()) === 'full' || (r === (values ? values.row : row.get()) - 1 && lr === (values ? values.column : colN.get()) - 1));
+            const fill = !isGap && (printMode === 'full' || (r === row - 1 && lr === column - 1));
             const blocks = fill ? text.split('\n').map((ln) => D.para(ln ? [D.text(ln)] : [], { ind: { l: 5 }, sp: { b: 0, a: 0 } })) : [D.para()];
             cells.push(D.cell(blocks, { w: cols[c], vAlign: 'center' }));
           }
@@ -696,7 +715,38 @@ export function installWordxAppDialogs(runtime: Window): void {
   /* ================= Letter Wizard ================= */
   G.letterWizard = function () {
     const direct = !!(window.VO && VO.reactDirectHost);
-    const reactRoot = h('div', { id: 'react-wordx-letter-wizard-root' });
+    if (direct) {
+      const current = captureEngineMount(window, L);
+      const target = doc();
+      const today = new Date();
+      const dates = L.fields.DATE_PICTURES.slice(0, 6).map(value => ({ value, label: L.fields.formatDate(today, value) }));
+      let draft = {
+        date: true, datePic: dates[0]?.value || 'MMMM d, yyyy', style: 'full',
+        recipient: '', delivery: '', salutation: 'Dear ', reference: '', subject: '', cc: '',
+        sender: L.store.get('userName', ''), returnAddress: L.store.get('userAddress', ''),
+        closing: 'Sincerely,', title: '', enclosures: 0,
+      };
+      const catalog = () => ({
+        dates, styles: [['full', 'Full block'], ['modified', 'Modified block'], ['semi', 'Semi-block']],
+        salutations: ['Dear ', 'Dear Sir or Madam:', 'Ladies and Gentlemen:', 'To Whom It May Concern:'],
+        closings: L.autocorrect.AUTOTEXT.Closing, draft,
+      });
+      const live = () => current() && doc() === target && G.reactLetterWizardCatalog === catalog;
+      const set = value => { if (live()) draft = { ...draft, ...value }; };
+      const action = value => { if (live()) createLetter(value); };
+      G.reactLetterWizardCatalog = catalog;
+      G.reactLetterWizardSet = set;
+      G.reactLetterWizardAction = action;
+      ui.dialog({ title: 'Letter Wizard', width: 460, body: h('div', { id: 'react-wordx-letter-wizard-root' }),
+        buttons: [{ label: 'OK', primary: true, onClick: () => action(draft) }, { label: 'Cancel' }],
+        onClose: () => {
+          if (G.reactLetterWizardCatalog === catalog) delete G.reactLetterWizardCatalog;
+          if (G.reactLetterWizardAction === action) delete G.reactLetterWizardAction;
+          if (G.reactLetterWizardSet === set) delete G.reactLetterWizardSet;
+        },
+      });
+      return;
+    }
     const date = ui.check('&Date line:', true, null);
     const datePic = ui.select(L.fields.DATE_PICTURES.slice(0, 6).map((p) => [p, L.fields.formatDate(new Date(), p)]), 'MMMM d, yyyy', null, { id: 'lw-date', translate: 'no' });
     const style = ui.select([['full', 'Full block'], ['modified', 'Modified block'], ['semi', 'Semi-block']], 'full', null, { id: 'lw-style' });
@@ -720,18 +770,16 @@ export function installWordxAppDialogs(runtime: Window): void {
       { label: 'Other Elements', body: h('div', { class: 'col' }, G.f('Reference line:', refLine, 'wide'), G.f('Subject:', subj, 'wide'), G.f('Courtesy copies (cc):', cc, 'wide')) },
       { label: 'Sender Info', body: h('div', { class: 'col' }, G.f('Sender\'s name:', sname, 'wide'), h('label', { for: 'lw-sa', text: 'Return address:' }), saddr, cls, G.f('Complimentary closing:', closing, 'wide'), G.f('Job title:', title, 'wide'), G.f('Enclosures:', encl, 'wide')) },
     ]);
-    G.reactLetterWizardCatalog = () => ({ dates:L.fields.DATE_PICTURES.slice(0,6).map((value)=>({value,label:L.fields.formatDate(new Date(),value)})), styles:[['full','Full block'],['modified','Modified block'],['semi','Semi-block']], salutations:['Dear ','Dear Sir or Madam:','Ladies and Gentlemen:','To Whom It May Concern:'], closings:L.autocorrect.AUTOTEXT.Closing, name:L.store.get('userName',''), address:L.store.get('userAddress','') });
-    G.reactLetterWizardAction = (v) => createLetter(v);
-    let letterDraft = { date: date.input?.checked ?? true, datePic: datePic.value, style: style.value, recipient: rname.value, delivery: raddr.value, salutation: sal.value, reference: refLine.value, subject: subj.value, cc: cc.value, sender: sname.value, returnAddress: saddr.value, closing: closing.value, title: title.value, enclosures: encl.get() };
-    G.reactLetterWizardSet = (value) => { letterDraft = { ...letterDraft, ...value }; };
-    const letterCatalog = G.reactLetterWizardCatalog, letterAction = G.reactLetterWizardAction, letterSet = G.reactLetterWizardSet;
-    ui.dialog({ title: 'Letter Wizard', width: 460, body: direct ? reactRoot : tabs, buttons: [{ label: 'OK', primary: true, onClick: () => createLetter(direct ? letterDraft : null) }, { label: 'Cancel' }], onClose: () => {
-      if (G.reactLetterWizardCatalog === letterCatalog) delete G.reactLetterWizardCatalog;
-      if (G.reactLetterWizardAction === letterAction) delete G.reactLetterWizardAction;
-      if (G.reactLetterWizardSet === letterSet) delete G.reactLetterWizardSet;
-    } });
-    function createLetter(values) {
-      const recipient=values?values.recipient:rname.value, delivery=values?values.delivery:raddr.value, salutation=values?values.salutation:sal.value, reference=values?values.reference:refLine.value, subject=values?values.subject:subj.value, copies=values?values.cc:cc.value, sender=values?values.sender:sname.value, returnAddress=values?values.returnAddress:saddr.value, close=values?values.closing:closing.value, jobTitle=values?values.title:title.value, enclosureCount=values?values.enclosures:encl.get(), dateEnabled=values?values.date:date.input.checked, dateFormat=values?values.datePic:datePic.value, letterStyle=values?values.style:style.value;
+    ui.dialog({ title: 'Letter Wizard', width: 460, body: tabs, buttons: [
+      { label: 'OK', primary: true, onClick: () => createLetter({
+        date: date.input.checked, datePic: datePic.value, style: style.value,
+        recipient: rname.value, delivery: raddr.value, salutation: sal.value, reference: refLine.value,
+        subject: subj.value, cc: cc.value, sender: sname.value, returnAddress: saddr.value,
+        closing: closing.value, title: title.value, enclosures: encl.get(),
+      }) }, { label: 'Cancel' },
+    ] });
+    function createLetter({ recipient, delivery, salutation, reference, subject, cc: copies, sender, returnAddress,
+      closing: close, title: jobTitle, enclosures: enclosureCount, date: dateEnabled, datePic: dateFormat, style: letterStyle }) {
       L.store.set('userAddress', returnAddress);
       const indent = letterStyle === 'full' ? 0 : 252;
       const P = (t, o) => D.para(t ? [D.text(t)] : [], o || {});
@@ -757,30 +805,58 @@ export function installWordxAppDialogs(runtime: Window): void {
   /* ================= Macros, Templates & Organizer ================= */
   G.macros = function () {
     const direct = !!(window.VO && VO.reactDirectHost);
-    const lb = G.listBox([], null, { height: 140 });
+    const lb = direct ? null : G.listBox([], null, { height: 140 });
     const root = h('div', { id: 'react-wordx-macros-root' });
     ui.dialog({ title: 'Macros', width: 360, body: direct ? root : h('div', { class: 'col' }, h('label', { text: 'Macro name:' }), h('input', { type: 'text', style: 'width:100%', disabled: true }), lb, h('div', { class: 'tp-note', text: 'Macros are not run in Wordx. VBA projects in .docm files are kept when the document is saved as .docm by Word, but Wordx saves the document text only.' })), buttons: [{ label: 'Close', primary: true }] });
   };
+  // Style sources belong to one dialog and document. A later Open supersedes an earlier read.
+  function styleSourceReader(live) {
+    let generation = 0;
+    return async (accept, commit) => {
+      const request = ++generation;
+      const pending = () => live() && request === generation;
+      let file, source;
+      try {
+        [file] = await L.pickFiles(accept);
+        if (!pending() || !file) return false;
+        const bytes = await L.readAsArrayBuffer(file);
+        if (!pending()) return false;
+        source = await L.docx.read(bytes);
+      } catch (error) {
+        if (pending() && error?.name !== 'AbortError') {
+          ui.msg(L.t('The data source could not be opened. {0}', error?.message || ''), { icon: 'error' });
+        }
+        return false;
+      }
+      if (!pending()) return false;
+      commit(source.doc, file.name);
+      return true;
+    };
+  }
   G.templates = function () {
     const direct = !!(window.VO && VO.reactDirectHost);
     const d = doc();
-    const auto = ui.check('Automatically &update document styles', !!d.settings.attachedTemplateUpdate, null);
-    const name = h('input', { type: 'text', value: d.props.template || 'Normal', style: 'width:100%', readonly: true });
+    const auto = direct ? null : ui.check('Automatically &update document styles', !!d.settings.attachedTemplateUpdate, null);
+    const name = direct ? null : h('input', { type: 'text', value: d.props.template || 'Normal', style: 'width:100%', readonly: true });
     const reactRoot = h('div', { id: 'react-wordx-templates-root' });
     G.reactTemplatesCatalog = () => ({ name: d.props.template || 'Normal', update: !!d.settings.attachedTemplateUpdate });
     let updateDraft = !!d.settings.attachedTemplateUpdate;
     G.reactTemplatesSet = (value) => { updateDraft = !!value; };
+    const current = captureEngineMount(window, L);
+    const live = () => current() && doc() === d && G.reactTemplatesAction === templatesAction;
+    const attach = styleSourceReader(live);
     G.reactTemplatesAction = async (action, value) => {
+      if (!live()) return;
       if (action === 'attach') {
-        const f = (await L.pickFiles('.dotx,.dotm,.docx'))[0];
-        if (!f) return G.reactTemplatesCatalog();
-        const res = await L.docx.read(await L.readAsArrayBuffer(f));
-        d.props.template = f.name;
-        if (value) A().mergeStylesFrom(res.doc, true);
-        A().status(L.t('Template attached: {0}', f.name));
+        const attached = await attach('.dotx,.dotm,.docx', (source, filename) => {
+          d.props.template = filename;
+          if (value) A().mergeStylesFrom(source, true);
+          A().status(L.t('Template attached: {0}', filename));
+        });
+        if (!attached) return;
       } else if (action === 'organizer') G.organizer();
       else if (action === 'save') d.settings.attachedTemplateUpdate = value || undefined;
-      return G.reactTemplatesCatalog();
+      return live() ? templatesCatalog() : undefined;
     };
     const templatesCatalog = G.reactTemplatesCatalog, templatesSet = G.reactTemplatesSet, templatesAction = G.reactTemplatesAction;
     ui.dialog({ title: 'Templates and Add-ins', width: 400, body: direct ? reactRoot : h('div', { class: 'col' }, ui.group('Document template', name, auto, h('div', { class: 'tp-btns' }, ui.button('&Attach...', async () => { const f = (await L.pickFiles('.dotx,.dotm,.docx'))[0]; if (!f) return; const res = await L.docx.read(await L.readAsArrayBuffer(f)); d.props.template = f.name; name.value = f.name; if (auto.input.checked) A().mergeStylesFrom(res.doc, true); A().status(L.t('Template attached: {0}', f.name)); }, { class: 'btn small' }), ui.button('&Organizer...', () => G.organizer(), { class: 'btn small' }))), h('div', { class: 'tp-note', text: 'Attaching a template with "Automatically update document styles" copies its styles into this document.' })), buttons: [{ label: 'OK', primary: true, onClick: () => { d.settings.attachedTemplateUpdate = direct ? updateDraft : auto.input.checked; } }, { label: 'Cancel' }], onClose: () => {
@@ -794,12 +870,19 @@ export function installWordxAppDialogs(runtime: Window): void {
       const d = doc();
       let other = null, otherName = '';
       const catalog = () => ({ mineName: L.t('In {0}:', A().fileName), otherName: L.t('In {0}:', otherName || '(no file)'), mine: Object.keys(d.styles).sort().map((id) => ({ id, name: D.styleDisplayName(d.styles[id]), builtin: !!d.styles[id].builtin })), theirs: other ? Object.keys(other.styles).sort().map((id) => ({ id, name: D.styleDisplayName(other.styles[id]) })) : [] });
+      const current = captureEngineMount(window, L);
+      const live = () => current() && doc() === d && G.reactOrganizerAction === organizerAction;
+      const open = styleSourceReader(live);
       G.reactOrganizerCatalog = catalog;
       G.reactOrganizerAction = async (action, value) => {
+        if (!live()) return;
         const ids = Array.isArray(value?.ids) ? value.ids : [];
         if (action === 'open') {
-          const f = (await L.pickFiles('.docx,.dotx,.docm,.dotm'))[0];
-          if (f) { other = (await L.docx.read(await L.readAsArrayBuffer(f))).doc; otherName = f.name; }
+          const opened = await open('.docx,.dotx,.docm,.dotm', (source, filename) => {
+            other = source;
+            otherName = filename;
+          });
+          if (!opened || !live()) return;
         } else if (action === 'copy' && other) {
           for (const id of ids) if (other.styles[id]) E.edit('Copy Style', () => { D.touchKey(d, 'styles'); d.styles[id] = L.clone(other.styles[id]); D.stylesChanged(); return E.sel; });
         } else if (action === 'delete') {
@@ -833,11 +916,15 @@ export function installWordxAppDialogs(runtime: Window): void {
     const o = A().opts;
     const ac = L.autocorrect;
     const chk = (k, l, def) => ui.check(l, o[k] !== undefined ? o[k] !== false : def !== false, (v) => { o[k] = v; A().saveOpts(); });
-    const from = h('input', { type: 'text', id: 'ac-from', style: 'width:110px' }), to = h('input', { type: 'text', id: 'ac-to', style: 'flex:1;min-width:0' });
-    const list = G.listBox([], null, { height: 150, translate: 'no', onChange: (v) => { from.value = v; to.value = ac.list().get(v) || ''; } });
-    const fill = () => { const m = ac.list(); list.setItems(Array.from(m.keys()).sort((a, b) => a.localeCompare(b)).map((k) => ({ value: k, label: `${k}  →  ${m.get(k)}` }))); };
-    fill();
-    from.addEventListener('input', () => { const m = ac.list(); if (m.has(from.value)) to.value = m.get(from.value); });
+    let from, to, list, fill;
+    if (!direct) {
+      from = h('input', { type: 'text', id: 'ac-from', style: 'width:110px' });
+      to = h('input', { type: 'text', id: 'ac-to', style: 'flex:1;min-width:0' });
+      list = G.listBox([], null, { height: 150, translate: 'no', onChange: (v) => { from.value = v; to.value = ac.list().get(v) || ''; } });
+      fill = () => { const m = ac.list(); list.setItems(Array.from(m.keys()).sort((a, b) => a.localeCompare(b)).map((k) => ({ value: k, label: `${k}  →  ${m.get(k)}` }))); };
+      fill();
+      from.addEventListener('input', () => { const m = ac.list(); if (m.has(from.value)) to.value = m.get(from.value); });
+    }
     const mainRoot = h('div', { id: 'react-wordx-autocorrect-main-root' });
     if (direct) mainRoot.dataset.initialTab = tab === 'autotext' ? '2' : tab === 'format' ? '1' : '0';
     const mainKeys = ['acButtons','twoCaps','capSentence','capCells','capDays','capsLock','autocorrect','autoComplete'];
@@ -853,7 +940,8 @@ export function installWordxAppDialogs(runtime: Window): void {
     };
     const exc = () => {
       const direct = !!(window.VO && VO.reactDirectHost);
-      const ta = h('textarea', { rows: 10, style: 'width:100%' }); ta.value = ac.exceptions().join('\n');
+      const ta = direct ? null : h('textarea', { rows: 10, style: 'width:100%' });
+      if (ta) ta.value = ac.exceptions().join('\n');
       const root = h('div', { id: 'react-wordx-autocorrect-exceptions-root' });
       G.reactAutoCorrectExceptionsCatalog = () => ({ words: ac.exceptions().join('\n') });
       let draft = G.reactAutoCorrectExceptionsCatalog().words;
@@ -868,35 +956,36 @@ export function installWordxAppDialogs(runtime: Window): void {
         if (G.reactAutoCorrectExceptionsAction === action) delete G.reactAutoCorrectExceptionsAction;
       } });
     };
-    const atName = h('input', { type: 'text', id: 'at-name', style: 'width:100%' });
-    const atList = G.listBox(L.store.get('autoText', []).map((x) => x.name), null, { height: 120, translate: 'no', onChange: (v) => { const e = L.store.get('autoText', []).find((x) => x.name === v); atName.value = v; atPv.textContent = e ? e.text : ''; } });
-    const atPv = h('div', { class: 'tp-box', style: 'min-height:40px;white-space:pre-wrap', translate: 'no' });
-    const autoTextRoot = h('div', { id: 'react-wordx-autotext-root' });
+    const atName = direct ? null : h('input', { type: 'text', id: 'at-name', style: 'width:100%' });
+    const atPv = direct ? null : h('div', { class: 'tp-box', style: 'min-height:40px;white-space:pre-wrap', translate: 'no' });
+    const atList = direct ? null : G.listBox(L.store.get('autoText', []).map((x) => x.name), null, { height: 120, translate: 'no', onChange: (v) => { const e = L.store.get('autoText', []).find((x) => x.name === v); atName.value = v; atPv.textContent = e ? e.text : ''; } });
     let selectedAutoText = '';
     let autoTextName = '';
-    G.reactAutoTextCatalog = () => ({ entries: L.store.get('autoText', []).map((entry) => ({ name: entry.name, text: entry.text })), selected: selectedAutoText, name: autoTextName, preview: L.store.get('autoText', []).find((entry) => entry.name === selectedAutoText)?.text || '', autoComplete: o.autoComplete !== false });
+    G.reactAutoTextCatalog = () => {
+      const entries = L.store.get('autoText', []).map(({ name, text }) => ({ name, text }));
+      return { entries, selected: selectedAutoText, name: autoTextName,
+        preview: entries.find(entry => entry.name === selectedAutoText)?.text || '', autoComplete: o.autoComplete !== false };
+    };
     G.reactAutoTextSetName = (value) => { autoTextName = String(value); };
     G.reactAutoTextAction = (action, value) => {
-      if (action === 'select') { selectedAutoText = value || ''; autoTextName = selectedAutoText; atName.value = selectedAutoText; }
+      if (action === 'select') { selectedAutoText = value || ''; autoTextName = selectedAutoText; }
       else if (action === 'add') {
-        autoTextName = String(value || autoTextName);
-        atName.value = autoTextName;
+        autoTextName = String(value ?? autoTextName);
         const text = E.sel && !E.collapsed() ? O.textRange(...E.range(), '\n') : '';
         if (!text) ui.msg('Select the text you want to store as AutoText first.', { icon: 'info' });
-        else { const name = autoTextName.trim() || text.slice(0, 32); ac.addAutoText(name, text); selectedAutoText = name; autoTextName = name; atName.value = name; }
-      } else if (action === 'delete' && (value || selectedAutoText)) { selectedAutoText = value || selectedAutoText; ac.deleteAutoText(selectedAutoText); selectedAutoText = ''; autoTextName = ''; atName.value = ''; atPv.textContent = ''; }
+        else { const name = autoTextName.trim() || text.slice(0, 32); ac.addAutoText(name, text); selectedAutoText = name; autoTextName = name; }
+      } else if (action === 'delete' && (value || selectedAutoText)) { ac.deleteAutoText(value || selectedAutoText); selectedAutoText = ''; autoTextName = ''; }
       else if (action === 'insert') { const entry = L.store.get('autoText', []).find((item) => item.name === (value || selectedAutoText)); if (entry) E.insertTextAt(entry.text, L.N('AutoText')); }
       return G.reactAutoTextCatalog();
     };
-    const formatRoot = h('div', { id: 'react-wordx-autocorrect-format-root' });
     const formatKeys = ['smartQuotes','ordinals','fractions','dashes','autoFormat','autoUrl','autoBullets','autoBorders','autoTables','autoNumbers','autoHeadings'];
     const formatOptions = () => Object.fromEntries(formatKeys.map((key) => [key, key === 'autoHeadings' ? !!o[key] : o[key] !== false]));
     G.reactAutoCorrectFormatCatalog = () => ({ options: formatOptions() });
     G.reactAutoCorrectFormatAction = (key, enabled) => { if (formatKeys.includes(key)) { o[key] = !!enabled; A().saveOpts(); } return G.reactAutoCorrectFormatCatalog(); };
     const tabs = direct ? null : ui.tabs([
-      { label: '&AutoCorrect', body: direct ? h('div', { class: 'col' }, mainRoot) : h('div', { class: 'col' }, chk('acButtons', 'Show Auto&Correct Options buttons'), chk('twoCaps', 'Correct TWo INitial &CApitals'), chk('capSentence', 'Capitalize first letter of &sentences'), chk('capCells', 'Capitalize first letter of table &cells'), chk('capDays', 'Capitalize &names of days'), chk('capsLock', 'Correct accidental usage of cAPS &LOCK key'), ui.button('&Exceptions...', exc, { class: 'btn small' }), chk('autocorrect', 'Replace &text as you type'), G.row(G.f('&Replace:', from), G.f('&With:', to)), list, h('div', { class: 'tp-btns' }, ui.button('&Add', () => { if (!from.value) return; ac.setEntry(from.value, to.value); fill(); }, { class: 'btn small' }), ui.button('&Delete', () => { if (!from.value) return; ac.setEntry(from.value, null); fill(); from.value = ''; to.value = ''; }, { class: 'btn small' }))) },
-      { label: 'AutoFormat As You T&ype', body: direct ? h('div', { class: 'col' }, formatRoot) : h('div', { class: 'col' }, ui.group('Replace as you type', chk('smartQuotes', L.N('"&Straight quotes" with “smart quotes”')), chk('ordinals', '&Ordinals (1st) with superscript'), chk('fractions', '&Fractions (1/2) with fraction character (½)'), chk('dashes', '&Hyphens (--) with dash (—)'), chk('autoFormat', L.N('*&Bold* and _italic_ with real formatting')), chk('autoUrl', '&Internet and network paths with hyperlinks')), ui.group('Apply as you type', chk('autoBullets', 'Automatic b&ulleted lists'), chk('autoBorders', 'Border &lines'), chk('autoTables', '&Tables'), chk('autoNumbers', 'Automatic &numbered lists'), chk('autoHeadings', 'Built-in Heading st&yles', false))) },
-      { label: 'Auto&Text', body: direct ? h('div', { class: 'col' }, autoTextRoot) : h('div', { class: 'col' }, chk('autoComplete', 'Show &AutoComplete suggestions'), h('label', { for: 'at-name', text: 'Enter AutoText entries here:' }), atName, atList, h('div', { class: 'cd-cap', text: 'Preview' }), atPv, h('div', { class: 'tp-btns' }, ui.button('&Add', () => { const t = E.sel && !E.collapsed() ? O.textRange(...E.range(), '\n') : ''; if (!t) { ui.msg('Select the text you want to store as AutoText first.', { icon: 'info' }); return; } const n = atName.value.trim() || t.slice(0, 32); ac.addAutoText(n, t); atList.setItems(L.store.get('autoText', []).map((x) => x.name)); }, { class: 'btn small' }), ui.button('&Delete', () => { ac.deleteAutoText(atName.value); atList.setItems(L.store.get('autoText', []).map((x) => x.name)); atPv.textContent = ''; }, { class: 'btn small' }), ui.button('&Insert', () => { const e = L.store.get('autoText', []).find((x) => x.name === atName.value); if (e) E.insertTextAt(e.text, L.N('AutoText')); }, { class: 'btn small' }))) },
+      { label: '&AutoCorrect', body: h('div', { class: 'col' }, chk('acButtons', 'Show Auto&Correct Options buttons'), chk('twoCaps', 'Correct TWo INitial &CApitals'), chk('capSentence', 'Capitalize first letter of &sentences'), chk('capCells', 'Capitalize first letter of table &cells'), chk('capDays', 'Capitalize &names of days'), chk('capsLock', 'Correct accidental usage of cAPS &LOCK key'), ui.button('&Exceptions...', exc, { class: 'btn small' }), chk('autocorrect', 'Replace &text as you type'), G.row(G.f('&Replace:', from), G.f('&With:', to)), list, h('div', { class: 'tp-btns' }, ui.button('&Add', () => { if (!from.value) return; ac.setEntry(from.value, to.value); fill(); }, { class: 'btn small' }), ui.button('&Delete', () => { if (!from.value) return; ac.setEntry(from.value, null); fill(); from.value = ''; to.value = ''; }, { class: 'btn small' }))) },
+      { label: 'AutoFormat As You T&ype', body: h('div', { class: 'col' }, ui.group('Replace as you type', chk('smartQuotes', L.N('"&Straight quotes" with “smart quotes”')), chk('ordinals', '&Ordinals (1st) with superscript'), chk('fractions', '&Fractions (1/2) with fraction character (½)'), chk('dashes', '&Hyphens (--) with dash (—)'), chk('autoFormat', L.N('*&Bold* and _italic_ with real formatting')), chk('autoUrl', '&Internet and network paths with hyperlinks')), ui.group('Apply as you type', chk('autoBullets', 'Automatic b&ulleted lists'), chk('autoBorders', 'Border &lines'), chk('autoTables', '&Tables'), chk('autoNumbers', 'Automatic &numbered lists'), chk('autoHeadings', 'Built-in Heading st&yles', false))) },
+      { label: 'Auto&Text', body: h('div', { class: 'col' }, chk('autoComplete', 'Show &AutoComplete suggestions'), h('label', { for: 'at-name', text: 'Enter AutoText entries here:' }), atName, atList, h('div', { class: 'cd-cap', text: 'Preview' }), atPv, h('div', { class: 'tp-btns' }, ui.button('&Add', () => { const t = E.sel && !E.collapsed() ? O.textRange(...E.range(), '\n') : ''; if (!t) { ui.msg('Select the text you want to store as AutoText first.', { icon: 'info' }); return; } const n = atName.value.trim() || t.slice(0, 32); ac.addAutoText(n, t); atList.setItems(L.store.get('autoText', []).map((x) => x.name)); }, { class: 'btn small' }), ui.button('&Delete', () => { ac.deleteAutoText(atName.value); atList.setItems(L.store.get('autoText', []).map((x) => x.name)); atPv.textContent = ''; }, { class: 'btn small' }), ui.button('&Insert', () => { const e = L.store.get('autoText', []).find((x) => x.name === atName.value); if (e) E.insertTextAt(e.text, L.N('AutoText')); }, { class: 'btn small' }))) },
     ], tab === 'autotext' ? 2 : tab === 'format' ? 1 : 0);
     const reactAutoCorrectBridges = direct ? Object.keys(G).filter((key) => key.startsWith('reactAutoCorrect') || key.startsWith('reactAutoText')).map((key) => [key, G[key]]) : [];
     ui.dialog({ title: 'AutoCorrect: English (U.S.)', width: 460, body: direct ? mainRoot : tabs, buttons: [{ label: 'OK', primary: true }, { label: 'Cancel' }], onClose: () => {
@@ -964,7 +1053,7 @@ export function installWordxAppDialogs(runtime: Window): void {
     if (uaddr) uaddr.value = L.store.get('userAddress', '');
     const insColor = direct ? null : ui.select([['author', 'By author'], ['red', 'Red'], ['blue', 'Blue'], ['green', 'Green']], o.insColor || 'author', (v) => { o.insColor = v; }, { id: 'op-ic' });
     const balloons = direct ? null : ui.select([['always', 'Always'], ['never', 'Never'], ['comments', 'Only for comments/formatting']], LY.opts.balloons === false ? 'never' : 'comments', (v) => { LY.opts.balloons = v !== 'never'; rerender = true; }, { id: 'op-bal' });
-    const compat = direct ? null : ui.select([['11', 'Microsoft Word 2003'], ['12', 'Microsoft Word 2007'], ['14', 'Microsoft Word 2010'], ['15', 'Microsoft Word 2013 and later']], String(d.settings.compat || 11), (v) => { d.settings.compat = +v; d.dirty = true; rerender = true; }, { id: 'op-compat' });
+    const compat = direct ? null : ui.select([['11', 'Microsoft Word 2003'], ['12', 'Microsoft Word 2007'], ['14', 'Microsoft Word 2010'], ['15', 'Microsoft Word 2013 and later']], String(d.settings.compat || 11), (v) => { d.settings.compat = +v; D.markDirty(d); rerender = true; }, { id: 'op-compat' });
     const autoRec = direct ? null : G.num(o.autoSaveMin || 10, { min: 1, max: 120, id: 'op-asr' });
     const look = direct ? null : ui.lookField();
     const suitePrefs = window.VO;
@@ -1023,7 +1112,7 @@ export function installWordxAppDialogs(runtime: Window): void {
     let userDraft = G.reactOptionsUserCatalog();
     G.reactOptionsUserSet = (value) => { userDraft = { name: String(value.name), initials: String(value.initials), address: String(value.address) }; };
     G.reactOptionsCompatCatalog = () => ({ version:String(d.settings.compat||11),versions:[['11','Microsoft Word 2003'],['12','Microsoft Word 2007'],['14','Microsoft Word 2010'],['15','Microsoft Word 2013 and later']] });
-    G.reactOptionsCompatSet = (value) => { d.settings.compat=+value;d.dirty=true;rerender=true;return G.reactOptionsCompatCatalog(); };
+    G.reactOptionsCompatSet = (value) => { d.settings.compat=+value;D.markDirty(d);rerender=true;return G.reactOptionsCompatCatalog(); };
     G.reactOptionsSecurityCatalog = () => ({ removePersonal:o.removePersonal===true,warnTracked:o.warnTracked===true,password:d.openPassword||'' });
     let securityDraft = G.reactOptionsSecurityCatalog().password;
     G.reactOptionsSecuritySet = (key, value) => { if(key==='removePersonal'||key==='warnTracked')o[key]=!!value;else if(key==='password')securityDraft=String(value);return { ...G.reactOptionsSecurityCatalog(), password: securityDraft }; };

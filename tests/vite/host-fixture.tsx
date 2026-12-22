@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import './host-fixture.css';
 import { useCallback, useMemo, useState } from 'react';
 import { WordxEditor } from '@vibeoffice/wordx';
 import { ExcelxEditor } from '@vibeoffice/excelx';

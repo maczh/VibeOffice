@@ -52,13 +52,13 @@ function TabHeaders({ id, labels, active, select }: {
 }
 
 /** Keep every panel mounted so switching tabs preserves unsaved form state. */
-export function DialogTabs({ items, initial = 0, className = '' }: {
-  items: readonly { label: ReactNode; body: ReactNode }[]; initial?: number; className?: string;
+export function DialogTabs({ items, initial = 0, className = '', ariaLabel }: {
+  items: readonly { label: ReactNode; body: ReactNode }[]; initial?: number; className?: string; ariaLabel?: string;
 }) {
   const id = useId();
   const [active, select] = useState(items[initial] ? initial : 0);
   return <div className={`tabs ${className}`}>
-    <div className="tabs-head vibeoffice-react-tabs-head" role="tablist" id={`${id}-head`}>
+    <div className="tabs-head vibeoffice-react-tabs-head" role="tablist" aria-label={ariaLabel} id={`${id}-head`}>
       <TabHeaders id={id} labels={items.map(item => item.label)} active={active} select={select} />
     </div>
     <div className="tabs-body">{items.map(({ body }, index) =>

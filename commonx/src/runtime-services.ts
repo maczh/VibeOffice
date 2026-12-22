@@ -1,5 +1,6 @@
 // @ts-nocheck -- exact compatibility service bodies retain the established VO runtime contract.
 import { installReactRibbonService } from './ribbon-service.js';
+import { createLocalFonts } from './local-fonts.js';
 
 /* Shared Vite-host settings and language services extracted from public/common; classic/Tauri pages keep their originals. */
 
@@ -16,6 +17,7 @@ export function installSharedLook(runtime: Window): void | (() => void) {
   const VO = window.VO || (window.VO = {});
   const priorSettings = Object.getOwnPropertyDescriptor(VO, 'settings');
   const priorLook = Object.getOwnPropertyDescriptor(VO, 'look');
+  const priorLocalFonts = Object.getOwnPropertyDescriptor(VO, 'localFonts');
   const listeners = new Set();
   const settings = {
     /** the string kept for key, else dflt */
@@ -71,6 +73,8 @@ export function installSharedLook(runtime: Window): void | (() => void) {
     },
   };
   VO.settings = settings;
+  const localFonts = createLocalFonts(window, settings);
+  VO.localFonts = localFonts;
   const refreshLook = () => applyLook(settings.get(LOOK) || 'classic');
   refreshLookByWindow.set(runtime, refreshLook);
   const unsubscribe = VO.settings.on((key) => { if (key === LOOK || key === null) applyLook(settings.get(LOOK) || 'classic'); });
@@ -85,6 +89,9 @@ export function installSharedLook(runtime: Window): void | (() => void) {
     refreshLookByWindow.delete(runtime);
     if (VO.look === look) {
       if (priorLook) Object.defineProperty(VO, 'look', priorLook); else delete VO.look;
+    }
+    if (VO.localFonts === localFonts) {
+      if (priorLocalFonts) Object.defineProperty(VO, 'localFonts', priorLocalFonts); else delete VO.localFonts;
     }
     if (VO.settings === settings) {
       if (priorSettings) Object.defineProperty(VO, 'settings', priorSettings); else delete VO.settings;

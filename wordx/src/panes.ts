@@ -209,7 +209,7 @@ export function installWordxPanes(runtime: Window): void {
       d.settings.protect = { on: true, kind: editing ? kind || protection.kind || 'readOnly' : 'none', formatting, hash: password ? await hash(password) : null };
       if (d.settings.protect.kind === 'tracked') d.settings.track = true;
     }
-    d.dirty = true;
+    D.markDirty(d);
     E.readOnly = false;
     TP.render();
     A().updateStatus();
@@ -747,7 +747,7 @@ export function installWordxPanes(runtime: Window): void {
           d.settings.protect = { on: true, kind: ed.input.checked ? kind.value : 'none', formatting: fmt.input.checked, hash: pw ? await hash(pw) : null };
           if (d.settings.protect.kind === 'tracked') d.settings.track = true;
         }
-        d.dirty = true;
+        D.markDirty(d);
         E.readOnly = false;
         TP.render();
         A().updateStatus();

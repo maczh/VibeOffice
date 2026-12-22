@@ -510,9 +510,13 @@ export function installPptxApp(runtime: Window): void {
   };
   async function confirmDiscard() {
     if (!L.hist.dirty) return true;
+    const mounted = captureEngineMount(window, L);
+    const pres = L.pres, before = window.VO?.changeCount(pres);
+    const current = () => mounted() && L.pres === pres && window.VO?.changeCount(pres) === before;
     const r = await ui.msg(L.t('Do you want to save the changes you made to {0}?', A.fileName), { icon: 'warn', buttons: ['&Yes', '&No', 'Cancel'] });
-    if (r === 0) return await A.save() === 'saved';
-    if (r === 1 && window.VO) VO.discard(L.pres);   // its unsaved version goes too
+    if (!current()) return false;
+    if (r === 0) return await A.save() === 'saved' && current() && !L.hist.dirty;
+    if (r === 1 && window.VO) VO.discard(pres);
     return r === 1;
   }
   /** is the presentation an untouched new one, which an opened file may replace? */
@@ -555,7 +559,7 @@ export function installPptxApp(runtime: Window): void {
   A.openFile = async function (file) {
     const current = captureEngineMount(window, L);
     if (!current() || (window.VO && await VO.elsewhere(file)) || !current()) return;
-    if (/\.txt$/i.test(file.name)) { if (!(await confirmDiscard()) || !current()) return; const text = await L.readAsText(file); if (!current()) return; const pres = M.newPresentation(Object.assign({ design: 'default', empty: true }, A.newSize())); A.loadPres(pres, file.name.replace(/\.txt$/i, '')); A.outlineToSlides(text, 0); return; }
+    if (/\.txt$/i.test(file.name)) { if (!(await confirmDiscard()) || !current()) return; const text = await L.readAsText(file); if (!current()) return; const pres = M.newPresentation(Object.assign({ design: 'default', empty: true }, A.newSize())); A.loadPres(pres, file.name.replace(/\.txt$/i, '')); A.outlineToSlides(text, 0); return pres; }
     if (/\.ppt$/i.test(file.name)) { ui.msg(L.t('{0} is in the older binary PowerPoint 97–2003 format. Open it in PowerPoint, Keynote, Google Slides or LibreOffice and save it as .pptx, then open the .pptx here.', file.name), { icon: 'warn' }); return; }
     if (!(await confirmDiscard()) || !current()) return;
     ui.busy(true, L.t('Opening {0}...', file.name));
@@ -586,6 +590,7 @@ export function installPptxApp(runtime: Window): void {
         const lost = pres.repaired.parts.filter((p) => /slides\/slide\d+\.xml$/.test(p)).length;
         ui.msg(L.t('{0} found a problem with content in {1} and repaired the presentation.', L.APP, file.name) + '\n' + (lost > 1 ? L.t('{0} slides could not be recovered.', lost) : lost ? L.t('1 slide could not be recovered.') : L.t('Check the slides before you save over the original.')), { icon: 'warn' });
       } else if (/\.pps[xm]$/i.test(file.name)) L.show.start({ from: 0 });
+      return pres;
     } catch (e) {
       if (!current()) return;
       ui.busy(false);
@@ -603,7 +608,7 @@ export function installPptxApp(runtime: Window): void {
   const PRES_TYPE = /^(pptx|pptm|ppsx|ppsm|potx|potm)$/;
   /** Save: the presentation's own file (the desktop app: in place, when it has one it may change), else Save As */
   A.save = async function () {
-    if (window.VO && VO.reactHost) return A.exportAs(A.fileType || 'pptx', A.fileName + '.' + (A.fileType || 'pptx'));
+    if (window.VO && VO.reactHost) return A.exportAs(A.fileType || 'pptx', A.fileName);
     if (!A.saved || (L.file.native() && !L.file.inPlace())) return A.saveAs();
     return A.exportAs(A.fileType || 'pptx', A.fileName, L.file.native() ? 'save' : undefined);
   };
@@ -627,8 +632,8 @@ export function installPptxApp(runtime: Window): void {
     if (!current()) return 'declined';
     name = name || A.fileName;
     if (TE.active()) TE.sync();
-    const pres = L.pres, before = window.VO ? VO.changeCount(pres) : 0;
     if (L.panes.left.tab === 'outline') L.panes.left.commitOutline();
+    const pres = L.pres, before = window.VO ? VO.changeCount(pres) : 0;
     ui.busy(true, 'Saving...');
     try {
       let blob, ext = type;
@@ -639,18 +644,24 @@ export function installPptxApp(runtime: Window): void {
       else if (type === 'txt') blob = new Blob([A.outlineText()], { type: 'text/plain' });
       if (!current()) return 'declined';
       ui.busy(false);
+      if (L.pres !== pres) return 'declined';
       if (!blob) return;
       const losses = L.opc.formats[type] ? await ui.compatibility(pres, blob.dropped) : [];
-      if (!current()) return 'declined';
+      if (!current() || L.pres !== pres) return 'declined';
       if (losses === null) { if (how === 'chosen') L.file.cancel(); return 'declined'; }
       const w = how === 'react-save-as' ? { result: await L.saveFileAs(`${name}.${ext}`, blob) } : how ? await L.file.write(blob, how, { type, name: `${name}.${ext}` }) : { result: await L.saveFile(`${name}.${ext}`, blob) };
-      if (!current()) return 'declined';
+      if (!current() || L.pres !== pres) return 'declined';
       const r = w.result;
       if (w.name) name = w.name.replace(/\.[^.]+$/, '');   // as the Save dialog left it
       if (r === 'saved') L.opc.acknowledge(L.pres, losses);
       /* the presentation's own file now: on the web any save of a presentation type; the desktop app's Save, or a Save As it bound */
       const own = !L.file.native() || how === 'save' || w.bound;
-      if (r === 'saved' && own && PRES_TYPE.test(type)) { A.fileName = name; A.fileType = type; A.saved = true; A.updateTitle(); L.hist.dirty = !!window.VO && VO.changeCount(pres) !== before; A.status(L.t('Saved {0}', `${name}.${ext}`)); if (window.VO) VO.saved(`${name}.${ext}`, blob, L.pres); }
+      if (r === 'saved' && own && PRES_TYPE.test(type)) {
+        A.fileName = name; A.fileType = type; A.saved = true; A.updateTitle();
+        L.hist.dirty = !!window.VO && VO.changeCount(pres) !== before;
+        A.status(L.t('Saved {0}', `${name}.${ext}`));
+        if (window.VO && !(VO.reactDirectHost && L.hist.dirty)) VO.saved(`${name}.${ext}`, blob, pres);
+      }
       return r;
     } catch (e) {
       if (!current()) return 'declined';
@@ -2556,8 +2567,9 @@ addEventListener('resize',fit);fit();show(0);`;
     if (window.VO) VO.attach('pptx', {
       async open(f, o) {
         const current = captureEngineMount(window, L);
-        await A.openFile(f);
-        if (!current()) return;
+        const opened = await A.openFile(f);
+        // Cancellation leaves the old presentation active; it must not inherit draft metadata.
+        if (!current() || !opened || opened !== L.pres) return;
         /* a presentation a page made (desktop app): never saved */
         if (o && o.made) { A.saved = false; A.fileName = o.name.replace(/\.(pptx|ppsx|potx|pptm|ppsm|potm)$/i, ''); A.updateTitle(); }
         if (o?.draft) L.opc.recoverLosses(L.pres, o.lossState);

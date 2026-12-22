@@ -904,7 +904,18 @@ export function installWordxDocumentModel(runtime: Window): void {
    *   D.touchKey(obj, key)  any property of any object (deep), e.g. (doc,'styles'), (sect,'cols')
    * Commands run inside D.tx(label, fn). Typing merges into one step.
    */
-  const H = (D.hist = { undo: [], redo: [], cur: null, depth: 0, limit: 300, seq: 0, savedSeq: 0 });
+  const H = (D.hist = { undo: [], redo: [], cur: null, depth: 0, limit: 300, seq: 0, position: 0, savedSeq: 0 });
+  // seq is monotonic; position follows undo/redo. A branch must not reuse a discarded savepoint.
+  D.markSaved = () => {
+    H.savedSeq = H.position;
+    H.breakMerge = true;
+    D.doc.dirty = false;
+  };
+  // Changes outside undo history (including draft recovery) survive every undo.
+  D.markDirty = (d) => {
+    if (d === D.doc) { H.savedSeq = null; H.seq++; }
+    d.dirty = true;
+  };
   D.doc = null;
   D.touch = function (p) {
     const t = H.cur;
@@ -975,10 +986,16 @@ export function installWordxDocumentModel(runtime: Window): void {
     for (const p of t.paras) p._v = (p._v || 0) + 1;
     for (const tb of t.tbls) tb._v = (tb._v || 0) + 1;
     if (t.struct) D.doc._idxDirty = true;
-    /* merge consecutive typing into one undo step */
+    /* Browser selection changes can precede selectionchange. Only join typing at the previous caret. */
+    t.beforePosition = H.position;
+    t.afterPosition = H.seq + 1;
     const last = H.undo[H.undo.length - 1];
-    if (t.merge && last && last.merge === t.merge && !H.breakMerge && t.time - last.time < 4000 && !t.struct && !last.full && !t.full && !t.global && !last.global && t.objs.size === 1 && last.objs.has(t.objs.keys().next().value)) {
+    const samePoint = (a, b) => a && b && a.pid === b.pid && a.o === b.o;
+    const continuous = t.merge !== 'type' || (samePoint(t.selBefore?.a, t.selBefore?.f) &&
+      samePoint(last?.selAfter?.f, t.selBefore.f) && !H.redo.length);
+    if (t.merge && continuous && H.position !== H.savedSeq && last && last.merge === t.merge && !H.breakMerge && t.time - last.time < 4000 && !t.struct && !last.full && !t.full && !t.global && !last.global && t.objs.size === 1 && last.objs.has(t.objs.keys().next().value)) {
       last.time = t.time;
+      last.afterPosition = t.afterPosition;
       last.selAfter = t.selAfter;
     } else {
       H.undo.push(t);
@@ -986,7 +1003,7 @@ export function installWordxDocumentModel(runtime: Window): void {
     }
     H.breakMerge = false;
     H.redo.length = 0;
-    H.seq++;
+    H.position = ++H.seq;
     D.doc.dirty = true;
     L.bus.emit('doc-changed', { tx: t, paras: t.paras, struct: t.struct, global: t.global || !!t.full });
     return res;
@@ -1025,6 +1042,7 @@ export function installWordxDocumentModel(runtime: Window): void {
     undoEntry(t);
     t._snap = snap;
     H.redo.push(t);
+    H.position = t.beforePosition;
     finishHistory(t, t.selBefore);
     return true;
   };
@@ -1033,6 +1051,7 @@ export function installWordxDocumentModel(runtime: Window): void {
     if (!t) return false;
     redoEntry(t, t._snap);
     H.undo.push(t);
+    H.position = t.afterPosition;
     finishHistory(t, t.selAfter);
     return true;
   };
@@ -1041,14 +1060,28 @@ export function installWordxDocumentModel(runtime: Window): void {
     D.doc._idxDirty = true;
     D.stylesChanged();
     H.seq++;
-    D.doc.dirty = true;
+    H.breakMerge = true;
+    D.doc.dirty = H.position !== H.savedSeq;
     L.bus.emit('doc-changed', { history: true, full: true });
     L.bus.emit('history', { sel });
   }
-  D.resetHistory = () => { H.undo.length = 0; H.redo.length = 0; H.cur = null; H.seq = 0; };
+  D.resetHistory = () => {
+    H.undo.length = H.redo.length = 0;
+    H.cur = null;
+    H.depth = H.seq = H.position = H.savedSeq = 0;
+    H.breakMerge = true;
+  };
   /** each open window keeps its own undo history */
-  D.histState = () => ({ undo: H.undo.slice(), redo: H.redo.slice(), seq: H.seq, savedSeq: H.savedSeq });
-  D.setHistState = (st) => { H.undo.length = 0; H.redo.length = 0; H.cur = null; H.depth = 0; if (!st) { H.seq = 0; return; } H.undo.push(...st.undo); H.redo.push(...st.redo); H.seq = st.seq || 0; H.savedSeq = st.savedSeq || 0; };
+  D.histState = () => ({ undo: H.undo.slice(), redo: H.redo.slice(), seq: H.seq, position: H.position, savedSeq: H.savedSeq });
+  D.setHistState = (st) => {
+    D.resetHistory();
+    if (!st) return;
+    H.undo.push(...st.undo);
+    H.redo.push(...st.redo);
+    H.seq = st.seq;
+    H.position = st.position;
+    H.savedSeq = st.savedSeq;
+  };
   D.undoList = () => H.undo.map((t) => t.label).reverse();
   D.redoList = () => H.redo.map((t) => t.label).reverse();
 

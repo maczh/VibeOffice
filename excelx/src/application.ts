@@ -101,7 +101,9 @@ export function installExcelxApplication(runtime: Window): void {
     showBook();
     return b;
   };
+  let bookVersion = 0;
   function showBook() {
+    bookVersion++;
     const b = book();
     if (!b) return;
     if (L.editor.active) L.editor.cancel();
@@ -120,18 +122,25 @@ export function installExcelxApplication(runtime: Window): void {
   /** ask to save the current workbook's changes; false when the user cancels */
   async function confirmClose() {
     const b = book();
-    if (!b || !b.dirty) return true;
+    if (!b) return true;
+    if (L.editor.active && !L.editor.commit()) return false;
+    if (!b.dirty) return true;
+    const mounted = fileOperationGuard(), version = bookVersion;
+    const changes = window.VO?.changeCount(b);
+    const current = () => mounted() && bookVersion === version && book() === b && window.VO?.changeCount(b) === changes;
     const r = await ui.msg(L.t("Do you want to save the changes you made to '{0}'?", b.name), { icon: 'warn', buttons: ['&Yes', '&No', 'Cancel'] });
-    if (r === 2 || r == null) return false;
-    if (r === 0) { const ok = await A.save(); if (!ok) return false; }
-    if (r === 1 && window.VO) VO.discard(b);   // its unsaved version goes too
+    if (!current()) return false;
+    if (r === 0) return !!(await A.save()) && current() && !b.dirty;
+    if (r !== 1) return false;
+    if (window.VO) VO.discard(b);
     return true;
   }
   /** close the current workbook (asking to save); false when the user cancels */
   A.closeWorkbook = async function () {
     const b = book();
     if (!b) return true;
-    if (!(await confirmClose())) return false;
+    const mounted = fileOperationGuard(), version = bookVersion;
+    if (!(await confirmClose()) || !mounted() || bookVersion !== version || book() !== b) return false;
     if (window.VO && VO.oneDocument) { VO.exit(); return true; }   // its window closes
     A.books.splice(A.cur, 1);
     if (!A.books.length) { A.newWorkbook(); return true; }
@@ -158,10 +167,12 @@ export function installExcelxApplication(runtime: Window): void {
   const fileOperationGuard = () => captureEngineMount(window, L);
   A.openFiles = async function (files) {
     const current = fileOperationGuard();
+    let opened;
     for (const f of files) {
       if (!current()) return;
-      try { await A.openFile(f); } catch (e) { if (current()) A.error(e); }
+      try { opened = await A.openFile(f); } catch (e) { if (current()) A.error(e); }
     }
+    return opened;
   };
   A.openFile = async function (file, password, opts) {
     const busy = ui.busy;
@@ -184,7 +195,7 @@ export function installExcelxApplication(runtime: Window): void {
         w = res.wb; type = ext === 'csv' ? 'csv' : 'txt';
       } else if (ext === 'xml' || ext === 'htm' || ext === 'html' || bytes[0] === 0x3c || (bytes[0] === 0xef && bytes[3] === 0x3c)) {
         const text = L.csv.decode(bytes).text;
-        if (!/urn:schemas-microsoft-com:office:spreadsheet/.test(text) && /<table[\s>]/i.test(text)) { ui.busy(false); A.openHTML(text, name); return; }
+        if (!/urn:schemas-microsoft-com:office:spreadsheet/.test(text) && /<table[\s>]/i.test(text)) { ui.busy(false); return A.openHTML(text, name); }
         w = await L.xmlss.read(bytes);
         type = 'xmlss';
       } else {
@@ -216,6 +227,7 @@ export function installExcelxApplication(runtime: Window): void {
       if (password) b.password = password;
       if (window.VO && file.name) VO.opened(file, b);
       updateTitle();
+      return b;
     } finally { busy(false); }
   };
   /** after loading: dependency graph, values that were never calculated, row heights */
@@ -274,6 +286,7 @@ export function installExcelxApplication(runtime: Window): void {
     w.undo.clear();
     b.dirty = false;
     updateTitle();
+    return b;
   };
 
   /* ------------------------------------------------------------ save */
@@ -309,7 +322,7 @@ export function installExcelxApplication(runtime: Window): void {
       if (type === 'csv' || type === 'txt') {
         if (w.sheets.length > 1) {
           const r = await (ui.busy(false), ui.msg(`The selected file type does not support workbooks that contain multiple sheets.\n\n• To save only the active sheet, click OK.\n• To save all sheets, save them individually using a different file name for each, or choose a file type that supports multiple sheets.`, { icon: 'warn', buttons: ['OK', 'Cancel'] }));
-          if (!current() || r !== 0) return false;
+          if (!current() || book() !== b || r !== 0) return false;
           ui.busy(true, 'Saving...');
         }
         blob = L.csv.write(w, sh(), type === 'csv' ? ',' : '\t');
@@ -327,9 +340,9 @@ export function installExcelxApplication(runtime: Window): void {
       }
       if (!current()) return false;
       ui.busy(false);
-      const losses = L.opc.formats[type] ? await ui.compatibility(w, blob.dropped) : [];
+      const losses = book() !== b ? null : L.opc.formats[type] ? await ui.compatibility(w, blob.dropped) : [];
       if (!current()) return false;
-      if (losses === null) { if (how === 'chosen') L.file.cancel(); return false; }
+      if (book() !== b || losses === null) { if (how === 'chosen') L.file.cancel(); return false; }
       const written = how === 'react-save-as' ? { result: await L.saveFileAs(name, blob) } : how ? await L.file.write(blob, how, { type, name }) : { result: await L.saveFile(name, blob) };
       if (!current()) return false;
       if (written.name) name = written.name;   // as the Save dialog left it
@@ -339,11 +352,11 @@ export function installExcelxApplication(runtime: Window): void {
         const own = !L.file.native() || how === 'save' || written.bound;
         /* changes made while it was written stay unsaved */
         const changed = !!window.VO && VO.changeCount(b) !== before;
-        if (own && type !== 'csv' && type !== 'txt' && type !== 'html') { b.name = name; b.type = type; b.untitled = false; b.dirty = changed; w.fileName = name; }
+        if (own && type !== 'csv' && type !== 'txt' && type !== 'html') { b.name = name; b.type = type; b.untitled = false; b.saved = true; b.dirty = changed; w.fileName = name; }
         /* the desktop app's Save of the text or web page file it opened: saved, but for the sheets a text file can't hold */
         else if (how === 'save') b.dirty = changed || (type !== 'html' && w.sheets.length > 1);
         else if (b.untitled && !L.file.native()) b.dirty = false;
-        if (window.VO && type !== 'html') VO.saved(name, blob, b);
+        if (window.VO && type !== 'html' && !(VO.reactDirectHost && b.dirty)) VO.saved(name, blob, b);
         updateTitle();
         A.status('');
         return true;
@@ -1658,10 +1671,9 @@ export function installExcelxApplication(runtime: Window): void {
     if (window.VO) VO.attach('excelx', {
       async open(f, o) {
         const current = fileOperationGuard();
-        await A.openFiles([f]);
-        if (!current()) return;
-        /* an unsaved version: the changes are not saved yet, and a never-saved workbook still needs Save As */
-        const b = book();
+        // A failed or cancelled open must never apply recovery metadata to the previous book.
+        const b = await A.openFiles([f]);
+        if (!current() || !b || book() !== b) return;
         /* a workbook a page made (desktop app): never saved */
         if (o && o.made && b) { b.untitled = true; b.saved = false; b.name = o.name.replace(/\.(xlsx|xlsm|xltx|xltm)$/i, ''); updateTitle(); }
         if (o?.draft && b) L.opc.recoverLosses(b.wb, o.lossState);

@@ -33,7 +33,9 @@ export function installReactMenuService(runtime: Window): void {
     }
     return item;
   };
-  const prepareItems = (items: unknown[]): MenuItem[] => items.map(resolveItem).filter((item) => item && !item.hidden).map((item) => {
+  type MenuSource = unknown[] | (() => unknown[]);
+  // Submenus use the same lazy source contract as a top-level menu.
+  const prepareItems = (source: MenuSource): MenuItem[] => (typeof source === 'function' ? source() : source).map(resolveItem).filter((item) => item && !item.hidden).map((item) => {
     const checked = !!(item.checked && item.checked());
     const rawLabel = item.label == null ? '' : String(item.label);
     const rawHtml = (L.esc?.(rawLabel) || rawLabel).replace(/&amp;&amp;/g, '\u0000').replace(/&amp;(\S)/g, '<u>$1</u>').replace(/\u0000/g, '&amp;');
@@ -63,7 +65,7 @@ export function installReactMenuService(runtime: Window): void {
     const opts = options || {};
     const depth = opts.depth || 0;
     ui.closeMenus(depth);
-    const items = prepareItems((typeof source === 'function' ? source() : source) as unknown[]);
+    const items = prepareItems(source);
     const { x, y } = point(at);
     if (opts.fromBar != null && direct.menuBarApi) direct.menuBarApi.active = opts.fromBar;
     const target = at && typeof at.dispatchEvent === 'function' ? at : root;

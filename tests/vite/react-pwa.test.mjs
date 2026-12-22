@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openPage } from '../../tools/ooxml/cdp.mjs';
@@ -35,10 +37,48 @@ test('the production React suite can edit and save Office files entirely offline
     const shortcutTargets = await page.evaluate("fetch('/manifest.webmanifest').then((response)=>response.json()).then((manifest)=>manifest.shortcuts.map((shortcut)=>{const target=new URL(shortcut.url,location.origin+'/manifest.webmanifest');return target.pathname+target.search}))");
     assert.deepEqual(shortcutTargets, ['/?new=wordx', '/?new=excelx', '/?new=pptx'], 'installed app shortcuts resolve to the React Start Center deep links rather than legacy editor pages');
 
+    await page.send('Page.addScriptToEvaluateOnNewDocument',{source:`Object.defineProperty(window,'launchQueue',{configurable:true,value:{setConsumer(fn){window.receiveLaunch=fn}}})`});
     await page.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0, connectionType: 'none' });
     await page.send('Page.navigate', { url: origin + '/?lang=en' });
     const offlineStart = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+10000;const poll=()=>document.querySelector('.suite-start')?resolve({title:document.title,text:document.body.innerText}):Date.now()>end?resolve(false):setTimeout(poll,30);poll()})");
     assert.ok(offlineStart && !offlineStart.title.includes('stale legacy shell') && offlineStart.text.includes('Create File'), JSON.stringify(offlineStart));
+    const waitFor = expr => page.evaluate(`new Promise(resolve=>{const end=Date.now()+8000;const poll=()=>(${expr})?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,30);poll()})`);
+    const dir = await mkdtemp(path.join(tmpdir(),'suite-drop-'));
+    t.after(() => rm(dir,{recursive:true,force:true}));
+    const csv=path.join(dir,'Dropped.CSV'), unknown=path.join(dir,'Ignored.unknown');
+    await writeFile(csv,'Delivery,Total\nLocal,42\n');
+    await writeFile(unknown,'unsupported');
+    const drag = async (type, file, x=100) => {
+      await page.send('Input.dispatchDragEvent',{type,x,y:130,data:{items:[],files:[file],dragOperationsMask:1}});
+      await page.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))');
+    };
+    const extensions = await page.evaluate(`document.querySelector('.suite-start input[type=file]').accept.split(',')`);
+    assert.equal(new Set(extensions).size,extensions.length);
+    for (const ext of ['.docx','.xlsx','.csv','.pptx']) assert.ok(extensions.includes(ext),ext);
+    await page.send('Input.dispatchDragEvent',{type:'dragEnter',x:100,y:130,data:{items:[{mimeType:'text/plain',data:'not a file'}],dragOperationsMask:1}});
+    assert.equal(await page.evaluate(`!!document.querySelector('.suite-drop')`),false);
+    // CDP dragCancel alone does not dispatch dragleave to the last hovered element.
+    await page.send('Input.dispatchDragEvent',{type:'dragOver',x:-30,y:130,data:{items:[{mimeType:'text/plain',data:'not a file'}],dragOperationsMask:1}});
+    await page.send('Input.dispatchDragEvent',{type:'dragCancel',x:-30,y:130,data:{items:[],dragOperationsMask:1}});
+    await drag('dragEnter',csv);
+    assert.equal(await page.evaluate(`!!document.querySelector('.suite-drop')?.offsetWidth`),true,'file entry shows the drop target');
+    await drag('dragOver',csv,350);
+    assert.equal(await page.evaluate(`getComputedStyle(document.querySelector('.suite-drop')).pointerEvents`),'none');
+    await drag('dragOver',csv,-30);
+    await drag('dragCancel',csv);
+    assert.equal(await page.evaluate(`!!document.querySelector('.suite-drop')`),false,'leaving the page clears the drop target');
+    for (const file of [unknown,csv]) {
+      await drag('dragEnter',file);
+      await drag('dragOver',file);
+      await drag('drop',file);
+      if (file===unknown) {
+        assert.equal(await page.evaluate(`!!document.querySelector('.suite-main [role=alert]') && !document.querySelector('.suite-drop')`),true);
+        await page.evaluate(`document.querySelector('.suite-main [role=alert] button').click()`);
+      }
+    }
+    assert.ok(await waitFor(`window.L?.grid?.wb && L.grid.sheet().get(1,1)?.v===42`),'local dropped CSV reaches the workbook offline');
+    await page.evaluate(`document.querySelector('.suite-editor > .back').click()`);
+    assert.ok(await waitFor(`document.querySelector('.suite-start')`));
     for (const [index, app] of ['wordx', 'excelx', 'pptx'].entries()) {
       if (!index) {
         await page.send('Page.navigate', { url: new URL(`./?new=${app}`, `${origin}/manifest.webmanifest`).href });
@@ -118,9 +158,58 @@ test('the production React suite can edit and save Office files entirely offline
       })()`);
       assert.equal(roundTrip, true, `${app} reads the edited content back from the file saved offline`);
       t.diagnostic(`${app}: offline OOXML round trip verified`);
+      await page.evaluate(`(async()=>{
+        const dir=await navigator.storage.getDirectory();
+        const handle=await dir.getFileHandle('${name}',{create:true});
+        const writer=await handle.createWritable();
+        await writer.write(window.__offlineFile);
+        await writer.close();
+      })()`);
       const localWrite = await page.evaluate('window.__offlineSaved');
       assert.ok(localWrite && localWrite.name.endsWith(app === 'wordx' ? '.docx' : app === 'excelx' ? '.xlsx' : '.pptx') && localWrite.size > 100 && localWrite.signature.join(',') === '80,75,3,4', `${app} writes a non-empty ZIP-based Office document to local storage: ${JSON.stringify({ localWrite, pickerCalls: await page.evaluate('window.__offlinePickerCalls') })}`);
     }
+    // Simulate only OS dispatch; the handles and offline OOXML files are real.
+    await page.evaluate(`document.querySelector('.suite-editor > .back').click()`);
+    await waitFor(`document.querySelector('.suite-start,dialog:modal,.dlg[role=dialog]')`);
+    await page.evaluate(`[...document.querySelectorAll('dialog:modal button,.dlg-foot button')].find(button=>/^(No|否|Discard|Don’t Save|Don't Save)/.test(button.textContent.trim()))?.click()`);
+    assert.ok(await waitFor(`document.querySelector('.suite-start')`),await page.evaluate(`document.body.innerText.slice(-500)`));
+    assert.equal(await page.evaluate('typeof window.receiveLaunch'),'function','Start Center accepts installed file launches offline');
+    await page.send('Emulation.setDeviceMetricsOverride',{width:390,height:700,deviceScaleFactor:1,mobile:false});
+    await page.evaluate(`document.querySelector('.suite-footer-links button:nth-child(2)').click()`);
+    assert.ok(await waitFor(`document.querySelectorAll('.suite-look-card').length===3`));
+    assert.ok(await page.evaluate(`(() => {
+      const dialog=document.querySelector('.suite-preferences');
+      const card=document.querySelector('.suite-look-card [data-look=paper]').closest('button');
+      card.focus();
+      return dialog.scrollWidth<=dialog.clientWidth && dialog.getBoundingClientRect().height<=innerHeight;
+    })()`),'theme previews fit a narrow window');
+    await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',windowsVirtualKeyCode:13});
+    await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    assert.ok(await waitFor(`VO.look.get()==='paper' && document.documentElement.dataset.look==='paper'`), await page.evaluate(`JSON.stringify([document.activeElement.className,VO.look.get(),document.documentElement.dataset.look])`));
+    await page.evaluate(`(async()=>{
+      const dir=await navigator.storage.getDirectory();
+      const files=await Promise.all(['Offline.xlsx','Offline.pptx','Offline.docx'].map(name=>dir.getFileHandle(name)));
+      window.receiveLaunch({files:[{getFile:async()=>{throw new Error('Handle revoked')}} , ...files.slice(0,2)]});
+      window.nextLaunch=files[2];
+    })()`);
+    await page.evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))`);
+    await page.send('Emulation.clearDeviceMetricsOverride');
+    assert.ok(await waitFor(`document.querySelector('.suite-main [role=alert]')?.textContent.includes('Handle revoked')`));
+    await page.evaluate(`document.querySelector('.suite-main [role=alert] button').click()`);
+    const content = {
+      excelx: `L.grid?.wb && L.editor.cellText(L.grid.wb.sheets[0],0,0)==='Offline edit'`,
+      pptx: `L.pres?.slides.length>1`,
+      wordx: `L.D?.doc && L.D.ptext(L.D.firstPara(L.D.doc.main.blocks)).includes('offline')`,
+    };
+    for (const [app,check] of Object.entries(content)) {
+      assert.ok(await waitFor(`document.querySelector('[data-vibeoffice-react-shell="${app}"]') && document.title.includes('Offline') && (${check})`),`${app}: ${await page.evaluate('document.title')}`);
+      if (app==='excelx') {
+        await page.evaluate(`window.receiveLaunch({files:[window.nextLaunch]})`);
+        assert.ok(await page.evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(L.APP_ID==='excelx'))))`),'additional launches do not replace the active workbook');
+      }
+      if (app!=='wordx') await page.evaluate(`document.querySelector('.suite-editor > .back').click()`);
+    }
+    t.diagnostic('offline file-launch queue delivered all three documents in order');
   } finally {
     if (page) {
       await page.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }).catch(() => {});

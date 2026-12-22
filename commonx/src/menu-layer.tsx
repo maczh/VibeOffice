@@ -19,7 +19,7 @@ export interface ReactMenuItem {
   radio?: boolean;
   bold?: boolean;
   tip?: string;
-  sub?: unknown[];
+  sub?: unknown[] | (() => unknown[]);
   run?: () => unknown;
   cmd?: string;
   arg?: unknown;
@@ -37,6 +37,10 @@ export interface ReactMenuRequest {
   anchor?: Element;
   resolveItems: (items: unknown) => ReactMenuItem[];
   execute: (item: ReactMenuItem) => void;
+}
+
+function selectableItem(item: ReactMenuItem): boolean {
+  return !item.sep && !item.heading && !item.custom && !item.disabled && (!item.enabled || item.enabled());
 }
 
 interface MenuLayerProps {
@@ -77,6 +81,7 @@ export function MenuLayer({ host }: MenuLayerProps) {
   const [activeBar, setActiveBar] = useState<number | null>(null);
   const panelRefs = useRef<Array<HTMLDivElement | null>>([]);
   const dialogs = useRef(new Set<LegacyDialogMountRequest>());
+  const returnFocus = useRef<HTMLElement | null>(null);
   const activeHost = useCallback((active: boolean) => {
     const direct = (window as Window & { VO?: { reactDirectHost?: { menuOpen?: boolean; menuBarApi?: { active: number | null } } } }).VO?.reactDirectHost;
     if (direct) direct.menuOpen = active;
@@ -94,15 +99,30 @@ export function MenuLayer({ host }: MenuLayerProps) {
   // Keep the host-facing lifecycle flag aligned with committed React state.
   // Window resize/blur can close a menu while another event is still queued;
   // publishing from the committed stack prevents a stale `menuOpen` value.
+  const menuOpen = stack.length > 0;
   useLayoutEffect(() => {
-    activeHost(stack.length > 0);
-  }, [activeHost, stack.length]);
+    activeHost(menuOpen);
+    // Unlike the classic menu, the React panel takes DOM focus. Remember the
+    // original editor control across menu switches and nested submenus.
+    const doc = host.ownerDocument;
+    const active = doc.activeElement;
+    if (menuOpen) {
+      returnFocus.current = doc.defaultView && active instanceof doc.defaultView.HTMLElement && host.contains(active) ? active : null;
+    } else {
+      const previous = returnFocus.current;
+      returnFocus.current = null;
+      // A command may already have focused a dialog or another document.
+      if (active === doc.body && previous?.isConnected && host.contains(previous)) {
+        previous.focus({ preventScroll: true });
+      }
+    }
+  }, [activeHost, host, menuOpen]);
 
   useEffect(() => {
     const open = (event: Event) => {
       const request = (event as CustomEvent<ReactMenuRequest & { depth?: number }>).detail;
       if (!request || !Array.isArray(request.items)) return;
-      const frame: MenuFrame = { ...request, active: request.selectFirst ? request.items.findIndex((item) => !item.disabled && !item.sep && !item.heading && !item.custom) : -1 };
+      const frame: MenuFrame = { ...request, active: request.selectFirst ? request.items.findIndex(selectableItem) : -1 };
       setStack((current) => request.depth ? [...current.slice(0, request.depth), frame] : [frame]);
       if (!request.depth) setActiveBar(request.fromBar ?? null);
       activeHost(true);
@@ -156,6 +176,7 @@ export function MenuLayer({ host }: MenuLayerProps) {
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (panelRefs.current.some((panel) => panel?.contains(target)) || stack.some((menu) => menu.anchor?.contains(target))) return;
+      returnFocus.current = null;
       close();
     };
     const keydown = (event: KeyboardEvent) => {
@@ -165,20 +186,23 @@ export function MenuLayer({ host }: MenuLayerProps) {
       const depth = stack.length - 1;
       const menu = stack[depth];
       if (!menu) return;
-      const selectable = menu.items.map((item, index) => ({ item, index })).filter(({ item }) => !item.sep && !item.heading && !item.custom && !item.disabled);
+      const selectable = menu.items.map((item, index) => ({ item, index })).filter(({ item }) => selectableItem(item));
       const move = (direction: number) => {
         if (!selectable.length) return;
         const index = selectable.findIndex(({ index }) => index === menu.active);
         const nextIndex = index < 0 ? (direction > 0 ? 0 : selectable.length - 1) : (index + direction + selectable.length) % selectable.length;
         const next = selectable[nextIndex];
-        if (next) setStack((current) => current.map((frame, level) => level === depth ? { ...frame, active: next.index } : frame));
+        if (next) {
+          panelRefs.current[depth]?.querySelector(`[data-menu-index="${next.index}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          setStack((current) => current.map((frame, level) => level === depth ? { ...frame, active: next.index } : frame));
+        }
       };
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(depth); }
       else if (event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); move(1); }
       else if (event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); move(-1); }
       else if (event.key === 'ArrowRight') {
         const item = menu.items[menu.active];
-        if (item?.sub) { event.preventDefault(); event.stopPropagation(); openSub(depth, menu.active); }
+        if (item?.sub) { event.preventDefault(); event.stopPropagation(); openSub(depth, menu.active, true); }
       } else if (event.key === 'ArrowLeft' && depth > 0) { event.preventDefault(); event.stopPropagation(); close(depth); }
       else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && depth === 0 && menu.fromBar != null && menuBar) {
         event.preventDefault(); event.stopPropagation();
@@ -194,7 +218,7 @@ export function MenuLayer({ host }: MenuLayerProps) {
         else { event.preventDefault(); event.stopPropagation(); }
       } else { event.preventDefault(); event.stopPropagation(); }
     };
-    const closeForWindowChange = () => close();
+    const closeForWindowChange = () => { returnFocus.current = null; close(); };
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', keydown, true);
     window.addEventListener('blur', closeForWindowChange);
@@ -207,13 +231,14 @@ export function MenuLayer({ host }: MenuLayerProps) {
     };
   }, [stack, close, menuBar]);
 
-  const openSub = (depth: number, index: number) => {
-    const menu = stack[depth], row = panelRefs.current[depth]?.querySelectorAll<HTMLElement>('.m-item')[index], item = menu?.items[index];
-    if (!menu || !row || !item?.sub) return;
+  const openSub = (depth: number, index: number, selectFirst = false) => {
+    const menu = stack[depth], row = panelRefs.current[depth]?.querySelector<HTMLElement>(`[data-menu-index="${index}"]`), item = menu?.items[index];
+    if (!menu || !row || !item?.sub || !selectableItem(item)) return;
     const rect = row.getBoundingClientRect();
     const submenuItems = menu.resolveItems(item.sub);
     setStack((current) => [...current.slice(0, depth + 1), {
-      ...menu, items: submenuItems, left: rect.right - 3, top: rect.top - 3, side: rect.left, anchor: row, active: -1,
+      ...menu, items: submenuItems, left: rect.right - 3, top: rect.top - 3, side: rect.left, anchor: row,
+      active: selectFirst ? submenuItems.findIndex(selectableItem) : -1,
     }]);
   };
   const activate = (depth: number, index: number) => {
@@ -224,6 +249,7 @@ export function MenuLayer({ host }: MenuLayerProps) {
     menu.execute(item);
   };
 
+  const displayed = useRef(new WeakMap<HTMLElement, MenuFrame['items']>());
   useLayoutEffect(() => {
     stack.forEach((menu, depth) => {
       const panel = panelRefs.current[depth];
@@ -233,9 +259,17 @@ export function MenuLayer({ host }: MenuLayerProps) {
       const top = Math.max(2, menu.top + rect.height > window.innerHeight - 2 ? window.innerHeight - rect.height - 2 : menu.top);
       panel.style.left = `${left}px`;
       panel.style.top = `${top}px`;
-      if (menu.active >= 0) panel.querySelectorAll<HTMLElement>('.m-item')[menu.active]?.classList.add('act');
+      // Reveal the current value once per list, not again on every hover.
+      if (displayed.current.get(panel) !== menu.items) {
+        displayed.current.set(panel, menu.items);
+        panel.scrollTop = 0;
+        if (panel.classList.contains('combo-list')) {
+          panel.querySelector('.m-item.chk')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+      }
     });
-    if (stack.length) panelRefs.current.at(-1)?.focus({ preventScroll: true });
+    // Closing a submenu leaves a null callback-ref slot beyond the active stack.
+    if (stack.length) panelRefs.current[stack.length - 1]?.focus({ preventScroll: true });
   }, [stack]);
 
   const engineRoot = host.querySelector<HTMLElement>('.vibeoffice-legacy-root[data-vibeoffice-engine-root]');
@@ -261,7 +295,7 @@ export function MenuLayer({ host }: MenuLayerProps) {
     if (item.custom) return <CustomMenuContent key={`custom:${index}`} item={item} close={() => close()} />;
     const disabled = !!item.disabled || !!(item.enabled && !item.enabled());
     const checked = !!item.checked;
-    return <div key={`${item.cmd || item.label || index}:${index}`} className={`m-item${disabled ? ' dis' : ''}${checked ? ' chk' : ''}${item.sub ? ' has-sub' : ''}${item.bold ? ' bold' : ''}${menu.active === index ? ' act' : ''}`} role="menuitem" aria-disabled={disabled ? 'true' : undefined} title={item.tip || undefined} onPointerEnter={() => {
+    return <div key={`${item.cmd || item.label || index}:${index}`} className={`m-item${disabled ? ' dis' : ''}${checked ? ' chk' : ''}${item.sub ? ' has-sub' : ''}${item.bold ? ' bold' : ''}${menu.active === index ? ' act' : ''}`} data-menu-index={index} role="menuitem" aria-disabled={disabled ? 'true' : undefined} title={item.tip || undefined} onPointerEnter={() => {
       setStack((current) => current.map((frame, level) => level === depth ? { ...frame, active: index } : frame));
       if (item.sub && !disabled) openSub(depth, index);
       else close(depth + 1);

@@ -11,9 +11,15 @@ type Runtime = { dlg?: { reactFindCatalog?(): Catalog | null; reactFindAction?: 
 export function ExcelxFindDialog() {
   const runtime = useExcelxRuntime<Runtime>();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
+  // Selection snapshots reuse result objects; each Find All creates fresh ones.
+  const [selected, setSelected] = useState<Result | null>(null);
   const id = useId().replaceAll(':', '');
   useEffect(() => {
-    const refresh = () => setCatalog(runtime?.dlg?.reactFindCatalog?.() || null);
+    const refresh = () => {
+      const next = runtime?.dlg?.reactFindCatalog?.() || null;
+      if (!next?.results.length) setSelected(null);
+      setCatalog(next);
+    };
     const off = runtime?.bus?.on('excelx-find-dialog', refresh);
     return () => { off?.(); if (runtime?.dlg?.reactFindCatalog?.()) runtime?.dlg?.reactFindAction?.('close'); };
   }, []);
@@ -52,7 +58,7 @@ export function ExcelxFindDialog() {
           <label><input type="checkbox" checked={catalog.state.whole} onChange={(event) => set('whole', event.currentTarget.checked)} />{mnemonic('Match entire cell c&ontents')}</label>
         </div>}
       </div>
-      {catalog.results.length > 0 && <div className="excelx-find-dialog__results"><table className="fr-table"><thead><tr>{['Book|workbook', 'Sheet', 'Name', 'Cell', 'Value', 'Formula'].map((heading) => <th key={heading}>{t(heading)}</th>)}</tr></thead><tbody>{catalog.results.map((result) => <tr key={`${result.book}-${result.sheet}-${result.cell}`} onClick={() => action?.('select', undefined, result.index)}><td translate="no">{result.book}</td><td translate="no">{result.sheet}</td><td translate="no">{result.name}</td><td translate="no">{result.cell}</td><td translate="no">{result.value}</td><td translate="no">{result.formula}</td></tr>)}</tbody></table></div>}
+      {catalog.results.length > 0 && <div className="excelx-find-dialog__results"><table className="fr-table"><thead><tr>{['Book|workbook', 'Sheet', 'Name', 'Cell', 'Value', 'Formula'].map((heading) => <th key={heading}>{t(heading)}</th>)}</tr></thead><tbody>{catalog.results.map((result) => <tr key={`${result.book}-${result.sheet}-${result.cell}`} className={selected === result ? 'on' : undefined} aria-selected={selected === result} onClick={() => { if (action?.('select', undefined, result.index)) setSelected(result); }}><td translate="no">{result.book}</td><td translate="no">{result.sheet}</td><td translate="no">{result.name}</td><td translate="no">{result.cell}</td><td translate="no">{result.value}</td><td translate="no">{result.formula}</td></tr>)}</tbody></table></div>}
       <div className="hint" aria-live="polite">{catalog.status}</div>
     </div>
     <div className="dlg-foot">

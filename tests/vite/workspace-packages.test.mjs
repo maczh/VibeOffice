@@ -394,12 +394,35 @@ test('editor packages can be packed with the shared peer and same-origin engine 
   }
 });
 
+test('React launch metadata and template previews only target packaged editors', () => {
+  const products = { wordx: ['Wordx', '.docx'], excelx: ['Excelx', '.xlsx'], pptx: ['PPTX', '.pptx'] };
+  for (const app of [...Object.keys(products), 'suite']) {
+    const root = new URL(app === 'suite' ? '../../suite/dist/' : `../../${app}/standalone/`, import.meta.url);
+    const read = file => JSON.parse(readFileSync(new URL(file, root), 'utf8'));
+    const manifest = read('manifest.webmanifest');
+    const templates = read('common/templates.json');
+    const ids = app === 'suite' ? Object.keys(products) : [app];
+    assert.deepEqual(manifest.shortcuts.map(item => item.url), ids.map(id => `./?new=${id}`), app);
+    assert.deepEqual(manifest.screenshots.map(item => item.src), ids.map(id => `${id}/preview.jpg`));
+    assert.deepEqual(Object.keys(templates), ids);
+    if (app !== 'suite') assert.equal(manifest.name, products[app][0]);
+    assert.equal(manifest.file_handlers.length, ids.length);
+    for (const id of ids) {
+      assert.ok(manifest.file_handlers.some(handler => Object.values(handler.accept).flat().includes(products[id][1])));
+      for (const asset of [`${id}/preview.jpg`, ...templates[id].map(item => item.img).filter(Boolean)]) {
+        assert.ok(existsSync(new URL(asset, root)), `${app}: missing ${asset}`);
+      }
+    }
+  }
+});
+
 test('React production engine assets are emitted only under the current product routes', () => {
   const adapter = readFileSync(new URL('../../tools/vite/legacy-runtime.mjs', import.meta.url), 'utf8');
   assert.match(adapter, /for \(const name of apps\) \{\s*const retired = path\.join\(output, legacyFolders\[name\]\);\s*await rm\(retired, \{ recursive: true, force: true \}\);/);
   assert.match(adapter, /\['common', 'common'\]/, 'shared engine assets remain available to the renamed route');
   for (const [app, retired] of [['wordx', 'quire'], ['excelx', 'ledger'], ['pptx', 'lectern']]) {
-    assert.match(adapter, new RegExp(`${app}: '${retired}'`), `${app} engine assets are copied to the current product route`);
+    assert.deepEqual(JSON.parse(reactTemplates(JSON.stringify({ [retired]: [{ img: `${retired}/preview.jpg` }] }), [app])),
+      { [app]: [{ img: `${app}/preview.jpg` }] });
   }
 });
 

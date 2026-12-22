@@ -121,7 +121,7 @@ input, select, textarea { font: inherit; color: var(--ink); }
 .tp-head.react-pane-adapter { display: none; }
 .react-task-head-root { display: none; }
 .react-task-head-root.vibeoffice-react-owned { display: block; }
-.react-task-head-root .tp-title { background: none; color: inherit; font: inherit; text-align: left; cursor: default; }
+.react-task-head-root .tp-title { background: none; color: inherit; font: inherit; font-weight: bold; text-align: left; cursor: default; }
 .tp-nav { width: 18px; height: 18px; border: 1px solid transparent; background: none; padding: 0; display: flex; align-items: center; justify-content: center; }
 .tp-nav:not(:disabled):hover { background: var(--menu-hot); border-color: var(--hot-border); }
 .tp-nav:disabled { opacity: .4; }

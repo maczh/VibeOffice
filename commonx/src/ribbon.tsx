@@ -2,7 +2,10 @@ import { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef
 import { createPortal, flushSync } from 'react-dom';
 import { RibbonComboControl, type ComboOptions } from './combo.js';
 
+import { commandSwatchStyle } from './command-swatch.js';
+
 interface LegacyCommand {
+  swatch?: () => string;
   label?: string;
   tip?: string;
   tbLabel?: string;
@@ -92,7 +95,7 @@ function RibbonMenuControl({ item, size, spec }: { item: LegacyRibbonItem; size:
   };
 
   if (split && id) return <div className={`tb-split rb-${actualSize}`}>
-    <button type="button" className={`tb-btn${label ? ' with-label' : ''}`} data-cmd={id} data-tip={tip} aria-label={office.ui.stripAmp(command?.label || label || id)} aria-pressed={command?.checked ? checked(command) : undefined} disabled={!enabled(command)} dangerouslySetInnerHTML={{ __html: iconHtml + labelHtml }} onPointerDown={(event) => event.preventDefault()} onClick={(event) => office.ui.exec(id, item.arg, event.nativeEvent)} />
+    <button type="button" className={`tb-btn${label ? ' with-label' : ''}`} data-cmd={id} style={commandSwatchStyle(command)} data-tip={tip} aria-label={office.ui.stripAmp(command?.label || label || id)} aria-pressed={command?.checked ? checked(command) : undefined} disabled={!enabled(command)} dangerouslySetInnerHTML={{ __html: iconHtml + labelHtml }} onPointerDown={(event) => event.preventDefault()} onClick={(event) => office.ui.exec(id, item.arg, event.nativeEvent)} />
     <button type="button" className="tb-dd" aria-label={`More ${office.ui.stripAmp(command?.label || id)} options`} aria-haspopup="menu" data-tip={`More ${office.ui.stripAmp(command?.label || id)} options`} onPointerDown={(event) => event.preventDefault()} onClick={(event) => openMenu(event.currentTarget.parentElement as HTMLElement)}><span className="dd-arrow" /></button>
   </div>;
 
@@ -121,7 +124,7 @@ function RibbonItem({ value, size = 'medium', spec, refresh }: { value: LegacyRi
   return <button
     type="button"
     className={`tb-btn rb-${actualSize}${label ? ' with-label' : ''}${checked(command) ? ' on' : ''}${enabled(command) ? '' : ' dis'}`}
-    data-cmd={id}
+    data-cmd={id} style={commandSwatchStyle(command)}
     data-tip={title}
     aria-label={office.ui.stripAmp(command?.label || label || id)}
     aria-pressed={command?.checked ? checked(command) : undefined}

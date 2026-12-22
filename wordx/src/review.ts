@@ -30,7 +30,7 @@ export function installWordxReview(runtime: Window): void {
   RV.toggleTracking = function () {
     const d = doc();
     d.settings.track = !d.settings.track;
-    d.dirty = true;
+    D.markDirty(d);
     app().status(d.settings.track ? 'Track Changes is on.' : 'Track Changes is off.');
     if (d.settings.track && app().opts.toolbars.reviewing === 'auto') app().updateToolbars();
     app().updateStatus();

@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { commandSwatchStyle } from './command-swatch.js';
+
 interface ToolbarCommand {
+  swatch?: () => string;
   label?: string;
   tbLabel?: string;
   tip?: string;
@@ -55,6 +58,7 @@ function CommandButton({ id, refresh, options, reactControl }: { id: string; ref
     type="button"
     className={`tb-btn${label ? ' with-label' : ''}${isChecked ? ' on' : ''}${isEnabled ? '' : ' dis'}`}
     data-cmd={id}
+    style={commandSwatchStyle(command)}
     data-react-command={id}
     data-react-toolbar-control={reactControl ? 'button' : undefined}
     data-tip={tip}

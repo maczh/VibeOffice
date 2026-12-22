@@ -1,6 +1,6 @@
 import { Children, createElement, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { DraftRecoveryPane } from '@vibeoffice/core';
+import { commandSwatchStyle, DraftRecoveryPane } from '@vibeoffice/core';
 import type { PptxRibbonSpec, RibbonContext, RibbonItem } from './ribbon-spec.js';
 import { PptxPreviewArtwork } from './slides-pane.js';
 
@@ -11,7 +11,7 @@ interface TaskContentRuntime {
   clipart?: { search(query: string): Array<{ id: string; name: string; svg: string }>; url(item: { id: string; name: string; svg: string }): string };
   panes?: { helpQuery?: string; reactDesignCatalog?(): DesignCatalog; reactApplyDesign?(key: string, all: boolean): void; reactApplyUsedDesign?(id: string): void; reactBrowseDesign?(): void; reactDesignMenu?(key: string, x: number, y: number): void; reactColorCatalog?(): { current: ColorScheme; schemes: ColorScheme[] }; reactApplyColorScheme?(scheme: ColorScheme, all: boolean): void; reactColorMenu?(scheme: ColorScheme, x: number, y: number): void; reactEditColorScheme?(): void; reactAnimationSchemes?(): AnimationSchemeChoice[]; reactApplyAnimationScheme?(definition: AnimationDefinition, all: boolean): void; reactPlayAnimationPreview?(): void; reactLayoutCatalog?(): LayoutCatalog; reactApplyLayout?(key: string): void; reactLayoutMenu?(key: string, x: number, y: number): void; reactSetLayoutPaneOnNew?(value: boolean): void; reactTransitionCatalog?(): TransitionCatalog; reactChooseTransition?(choice: TransitionChoice): void; reactSetTransitionSpeed?(speed: string): void; reactSetTransitionClick?(enabled: boolean): void; reactSetTransitionAfter?(seconds: number | null): void; reactTransitionToAll?(): void; reactPreviewTransition?(): void; reactSetAutoPreview?(enabled: boolean): void; reactCustomAnimationCatalog?(): CustomAnimationCatalog; reactAddAnimationMenu?(x: number, y: number): void; reactSelectAnimation?(id: string): void; reactAnimationMenu?(id: string, x: number, y: number): void; reactRemoveAnimation?(id: string): void; reactUpdateAnimation?(key: string, value: string | number): void; reactMoveAnimation?(delta: number): void; reactAnimationOptions?(id: string): void; reactPlayAnimation?(id?: string): void; reactSetAnimationAutoPreview?(enabled: boolean): void; reactClipboardCatalog?(): Array<{ index: number; kind: string; label: string; icon: string }>; reactPasteClipboard?(index: number): void; reactPasteAllClipboard?(): void; reactClearClipboard?(): void; task?: { current?: string; registry?: Record<string, { title: string }>; show(id: string): void; helpData?: { topics: Array<[string, string]>; keys: Array<[string, string]> } } };
   ribbonSpec?(): PptxRibbonSpec;
-  ui?: { exec(command: string, arg?: unknown, event?: Event): unknown; cmds?: Record<string, { label?: string; tip?: string; icon?: string; key?: string; enabled?: () => boolean; checked?: () => boolean }>; stripAmp?(value: string): string; openMenu?(items: unknown[], rect: DOMRect | { left: number; bottom: number }): unknown; keyText?(key: string): string };
+  ui?: { exec(command: string, arg?: unknown, event?: Event): unknown; cmds?: Record<string, { label?: string; tip?: string; icon?: string; key?: string; enabled?: () => boolean; checked?: () => boolean; swatch?: () => string }>; stripAmp?(value: string): string; openMenu?(items: unknown[], rect: DOMRect | { left: number; bottom: number }): unknown; keyText?(key: string): string };
   icons?: { get(name: string, size?: number): string; app?(size?: number): string };
   t?(message: string, ...args: unknown[]): string;
   bus?: { on(event: string, listener: () => void): () => void };
@@ -344,6 +344,8 @@ function HelpPane({ L, task, mount }: { L: TaskContentRuntime; task: NonNullable
 }
 
 function ContextualToolsPane({ L, mount, context }: { L: TaskContentRuntime; mount: HTMLElement; context: RibbonContext }) {
+  const [, refresh] = useState(0);
+  useEffect(() => L.bus?.on('ui-refresh', () => refresh(value => value + 1)), [L]);
   return createPortal(<div className="tp-body tp-tools-panel">
     {context.tabs.flatMap((tab) => tab.groups).map((group, groupIndex) => <section className="tp-sec" key={`${context.id}-${groupIndex}`}>
       <div className="tp-h">{translate(L, group.label)}</div>
@@ -358,11 +360,12 @@ function ContextualToolsPane({ L, mount, context }: { L: TaskContentRuntime; mou
 function ContextualRibbonItem({ L, ownerDocument, item: value, size }: { L: TaskContentRuntime; ownerDocument: Document; item: RibbonItem; size: 'large' | 'medium' | 'small' }) {
   const item = typeof value === 'string' ? { cmd: value } : value;
   if (item.row) return <div className="rb-row">{item.row.map((child, index) => child === '|' ? <span className="rb-gap" key={`gap-${index}`} /> : <ContextualRibbonItem L={L} ownerDocument={ownerDocument} item={child} size="small" key={`item-${index}`} />)}</div>;
-  if (item.make) return <ContextualControlSlot make={item.make} ownerDocument={ownerDocument} size={item.size || size} />;
+  // The vertical tools pane uses compact controls even for large ribbon commands.
+  const actualSize = item.size === 'small' ? 'small' : size;
+  if (item.make) return <ContextualControlSlot make={item.make} ownerDocument={ownerDocument} size={actualSize} />;
 
   const commandId = item.cmd || item.split;
   const command = commandId ? L.ui?.cmds?.[commandId] : undefined;
-  const actualSize = item.size || size;
   const rawLabel = actualSize === 'small' ? '' : item.label ?? (item.drop || (commandId ? command?.label || commandId : ''));
   const label = rawLabel ? (L.ui?.stripAmp?.(rawLabel) || rawLabel.replace('&', '')) : '';
   const iconName = item.icon || (commandId ? L.ribbonSpec?.().icons[commandId] || command?.icon : undefined);
@@ -376,14 +379,14 @@ function ContextualRibbonItem({ L, ownerDocument, item: value, size }: { L: Task
   const iconLabel = <>{icon && <span className="tb-icon" aria-hidden="true"><PptxPreviewArtwork markup={icon} /></span>}{label && <span className="tb-lbl">{translate(L, label)}</span>}</>;
 
   if (item.split && commandId) return <div className={`tb-split rb-${actualSize}`}>
-    <button type="button" className={`tb-btn${label ? ' with-label' : ''}`} data-cmd={commandId} data-tip={tip} aria-label={L.ui?.stripAmp?.(command?.label || label || commandId) || label || commandId} aria-pressed={command?.checked ? !!command.checked() : undefined} disabled={command?.enabled ? !command.enabled() : false} onPointerDown={(event) => event.preventDefault()} onClick={(event) => L.ui?.exec(commandId, item.arg, event.nativeEvent)}>{iconLabel}</button>
+    <button type="button" className={`tb-btn${label ? ' with-label' : ''}`} data-cmd={commandId} style={commandSwatchStyle(command)} data-tip={tip} aria-label={L.ui?.stripAmp?.(command?.label || label || commandId) || label || commandId} aria-pressed={command?.checked ? !!command.checked() : undefined} disabled={command?.enabled ? !command.enabled() : false} onPointerDown={(event) => event.preventDefault()} onClick={(event) => L.ui?.exec(commandId, item.arg, event.nativeEvent)}>{iconLabel}</button>
     <button type="button" className="tb-dd" aria-label={translate(L, 'More {0} options', label || commandId)} aria-haspopup="menu" data-tip={translate(L, 'More {0} options', label || commandId)} onPointerDown={(event) => event.preventDefault()} onClick={(event) => openMenu(event.currentTarget.parentElement as HTMLElement)}><span className="dd-arrow" /></button>
   </div>;
   if (item.drop) return <button type="button" className={`tb-btn tb-drop rb-${actualSize}${label ? ' with-label' : ''}`} data-tip={tip} aria-label={tip} aria-haspopup="menu" onPointerDown={(event) => event.preventDefault()} onClick={(event) => openMenu(event.currentTarget)}>{iconLabel}<span className="dd-arrow" /></button>;
   if (!commandId) return null;
   const enabled = (() => { try { return command?.enabled ? !!command.enabled() : true; } catch { return false; } })();
   const checked = (() => { try { return !!command?.checked?.(); } catch { return false; } })();
-  return <button type="button" className={`tb-btn rb-${actualSize}${label ? ' with-label' : ''}${checked ? ' on' : ''}${enabled ? '' : ' dis'}`} data-cmd={commandId} data-tip={tip} aria-label={L.ui?.stripAmp?.(command?.label || label || commandId) || label || commandId} aria-pressed={command?.checked ? checked : undefined} disabled={!enabled} onPointerDown={(event) => event.preventDefault()} onClick={(event) => L.ui?.exec(commandId, item.arg, event.nativeEvent)}>{iconLabel}</button>;
+  return <button type="button" className={`tb-btn rb-${actualSize}${label ? ' with-label' : ''}${checked ? ' on' : ''}${enabled ? '' : ' dis'}`} data-cmd={commandId} style={commandSwatchStyle(command)} data-tip={tip} aria-label={L.ui?.stripAmp?.(command?.label || label || commandId) || label || commandId} aria-pressed={command?.checked ? checked : undefined} disabled={!enabled} onPointerDown={(event) => event.preventDefault()} onClick={(event) => L.ui?.exec(commandId, item.arg, event.nativeEvent)}>{iconLabel}</button>;
 }
 
 function ContextualControlSlot({ make, ownerDocument, size }: { make: () => HTMLElement; ownerDocument: Document; size: 'large' | 'medium' | 'small' }) {

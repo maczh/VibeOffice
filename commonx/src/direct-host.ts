@@ -51,17 +51,24 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
     const allowedRemoteOrigins = new Set(remoteOrigins.map((origin) => new URL(origin).origin));
     const urlProvider = createUrlReadProvider(remoteOrigins, view.fetch.bind(view));
     let disposed = false;
-    let current: LocalDocument | undefined;
+    // A mount can contain several open documents. Associate a picker result only
+    // when the engine reports which document actually opened that File.
+    const opening = new WeakMap<File, LocalDocument>();
+    const bindings = new WeakMap<object, LocalDocument>();
     let hooks: EngineHooks | undefined;
     let stopEngine: void | (() => void);
     let latestDraftUpdate: { editor: string; drafts: LocalDraft<Blob>[]; restore(draft: LocalDraft<Blob>): void; discard(id: string): Promise<void> } | undefined;
     const live = () => !disposed && !signal.aborted;
     const cancelled = () => new view.DOMException('The editor mount was cancelled', 'AbortError');
+    // Only files created by this mount's recovery flow can claim a persisted draft.
+    const recoveryFiles = new WeakMap<File, string>();
     const restore = (draft: LocalDraft<Blob>) => {
       if (!live()) return;
       if (!isDraft(draft, options.editor)) throw new TypeError(`Invalid ${options.editor} draft`);
       if (!hooks?.open) return;
-      void hooks.open(new File([draft.snapshot], draft.name), { draft: true, name: draft.name, saved: false, lossState: draft.lossState });
+      const file = new File([draft.snapshot], draft.name, { type: draft.snapshot.type });
+      recoveryFiles.set(file, draft.id);
+      void hooks.open(file, { draft: true, name: draft.name, saved: false, lossState: draft.lossState });
     };
     const publishDrafts = async () => {
       const drafts = await store.list(options.editor, signal);
@@ -86,12 +93,15 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
     const template = source.searchParams.get('template');
     const save = async (name: string, blob: Blob, saveAs: boolean) => {
       if (!live()) throw new DOMException('The editor mount was cancelled', 'AbortError');
+      const active = hooks?.current?.();
+      const owner = active && typeof active === 'object' ? active : undefined;
+      const current = owner ? bindings.get(owner) : undefined;
       const result = options.onSaveFile
         ? await options.onSaveFile(name, blob, current, signal, saveAs ? { saveAs: true } : undefined)
         : await saveLocalDocument(saveAs ? { file: new File([], name) } : current ?? { file: new File([], name) }, blob, name, view, signal);
       if (!live()) throw new DOMException('The editor mount was cancelled', 'AbortError');
       if (result === null) return 'cancelled';
-      if (result) current = result;
+      if (result && owner) bindings.set(owner, result);
       return 'saved';
     };
     const runtime = {
@@ -101,7 +111,7 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
         if (!live()) return;
         const file = options.onOpenFile ? await options.onOpenFile(signal) : await openLocalDocument(options.accept, view, signal);
         if (!file || !live() || (hooks?.close && !(await hooks.close())) || !live()) return;
-        current = file;
+        opening.set(file.file, file);
         await hooks?.open?.(file.file);
       },
       async openUrl(value: string) {
@@ -116,11 +126,21 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
             remote: { provider: urlProvider, file: remoteFile },
           }));
         if (!file || !live() || (hooks?.close && !(await hooks.close())) || !live()) return;
-        current = file;
+        opening.set(file.file, file);
         await hooks?.open?.(file.file, { url: url.href });
       },
       save(name: string, blob: Blob) { return save(name, blob, false); },
       saveAs(name: string, blob: Blob) { return save(name, blob, true); },
+      documentOpened(file: File, owner: object) {
+        if (!live() || !owner) return;
+        const source = opening.get(file);
+        opening.delete(file);
+        if (source) bindings.set(owner, source);
+        else bindings.delete(owner);
+        const id = recoveryFiles.get(file);
+        recoveryFiles.delete(file);
+        return id;
+      },
       async saveDraft(draft: LocalDraft<Blob>) {
         if (!live() || !isDraft(draft, options.editor)) return;
         await store.put(draft, signal);
@@ -137,7 +157,7 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
         hooks = mountedHooks;
         const initial = options.initialDocument ?? (options.initialFile ? { file: options.initialFile } : undefined);
         if (initial) {
-          current = initial;
+          opening.set(initial.file, initial);
           void mountedHooks.open?.(initial.file, { initial: true });
         }
         options.onEngineReady?.(restore);
@@ -209,7 +229,6 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
       if (publishedDrafts && publishedDrafts[options.editor] === latestDraftUpdate) delete publishedDrafts[options.editor];
       latestDraftUpdate = undefined;
       hooks = undefined;
-      current = undefined;
       if (typeof stopEngine === 'function') {
         const stop = stopEngine;
         stopEngine = undefined;

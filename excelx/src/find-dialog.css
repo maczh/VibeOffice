@@ -25,4 +25,5 @@
 .excelx-find-dialog__results { max-height: 180px; overflow: auto; border: 1px solid var(--field-border); background: var(--surface); }
 .excelx-find-dialog__results tbody tr { cursor: default; }
 .excelx-find-dialog__results tbody tr:hover td { background: var(--menu-hot); }
+.excelx-find-dialog__results tbody tr.on td { background: var(--sel); color: var(--sel-ink); }
 .excelx-find-dialog .hint { min-height: 1.2em; }

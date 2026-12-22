@@ -10,13 +10,14 @@ const MIME = new Map([
   ['.woff2', 'font/woff2'], ['.woff', 'font/woff'], ['.ttf', 'font/ttf'], ['.otf', 'font/otf'], ['.png', 'image/png'],
 ]);
 
-function reactManifest(source) {
+const products = [
+  { legacy: 'quire', id: 'wordx', name: 'Wordx', extension: '.docx' },
+  { legacy: 'ledger', id: 'excelx', name: 'Excelx', extension: '.xlsx' },
+  { legacy: 'lectern', id: 'pptx', name: 'PPTX', extension: '.pptx' },
+];
+
+function reactManifest(source, apps) {
   const manifest = JSON.parse(source);
-  const products = [
-    { legacy: 'quire', id: 'wordx', name: 'Wordx' },
-    { legacy: 'ledger', id: 'excelx', name: 'Excelx' },
-    { legacy: 'lectern', id: 'pptx', name: 'PPTX' },
-  ];
   for (const product of products) {
     const shortcut = manifest.shortcuts?.find((entry) => entry.url.startsWith(product.legacy + '/'));
     if (shortcut) {
@@ -28,6 +29,18 @@ function reactManifest(source) {
       screenshot.src = screenshot.src.replace(product.legacy + '/', product.id + '/');
       screenshot.label = screenshot.label?.replace(new RegExp(product.legacy, 'i'), product.name);
     }
+  }
+  const included = products.filter(product => apps.includes(product.id));
+  manifest.shortcuts = manifest.shortcuts?.filter(item => included.some(product => item.url === `./?new=${product.id}`));
+  manifest.screenshots = manifest.screenshots?.filter(item => included.some(product => item.src.startsWith(`${product.id}/`)));
+  // The source manifest groups each editor's MIME types into one handler.
+  manifest.file_handlers = manifest.file_handlers?.filter(handler => {
+    const extensions = Object.values(handler.accept).flat();
+    return included.some(product => extensions.includes(product.extension));
+  });
+  if (included.length === 1) {
+    manifest.name = manifest.short_name = included[0].name;
+    manifest.description = manifest.screenshots?.[0]?.label || manifest.name;
   }
   return JSON.stringify(manifest, null, 2);
 }
@@ -57,15 +70,11 @@ export function editorRuntime(source) {
 }
 
 /** Rebrand generated template metadata and preview URLs for the React package routes. */
-export function reactTemplates(source) {
+export function reactTemplates(source, apps = products.map(product => product.id)) {
   const templates = JSON.parse(source);
-  const products = [
-    { legacy: 'quire', id: 'wordx' },
-    { legacy: 'ledger', id: 'excelx' },
-    { legacy: 'lectern', id: 'pptx' },
-  ];
   const output = {};
   for (const product of products) {
+    if (!apps.includes(product.id)) continue;
     const entries = templates[product.legacy];
     if (!Array.isArray(entries)) continue;
     output[product.id] = entries.map((entry) => ({
@@ -78,7 +87,7 @@ export function reactTemplates(source) {
 
 export function legacyRuntime(app) {
   const apps = Array.isArray(app) ? app : [app];
-  const legacyFolders = { wordx: 'quire', excelx: 'ledger', pptx: 'lectern' };
+  const legacyFolders = Object.fromEntries(products.map(({ id, legacy }) => [id, legacy]));
   if (!apps.length || apps.some((name) => !Object.hasOwn(legacyFolders, name))) throw new TypeError('Unknown editor runtime');
   const roots = new Map([...apps.map((name) => [`/${name}`, path.join(publicRoot, legacyFolders[name])]), ['/common', path.join(publicRoot, 'common')],
     ['/fonts', path.join(publicRoot, 'fonts')], ['/icons', path.join(publicRoot, 'icons')]]);
@@ -113,7 +122,7 @@ export function legacyRuntime(app) {
             response.setHeader('Content-Type', MIME.get(path.extname(target).toLowerCase()) || 'application/octet-stream');
             response.setHeader('Cache-Control', 'no-store');
             const text = contents.toString('utf8');
-            response.end(prefix === '/manifest.webmanifest' ? reactManifest(text) : pathname === '/common/templates.json' ? reactTemplates(text) : contents);
+            response.end(prefix === '/manifest.webmanifest' ? reactManifest(text, apps) : pathname === '/common/templates.json' ? reactTemplates(text, apps) : contents);
           }).catch((error) => error?.code === 'ENOENT' ? next() : next(error));
       });
     },
@@ -133,8 +142,8 @@ export function legacyRuntime(app) {
         const html = await readFile(path.join(publicRoot, legacyFolders[name], 'index.html'), 'utf8');
         await writeFile(path.join(output, name, 'runtime.json'), editorRuntime(html));
       }
-      await writeFile(path.join(output, 'common', 'templates.json'), reactTemplates(await readFile(path.join(publicRoot, 'common', 'templates.json'), 'utf8')));
-      const manifest = reactManifest(await readFile(path.join(publicRoot, 'manifest.webmanifest'), 'utf8'));
+      await writeFile(path.join(output, 'common', 'templates.json'), reactTemplates(await readFile(path.join(publicRoot, 'common', 'templates.json'), 'utf8'), apps));
+      const manifest = reactManifest(await readFile(path.join(publicRoot, 'manifest.webmanifest'), 'utf8'), apps);
       await writeFile(path.join(output, 'manifest.webmanifest'), manifest);
       await cp(path.join(publicRoot, 'sw.js'), path.join(output, 'sw.js'));
     },

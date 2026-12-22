@@ -1193,6 +1193,12 @@ export function installWordxLayout(runtime: Window): void {
       }
       if (res.stop === 'column' && region.ci + 1 < region.frames.length) { region.ci++; continue; }
       if (res.stop === 'full' && region.ci + 1 < region.frames.length) { region.ci++; continue; }
+      // Older compatibility modes carry the final paragraph mark onto the otherwise
+      // empty page. Lay out its zero-length tail so the caret can reach that page.
+      if (res.stop === 'page' && !res.pbb && st.bi === blocks.length && blocks[st.bi - 1]?.t === 'p') {
+        const tail = blocks[st.bi - 1];
+        st = { bi: st.bi - 1, sub: D.plen(tail) };
+      }
       /* new page; try to resync with the previous layout */
       const nextStart = { block: blocks[st.bi], sub: st.sub };
       if (fromPage && LY.resyncOK) {
@@ -1443,7 +1449,9 @@ export function installWordxLayout(runtime: Window): void {
       if (!ps) continue;
       const bi = blocks.indexOf(ps.block);
       if (bi >= 0 && bi <= startBi && (bi < startBi || !ps.sub)) { fromPage = k; break; }
-      if (ps.block === target) { fromPage = k; break; }
+      // A continuation is safe only for the unchanged predecessor. If the first
+      // block itself changed, its earlier pages may already contain stale text.
+      if (startBi < first && ps.block === target) { fromPage = k; break; }
     }
     /* step back one more page if the start block is mid-paragraph */
     if (fromPage > 0 && LY.pages[fromPage].start.sub) fromPage--;

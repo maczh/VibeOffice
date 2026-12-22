@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { checkWordxCore } from '../lib/wordx-core.mjs';
+import { checkExcelxCore } from '../lib/excelx-core.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
@@ -40,6 +42,7 @@ test('an external React host wires its remote provider into direct editor Open a
     assert.deepEqual(await page.evaluate('({ id: L.APP_ID, name: L.APP_NAME, app: L.APP })'), { id: 'wordx', name: 'Wordx', app: 'Wordx' }, 'Wordx engine identity is independent of the embedding document metadata');
     assert.deepEqual(await page.evaluate("({ language: VO.i18n.lang, editorLanguage: VO.reactDirectHost.root.lang, hostLanguage: document.documentElement.lang, hostText: document.querySelector('#host-language-sentinel').textContent })"), { language: 'qps', editorLanguage: 'qps-ploc', hostLanguage: 'en', hostText: 'Create File' }, 'pseudo-localization is scoped to the mounted editor and does not rewrite the embedding host DOM');
     assert.deepEqual(await page.evaluate('[VO.launch, location.search, location.hash]'), [{ new: true }, '?lang=qps&n=77', '#workspace'], 'host query parameters do not renumber editor documents');
+    await checkWordxCore(page);
     const earlyTabSelection = await page.evaluate(`(async () => {
       const shows = [];
       const tabs = L.ui.tabs(['First', 'Second'].map((label, index) => ({
@@ -496,6 +499,7 @@ test('an external React host wires its remote provider into direct editor Open a
     })`);
     assert.deepEqual(reentry, { ready: true, replaced: [], sheets: true, books: 1, clipboard: 0 }, `Excelx re-entry after PPTX: ${JSON.stringify(page.errors)}`);
     assert.deepEqual([disposedDraft, await page.evaluate('checkDraft()')], [[0, [], []], []], 'PPTX draft timers, hooks and pending snapshots cannot reach Excelx');
+    await checkExcelxCore(page);
     const revisit = app => page.evaluate(`new Promise(resolve => {
       const selector = document.querySelector('.fixture-head option[value="excelx"]').parentElement;
       selector.value = ${JSON.stringify(app)};

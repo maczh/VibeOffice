@@ -17,6 +17,7 @@ export interface VibeOfficeServices {
   setLook: (look: LookId) => void;
   setLanguage: (language: LanguageId) => void;
   execute: (command: string) => void;
+  localFonts: { supported: () => boolean; list: () => string[]; load(signal?: AbortSignal): Promise<number>; forget(): void; subscribe(listener: () => void): () => void };
 }
 
 interface LegacyVibeOffice {
@@ -26,6 +27,7 @@ interface LegacyVibeOffice {
   reactClose?: () => Promise<boolean>;
   look?: { get?: () => LookId; set: (look: LookId) => void };
   lang?: { set: (language: LanguageId) => void };
+  localFonts?: VibeOfficeServices['localFonts'];
   reactDirectHost?: { root?: HTMLElement & { dataset: DOMStringMap } | null };
 }
 
@@ -133,6 +135,7 @@ export function VibeOfficeProvider({ children, services }: VibeOfficeProviderPro
     setLook: (next) => (services?.setLook ?? defaultSetLook)(next),
     setLanguage: (next) => (services?.setLanguage ?? defaultSetLanguage)(next),
     execute: services?.execute ?? defaultExecute,
+    localFonts: typeof window !== 'undefined' ? (window.VO?.localFonts ?? { supported: () => false, list: () => [], load: async () => 0, forget: () => {}, subscribe: () => () => {} }) : { supported: () => false, list: () => [], load: async () => 0, forget: () => {}, subscribe: () => () => {} },
   }), [look, language, services]);
 
   return <Context.Provider value={value}>{children}</Context.Provider>;

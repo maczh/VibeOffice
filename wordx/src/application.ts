@@ -755,6 +755,10 @@ export function installWordxApplication(runtime: Window): void {
     L.bus.emit('view', v);
   };
   A.zoomTo = function (v) {
+    // Follow a visible editing caret, but don't jump back to it when zooming a different page.
+    const caret = LY.root?.contains(window.getSelection()?.focusNode) && E.caretRect();
+    const viewport = LY.scroller?.getBoundingClientRect();
+    const follow = caret && viewport && caret.top >= viewport.top && caret.bottom <= viewport.bottom;
     let z;
     if (/page width/i.test(v)) z = LY.zoomFor('pageWidth');
     else if (/text width/i.test(v)) z = LY.zoomFor('textWidth');
@@ -766,6 +770,7 @@ export function installWordxApplication(runtime: Window): void {
     A.opts.zoom = LY.zoom; A.saveOpts();
     if (L.rulers) L.rulers.draw();
     E.focus();
+    if (follow) E.scrollToCaret(true);
   };
 
   /* ================= toolbars visibility ================= */
@@ -834,6 +839,7 @@ export function installWordxApplication(runtime: Window): void {
   /* ---------- open windows (File ▸ New and File ▸ Open add a window; Window menu switches) ---------- */
   A.docs = [];
   A.cur = -1;
+  let windowVersion = 0;
   const winState = () => ({ doc: D.doc, fileName: A.fileName, saved: A.saved, fileType: A.fileType, hist: D.histState(), sel: D.getSel(), scroll: LY.scroller ? LY.scroller.scrollTop : 0, hasRevisions: A.hasRevisions });
   function stash() { if (A.cur >= 0 && A.docs[A.cur] && D.doc) A.docs[A.cur] = winState(); }
   /** is the current window an untouched blank document that an Open may reuse (as Word does)? */
@@ -844,6 +850,7 @@ export function installWordxApplication(runtime: Window): void {
     stash();
     const w = A.docs[i];
     A.cur = i;
+    windowVersion++;
     if (LY.hfEdit) { LY.hfEdit = null; LY.root.classList.remove('hfmode'); }
     E.clearObjSel();
     D.doc = w.doc;
@@ -867,6 +874,7 @@ export function installWordxApplication(runtime: Window): void {
     if (opts.newWindow || A.cur < 0) { stash(); A.docs.push(null); A.cur = A.docs.length - 1; }
     if (LY.hfEdit) { LY.hfEdit = null; LY.root.classList.remove('hfmode'); }
     E.clearObjSel();
+    windowVersion++;
     D.doc = d;
     D.resetHistory();
     d.dirty = false;
@@ -888,11 +896,20 @@ export function installWordxApplication(runtime: Window): void {
     ui.refresh();
     E.refocus();
   };
+  function closeTarget() {
+    const mounted = captureEngineMount(window, L);
+    const target = doc(), version = windowVersion, seq = D.hist.seq;
+    // A decision belongs to this activation, even if the user switches away and back.
+    return () => mounted() && windowVersion === version && doc() === target && D.hist.seq === seq;
+  }
   async function confirmDiscard() {
-    if (!doc() || !doc().dirty) return true;
+    const target = doc();
+    if (!target?.dirty) return true;
+    const current = closeTarget();
     const r = await ui.msg(L.t('Do you want to save the changes to {0}?', A.fileName), { icon: 'warn', buttons: ['&Yes', '&No', 'Cancel'] });
-    if (r === 0) return await A.save() === 'saved';
-    if (r === 1 && window.VO) VO.discard(doc());   // its unsaved version goes too
+    if (!current()) return false;
+    if (r === 0) return await A.save() === 'saved' && current() && !target.dirty;
+    if (r === 1 && window.VO) VO.discard(target);
     return r === 1;
   }
   A.confirmDiscard = confirmDiscard;
@@ -927,7 +944,8 @@ export function installWordxApplication(runtime: Window): void {
   };
   /** close the current document (asking to save); false when the user cancels */
   A.closeDocument = async function () {
-    if (!(await confirmDiscard())) return false;
+    const current = closeTarget();
+    if (!(await confirmDiscard()) || !current()) return false;
     if (window.VO && VO.oneDocument) { VO.exit(); return true; }   // its window closes
     if (A.docs.length <= 1) { A.docs = []; A.cur = -1; A.untitled++; A.loadDoc(blank(), 'Document' + A.untitled); return true; }
     const i = A.cur;
@@ -946,6 +964,7 @@ export function installWordxApplication(runtime: Window): void {
   A.openFile = async function (file) {
     const current = captureEngineMount(window, L);
     if (!current() || (window.VO && await VO.elsewhere(file)) || !current()) return;
+    const original = doc();
     const reuse = pristine();
     const name = file.name.replace(/\.(docx|docm|dotx|dotm|doc|txt|html?|rtf|xml|md|markdown|mdown|mkd|zip)$/i, '');
     ui.busy(true, L.t('Opening {0}...', file.name));
@@ -963,14 +982,15 @@ export function installWordxApplication(runtime: Window): void {
         d = res.doc; warnings = res.warnings || []; type = d.ooxmlFormat || type;
       }
       if (!current()) return;
-      A.loadDoc(d, name, { saved: /\.(docx|docm|dotx|dotm)$/i.test(file.name) || type !== 'docx', type, newWindow: !reuse });
-      if (window.VO) VO.opened(file, doc());
+      A.loadDoc(d, name, { saved: /\.(docx|docm|dotx|dotm)$/i.test(file.name) || type !== 'docx', type, newWindow: !reuse || doc() !== original || !pristine() });
+      if (window.VO && doc() === d) VO.opened(file, d);
       ui.busy(false);
       if (d.isTemplate) A.status('Opened a template. Save keeps its template format.');
       if (d.wasEncrypted) A.status('This document is protected with a password to open; saving keeps the protection (Tools ▸ Options ▸ Security).');
       if (warnings.length) ui.msg(warnings.join('\n'), { icon: 'warn' });
       if (type === 'md') { const n = L.mdio.missingPictures(d); if (n) A.status(n === 1 ? L.t('A picture is not in the .md file and shows as a box. Open a .zip holding the file and its pictures to see them.') : L.t('{0} pictures are not in the .md file and show as a box. Open a .zip holding the file and its pictures to see them.', n)); }
       if (d.settings.protect && d.settings.protect.on) A.status({ readOnly: L.N('This document is protected: no changes (read only)'), comments: L.N('This document is protected: comments only'), tracked: L.N('This document is protected: tracked changes'), forms: L.N('This document is protected: filling in forms') }[d.settings.protect.kind] || L.N('This document is protected: restricted'));
+      return d;
     } catch (e) {
       if (!current()) return;
       ui.busy(false);
@@ -1063,6 +1083,7 @@ export function installWordxApplication(runtime: Window): void {
     name = name || A.fileName;
     const d = doc();
     const before = window.VO ? VO.changeCount(d) : 0;
+    const historyBefore = D.hist.seq;
     ui.busy(true, 'Saving...');
     try {
       if (L.fields && L.fields.beforeSave) L.fields.beforeSave();
@@ -1103,10 +1124,11 @@ export function installWordxApplication(runtime: Window): void {
       else if (type === 'rtf' && L.rtf) { blob = new Blob([await L.rtf.write(d)], { type: 'application/rtf' }); }
       if (!current()) return 'declined';
       ui.busy(false);
+      if (doc() !== d) { if (how === 'chosen') L.file.cancel(); return 'declined'; }
       if (!blob) return;
       const losses = L.opc.formats[type] ? await ui.compatibility(d, blob.dropped) : [];
       if (!current()) return 'declined';
-      if (losses === null) { if (how === 'chosen') L.file.cancel(); return 'declined'; }
+      if (doc() !== d || losses === null) { if (how === 'chosen') L.file.cancel(); return 'declined'; }
       const w = how === 'react-save-as' ? { result: await L.saveFileAs(`${name}.${ext}`, blob) } : how ? await L.file.write(blob, how, { type, name: `${name}.${ext}` }) : { result: await L.saveFile(`${name}.${ext}`, blob) };
       if (!current()) return 'declined';
       const r = w.result;
@@ -1114,7 +1136,19 @@ export function installWordxApplication(runtime: Window): void {
       if (r === 'saved') L.opc.acknowledge(d, losses);
       /* the document's own file now: on the web any save of a document type; the desktop app's Save, or a Save As it bound */
       const own = !L.file.native() || how === 'save' || w.bound;
-      if (r === 'saved' && own && DOC_TYPES.includes(type)) { A.fileName = name; A.fileType = type; A.saved = true; A.updateTitle(); d.dirty = !!window.VO && VO.changeCount(d) !== before; A.status(L.t('Saved {0}', `${name}.${ext}`)); ui.refresh(); if (window.VO) VO.saved(`${name}.${ext}`, blob, d); }
+      if (r === 'saved' && own && DOC_TYPES.includes(type) && doc() === d) {
+        A.fileName = name; A.fileType = type; A.saved = true;
+        if (D.hist.seq !== historyBefore || (window.VO && VO.changeCount(d) !== before)) D.markDirty(d);
+        else D.markSaved();
+        A.updateTitle();
+        A.status(L.t('Saved {0}', `${name}.${ext}`));
+        ui.refresh();
+        // The direct host removes drafts on saved(); keep newer edits recoverable.
+        if (window.VO) {
+          if (VO.reactDirectHost && d.dirty) VO.changed(d);
+          else VO.saved(`${name}.${ext}`, blob, d);
+        }
+      }
       return r;
     } catch (e) {
       if (!current()) return 'declined';
@@ -1528,7 +1562,15 @@ export function installWordxApplication(runtime: Window): void {
   function wire() {
     A.reactSelectionChanged = () => { A.updateStatus(); ui.refresh(); if (L.rulers) L.rulers.drawSoon(); };
     A.reactObjectSelectionChanged = () => { A.updateToolbars(); ui.refresh(); };
-    A.reactDocumentChanged = () => { if (window.VO) VO.changed(doc()); A.updateStatus(); ui.refresh(); if (doc().settings.track || Object.keys(doc().comments).length) A.updateToolbars(); };
+    A.reactDocumentChanged = () => {
+      const d = doc();
+      if (window.VO) {
+        if (VO.reactDirectHost && !d.dirty) VO.discard(d);
+        else VO.changed(d);
+      }
+      A.updateStatus(); ui.refresh();
+      if (d.settings.track || Object.keys(d.comments).length) A.updateToolbars();
+    };
     A.reactLayoutChanged = () => { A.updateStatus(); if (L.rulers) L.rulers.drawSoon(); if (L.drawing) L.drawing.placeHandles(); E.placeHandles(); };
     A.reactZoomChanged = () => { ui.refresh(); if (L.rulers) L.rulers.draw(); if (L.drawing) L.drawing.placeHandles(); E.placeHandles(); };
     if (!window.__VIBE_OFFICE_DIRECT_HOST__) {
@@ -1661,13 +1703,13 @@ export function installWordxApplication(runtime: Window): void {
     if (window.VO) VO.attach('wordx', {
       async open(f, o) {
         const current = captureEngineMount(window, L);
-        await A.openFile(f);
-        if (!current()) return;
+        const opened = await A.openFile(f);
+        if (!current() || !opened || doc() !== opened) return;
         /* a document a page made (desktop app): never saved */
         if (o && o.made && doc()) { A.saved = false; A.fileName = o.name.replace(/\.(docx|docm|dotx|dotm)$/i, ''); A.updateTitle(); }
         if (o?.draft && doc()) L.opc.recoverLosses(doc(), o.lossState);
         /* an unsaved version: the changes are not saved yet, and a never-saved document still needs Save As */
-        if (o && o.draft && doc()) { doc().dirty = true; A.saved = !!o.saved; A.fileName = o.name.replace(/\.(docx|docm|dotx|dotm|md|markdown|zip)$/i, ''); A.updateTitle(); A.status('Recovered the unsaved changes. Save the document to keep them.'); ui.refresh(); }
+        if (o && o.draft && doc()) { D.markDirty(doc()); A.saved = !!o.saved; A.fileName = o.name.replace(/\.(docx|docm|dotx|dotm|md|markdown|zip)$/i, ''); A.updateTitle(); A.status('Recovered the unsaved changes. Save the document to keep them.'); ui.refresh(); }
       },
       /* a Markdown document's unsaved version is Markdown too, so recovering it loses nothing */
       async snapshot(d) {

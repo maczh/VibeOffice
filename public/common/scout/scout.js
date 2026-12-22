@@ -2896,7 +2896,7 @@
       if (this.o.onChoices) this.o.onChoices(choices.map(c => c.label), false);
       b.classList.toggle('has-choices', choices.length > 0);
       if (this.o.onText) this.o.onText(text); else tx.textContent = text;
-      this._placeBalloon(text, choices.length > 0);
+      this._placeBalloon(text, choices);
       if (this.o.onText) this.o.onText(''); else tx.textContent = '';
       if (!this.o.onChoices) ch.hidden = true;
       this._kick();
@@ -2928,13 +2928,32 @@
       });
     }
     _closeBalloon() { if (this._bDone) this._bDone(this._bPick ? null : false); }
-    _placeBalloon(text, withChoices) {
+    _placeBalloon(text, choices) {
       const b = this.balloon, W = this.el.offsetWidth || this.o.size, H = this.el.offsetHeight || W * 235 / 260, sc = W / 260;
       const V = VIEW;
       const headX = (130 + V.head) * sc, headTop = 64 * sc;
-      if (!this.o.reactOwned) { this._bText.textContent = text; this._bChoices.hidden = !withChoices; }
       b.style.width = ''; b.style.left = '0px'; b.style.top = '0px'; b.style.bottom = 'auto'; b.classList.remove('is-below');
-      const bw = Math.ceil(b.getBoundingClientRect().width), bh = b.offsetHeight;
+      // React batches the full text and the initial empty typing frame. Measure a
+      // temporary copy with all choices, without touching React's live children.
+      let measure = b;
+      if (this.o.reactOwned) {
+        measure = b.cloneNode(false);
+        measure.setAttribute('aria-hidden', 'true');
+        measure.style.visibility = 'hidden';
+        const message = this._bText.cloneNode(false), list = this._bChoices.cloneNode(false);
+        message.textContent = text;
+        list.hidden = !choices.length;
+        for (const choice of choices) {
+          const button = b.ownerDocument.createElement('button');
+          button.type = 'button'; button.textContent = choice.label; list.append(button);
+        }
+        measure.append(message, list);
+        b.parentNode.append(measure);
+      } else {
+        this._bText.textContent = text; this._bChoices.hidden = !choices.length;
+      }
+      const bw = measure === b ? Math.ceil(b.getBoundingClientRect().width) : measure.offsetWidth, bh = measure.offsetHeight;
+      if (measure !== b) measure.remove();
       b.style.width = bw + 'px';
       let left = headX - bw * .62;
       if (this.o.mode === 'desktop') {
