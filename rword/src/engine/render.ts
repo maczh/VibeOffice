@@ -3,7 +3,7 @@
  * ancestor chain (so execCommand output round-trips). */
 import {
   type Doc, type Block, type Para, type Run, type RPr, type Table, type Cell,
-  isPara, emptyPara, uid,
+  isPara, emptyPara, uid, tableGrid,
 } from './model'
 
 const HL_NAMES: Record<string, string> = {
@@ -153,9 +153,11 @@ export function renderBlock(b: Block, doc: Doc): string {
     'break-inside:avoid', 'page-break-inside:avoid',
     t.align === 'center' ? 'margin-left:auto;margin-right:auto' : t.align === 'right' ? 'margin-left:auto' : '',
   ].filter(Boolean).join(';')
-  const rows = t.rows.map((row, ri) => {
-    const cells = row.map((c) => {
-      const span = c.gridSpan && c.gridSpan > 1 ? ` colspan="${c.gridSpan}"` : ''
+  const rows = tableGrid(t).map((row, ri) => {
+    const cells = row.map(({ cell: c, rowSpan, start }, ci) => {
+      if (!rowSpan) return ''
+      const span = (c.gridSpan && c.gridSpan > 1 ? ` colspan="${c.gridSpan}"` : '') +
+        (rowSpan > 1 ? ` rowspan="${rowSpan}"` : '') + ` data-cell="${ci}" data-grid="${start}"`
       const vm = c.vMerge === 'continue' ? ' data-vmerge="continue"' : c.vMerge === 'restart' ? ' data-vmerge="restart"' : ''
       const border = cellBorderStyle(c)
       const css = [
@@ -167,7 +169,9 @@ export function renderBlock(b: Block, doc: Doc): string {
       const paras = c.paras.map((p) => renderBlock(p, doc)).join('')
       return `<td${span}${vm} data-w="${c.width || 0}" style="${css}">${paras}</td>`
     }).join('')
-    return `<tr>${cells}</tr>`
+    const height = t.rowHeights?.[ri]
+    const size = height && height.rule !== 'auto' ? ` style="height:${height.px}px"` : ''
+    return `<tr${size}>${cells}</tr>`
   }).join('')
   return `<table class="tbl" data-id="${t.id}" style="${tableStyle}"><colgroup>${cols}</colgroup>${rows}</table>`
 }
@@ -338,8 +342,9 @@ export function syncEditorBlocks(surfaces: HTMLElement[], doc: Doc, rendered: We
     for (const el of surface.querySelectorAll<HTMLElement>(':scope > *')) {
       const old = previous.get(el.dataset.id || '')
       if (el instanceof HTMLTableElement && old?.kind === 'tbl') {
+        const visible = Array.from(el.rows, row => new Map(Array.from(row.cells, td => [Number(td.dataset.cell), td])))
         const rows = old.rows.map((row, r) => row.map((cell, c) => {
-          const td = el.rows[r]?.cells[c]
+          const td = visible[r]?.get(c)
           if (!td) return cell
           const elements = td.querySelectorAll<HTMLElement>(':scope > .p, :scope > div, :scope > p')
           if (!elements.length) {
@@ -373,7 +378,7 @@ export function syncBlock(el: HTMLElement, doc: Doc, prev?: Block): Block {
      * paragraph formatting (indent, spacing, numbering…) survives the round trip. */
     const prevParas = new Map<string, Para>()
     for (const row of prevT?.rows || []) for (const cell of row) for (const para of cell.paras) prevParas.set(para.id, para)
-    const widths: number[] = Array.from(el.querySelectorAll('col')).map((c) => parseInt((c as HTMLElement).style.width) || 100)
+    const widths: number[] = Array.from(el.querySelectorAll('col')).map((c) => parseFloat((c as HTMLElement).style.width) || 100)
     const rows: Cell[][] = Array.from(el.querySelectorAll(':scope > tbody > tr, :scope > tr')).map((tr) =>
       Array.from((tr as HTMLElement).querySelectorAll(':scope > td, :scope > th')).map((td) => {
         const cellEl = td as HTMLElement

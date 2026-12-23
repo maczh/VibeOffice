@@ -3,8 +3,9 @@
  * mutated Doc and refreshes the editable surface. */
 import {
   type Block, type Cell, type Doc, type Para, type RPr, type Run, type Table,
-  blockText, emptyPara, isPara, isTable, paraText, uid,
+  blockText, emptyPara, isPara, isTable, paraText, tableGrid, uid,
 } from '../engine/model'
+import { mergeRowCells, removeTableRow, splitTableCells, updateCellWidths } from './tables'
 import { toggleCase } from './textOps'
 import { autoFormatText } from './autocorrect'
 
@@ -14,10 +15,19 @@ export interface Location {
   table: { blockIndex: number; row: number; col: number; cell: Cell; table: Table } | null
 }
 
+export interface TableRange {
+  table: Table
+  r0: number
+  r1: number
+  c0: number
+  c1: number
+}
+
 export interface CommandEnv {
   doc: Doc
   loc: Location | null
   selection: string
+  range?: TableRange
   selectedImageKey?: string
   headerFooterMode?: 'header' | 'footer'
   arg?: string
@@ -60,13 +70,38 @@ export function fallbackLocation(doc: Doc): Location {
   return { blockIndex: doc.blocks.length - 1, para, table: null }
 }
 
-const needTable = (env: CommandEnv): { blockIndex: number; table: Table; row: number; col: number; cell: Cell } | null => {
-  if (env.loc?.table) return env.loc.table
+const needTable = (env: CommandEnv): ({ blockIndex: number; table: Table; row: number; col: number; cell: Cell } & { range?: TableRange }) | null => {
+  if (env.loc?.table) return { ...env.loc.table, range: env.range }
   const block = env.doc.blocks[env.loc?.blockIndex ?? -1]
   return isTable(block) ? { blockIndex: env.loc?.blockIndex ?? -1, table: block, row: 0, col: 0, cell: block.rows[0]?.[0] ?? { paras: [emptyPara()] } } : null
 }
 
 const blankCell = (): Cell => ({ paras: [emptyPara()] })
+
+function cleanMerges(table: Table) {
+  let grid = tableGrid(table)
+  for (let row = 0; row < grid.length; row++) {
+    for (const entry of grid[row]) {
+      if (entry.cell.vMerge !== 'continue') continue
+      const above = row > 0 && grid[row - 1].find(
+        candidate => candidate.start === entry.start && candidate.span === entry.span,
+      )
+      if (!above || above.cell.vMerge === undefined)
+        entry.cell.vMerge = 'restart'
+    }
+  }
+  grid = tableGrid(table)
+  for (let row = 0; row < grid.length; row++) {
+    for (const entry of grid[row]) {
+      if (entry.cell.vMerge !== 'restart') continue
+      const below = grid[row + 1]?.find(
+        candidate => candidate.start === entry.start && candidate.span === entry.span,
+      )
+      if (!below || below.cell.vMerge !== 'continue')
+        delete entry.cell.vMerge
+    }
+  }
+}
 
 /* ------------------------------------------------------------------ tables */
 
@@ -74,30 +109,136 @@ function insertRow(env: CommandEnv, before: boolean): string | undefined {
   const at = needTable(env)
   if (!at) return 'Place the cursor in a table first.'
   const { table, row } = at
-  const count = table.widths.length || table.rows[0]?.length || 1
-  table.rows.splice(before ? row : row + 1, 0, Array.from({ length: count }, blankCell))
+  const selected = at.range?.table === table ? at.range : undefined
+  const first = selected?.r0 ?? row
+  const last = selected?.r1 ?? row
+  const grid = tableGrid(table)
+  const index = before ? first : last + 1
+  const below = new Map(grid[index]?.map(entry => [entry.start, entry]))
+  const added = grid[first].map(({cell, start, span}): Cell => {
+    const next = below.get(start)
+    const joins = next?.span === span && next.rowSpan === 0
+    return { ...cell, raw: undefined, paras: [emptyPara()], vMerge: joins ? 'continue' : undefined }
+  })
+  table.rows.splice(index, 0, added)
+  const height = table.rowHeights?.[first]
+  table.rowHeights?.splice(index, 0, height ? { ...height } : null)
   return undefined
 }
 
-function insertColumn(env: CommandEnv, before: boolean): string | undefined {
-  const at = needTable(env)
-  if (!at) return 'Place the cursor in a table first.'
-  const { table, col } = at
-  table.widths.splice(before ? col : col + 1, 0, 96)
-  for (const row of table.rows) row.splice(before ? col : col + 1, 0, blankCell())
+function insertRowCount(env: CommandEnv, before: boolean, count: number): string | undefined {
+  for (let i = 0; i < count; i++) insertRow(env, before)
   return undefined
 }
 
-function deleteCells(env: CommandEnv): string | undefined {
+function shiftInsert(table: Table, row: number, col: number, direction: 'right' | 'down', count: number): string | undefined {
+  const grid = tableGrid(table)
+  const target = grid[row]?.[col]
+  if (!target) return undefined
+  if (direction === 'right') {
+    const index = table.rows[row].indexOf(target.cell)
+    for (let i = 0; i < count; i++) table.rows[row].splice(index, 0, { paras: [emptyPara()] })
+    table.widths.splice(target.start + target.span, 0, ...Array.from({ length: count }, () => table.widths[target.start] || 96))
+    for (const line of table.rows) updateCellWidths(table)
+    return undefined
+  }
+  const last = table.rows.at(-1)!
+  for (let i = 0; i < count; i++) table.rows.push(last.map(cell => ({ ...cell, paras: [emptyPara()] })))
+  const fresh = tableGrid(table)
+  for (let r = table.rows.length - 1; r >= row + count; r--) {
+    const dst = fresh[r]?.find(entry => entry.start === target.start)
+    const src = fresh[r - count]?.find(entry => entry.start === target.start)
+    if (dst && src) dst.cell.paras = src.cell.paras
+  }
+  for (let r = row; r < row + count; r++) {
+    const cell = fresh[r]?.find(entry => entry.start === target.start)?.cell
+    if (cell) cell.paras = [emptyPara()]
+  }
+  updateCellWidths(table)
+  return undefined
+}
+
+function shiftDelete(table: Table, row: number, col: number, direction: 'left' | 'up'): string | undefined {
+  const grid = tableGrid(table)
+  const target = grid[row]?.[col]
+  if (!target) return undefined
+  if (direction === 'left') {
+    const index = table.rows[row].indexOf(target.cell)
+    if (index >= 0) table.rows[row].splice(index, 1, { paras: [emptyPara()] })
+    updateCellWidths(table)
+    return undefined
+  }
+  const fresh = tableGrid(table)
+  for (let r = row; r < table.rows.length - 1; r++) {
+    const dst = fresh[r]?.find(entry => entry.start === target.start)
+    const src = fresh[r + 1]?.find(entry => entry.start === target.start)
+    if (dst) dst.cell.paras = src ? src.cell.paras : [emptyPara()]
+  }
+  const last = fresh.at(-1)?.find(entry => entry.start === target.start)
+  if (last) last.cell.paras = [emptyPara()]
+  updateCellWidths(table)
+  return undefined
+}
+
+function insertColumn(env: CommandEnv, before: boolean, count?: number): string | undefined {
   const at = needTable(env)
   if (!at) return 'Place the cursor in a table first.'
   const { table, row, col } = at
-  if (table.widths.length > 1) {
-    table.widths.splice(col, 1)
-    for (const r of table.rows) r.splice(col, 1)
-  } else if (table.rows.length > 1) {
-    table.rows.splice(row, 1)
+  const selected = at.range?.table === table ? at.range : undefined
+  const grid = tableGrid(table)
+  const target = grid[row][col]
+  const c0 = selected?.c0 ?? target?.start ?? 0
+  const c1 = selected?.c1 ?? (target ? target.start + target.span - 1 : 0)
+  if (!target || grid.some(r => r.reduce((n, c) => n + c.span, 0) !== table.widths.length)) return undefined
+  const index = before ? c0 : c1 + 1
+  const added = Array.from({ length: count ?? c1 - c0 + 1 }, (_, i) => table.widths[c0 + i % Math.max(1, c1 - c0 + 1)])
+  const total = table.widths.reduce((a, b) => a + b, 0)
+  const { pageW, margins, columns } = env.doc.section
+  const available = (pageW - margins.left - margins.right) / 15 / (columns || 1)
+  table.widths.splice(index, 0, ...added)
+  const expanded = total + added.reduce((a, b) => a + b, 0)
+  if (total <= available && expanded > available) table.widths = table.widths.map(w => w * available / expanded)
+  grid.forEach((entries, ri) => {
+    const crossing = entries.find(e => e.start < index && e.start + e.span > index)
+    if (crossing) { crossing.cell.gridSpan = crossing.span + added.length; return }
+    const next = entries.findIndex(e => e.start >= index)
+    const pos = next < 0 ? entries.length : next
+    const ref = entries[before ? pos : pos - 1].cell
+    const cells = added.map(() => ({ ...ref, raw: undefined, gridSpan: undefined, paras: [emptyPara()] }))
+    table.rows[ri].splice(pos, 0, ...cells)
+  })
+  updateCellWidths(table)
+  return undefined
+}
+
+function deleteColumns(env: CommandEnv, wholeColumns: boolean): string | undefined {
+  const at = needTable(env)
+  if (!at) return 'Place the cursor in a table first.'
+  const { table, row, col } = at
+  const selected = at.range?.table === table ? at.range : undefined
+  const grid = tableGrid(table)
+  const target = grid[row][col]
+  const first = selected?.c0 ?? target?.start ?? 0
+  const last = selected?.c1 ?? (target ? target.start + target.span - 1 : 0)
+  if (!target || grid.some(r => r.reduce((n, c) => n + c.span, 0) !== table.widths.length)) return undefined
+  if (!wholeColumns && target.span > 1) return undefined
+  if (first === 0 && last >= table.widths.length - 1) {
+    if (wholeColumns) return tableCommands.deleteTable(env)
+    removeTableRow(table, row)
+    return undefined
   }
+  const end = last + 1
+  grid.forEach((entries, ri) => {
+    table.rows[ri] = entries.flatMap(({ cell, start, span }) => {
+      const overlap = Math.min(start + span, end) - Math.max(start, first)
+      if (overlap <= 0) return [cell]
+      if (overlap === span) return []
+      cell.gridSpan = span - overlap > 1 ? span - overlap : undefined
+      return [cell]
+    })
+  })
+  table.widths.splice(first, last - first + 1)
+  updateCellWidths(table)
   return undefined
 }
 
@@ -120,22 +261,31 @@ export const tableCommands: Record<string, CommandFn> = {
   insertCells: (env) => {
     const at = needTable(env)
     if (!at) return 'Place the cursor in a table first.'
-    const count = Math.max(1, Math.min(20, Number(env.arg) || 1))
-    for (let i = 0; i < count; i++) {
-      at.table.widths.splice(at.col + 1, 0, 96)
-      for (const row of at.table.rows) row.splice(at.col + 1, 0, blankCell())
-    }
-    return undefined
+    const [mode = 'down', raw = '1'] = (env.arg || 'down:1').split(':')
+    const count = Math.max(1, Math.min(20, Math.floor(Number(raw) || 1)))
+    if (mode === 'row') return insertRowCount(env, true, count)
+    if (mode === 'col') return insertColumn(env, true, count)
+    return shiftInsert(at.table, at.row, at.col, mode === 'right' ? 'right' : 'down', count)
   },
   deleteRows: (env) => {
     const at = needTable(env)
     if (!at) return 'Place the cursor in a table first.'
-    if (at.table.rows.length > 1) at.table.rows.splice(at.row, 1)
-    else at.table.rows[at.row] = [blankCell()]
+    const first = at.range?.table === at.table ? at.range.r0 : at.row
+    const last = at.range?.table === at.table ? at.range.r1 : at.row
+    if (at.table.rows.length > last - first + 1) {
+      for (let row = last; row >= first; row--) removeTableRow(at.table, row)
+    } else at.table.rows[first] = [blankCell()]
     return undefined
   },
-  deleteCols: deleteCells,
-  deleteCells,
+  deleteCols: env => deleteColumns(env, true),
+  deleteCells: (env) => {
+    const at = needTable(env)
+    if (!at) return 'Place the cursor in a table first.'
+    const mode = env.arg || 'left'
+    if (mode === 'row') return tableCommands.deleteRows(env)
+    if (mode === 'col') return deleteColumns(env, true)
+    return shiftDelete(at.table, at.row, at.col, mode === 'up' ? 'up' : 'left')
+  },
   deleteTable: (env) => {
     const at = needTable(env)
     if (!at) return 'Place the cursor in a table first.'
@@ -146,48 +296,41 @@ export const tableCommands: Record<string, CommandFn> = {
   mergeCells: (env) => {
     const at = needTable(env)
     if (!at) return 'Place the cursor in a table first.'
-    const row = at.table.rows[at.row]
-    const first = row[at.col]
-    if (!first) return undefined
-    const span = Math.max(1, Math.min(20, Number(env.arg) || row.length - at.col))
-    let width = first.width || at.table.widths[at.col] || 96
-    for (let i = 1; i < span && at.col + i < row.length; i++) {
-      const next = row[at.col + i]
-      width += next.width || at.table.widths[at.col + i] || 96
-      next.borders = undefined
-    }
-    row.splice(at.col + 1, Math.max(0, span - 1))
-    at.table.widths.splice(at.col + 1, Math.max(0, span - 1))
-    first.gridSpan = span
-    first.width = width
-    at.table.widths[at.col] = width
+    mergeRowCells(at.table, at.row, at.col, Number(env.arg))
     return undefined
   },
   splitCells: (env) => {
     const at = needTable(env)
     if (!at) return 'Place the cursor in a table first.'
-    const row = at.table.rows[at.row]
-    const cell = row[at.col]
-    const parts = Math.max(2, Math.min(20, Number(env.arg) || 2))
-    const width = (cell.width || at.table.widths[at.col] || 96) / parts
-    cell.gridSpan = undefined
-    cell.width = width
-    at.table.widths[at.col] = width
-    const added: Cell[] = []
-    for (let i = 1; i < parts; i++) { added.push({ paras: [emptyPara()], width }); at.table.widths.splice(at.col + i, 0, width) }
-    row.splice(at.col + 1, 0, ...added)
+    const result = splitTableCells(at.table, at.row, at.col, {
+      rows: 1, columns: Number(env.arg ?? 2), mergeFirst: false, endRow: at.row, endCol: at.col,
+    })
+    if (result) Object.assign(at.table, result.table)
     return undefined
   },
   splitTable: (env) => {
     const at = needTable(env)
     if (!at) return 'Place the cursor in a table first.'
     const { table, row } = at
-    if (row >= table.rows.length - 1) return 'The cursor must be above the last row.'
-    const tail = table.rows.splice(row + 1)
-    const widthSum = tail[0]?.map((c) => c.width || 96) || table.widths
-    const second: Table = { kind: 'tbl', id: uid('tbl'), rows: tail, widths: [...widthSum] }
-    env.doc.blocks.splice(at.blockIndex + 1, 0, second, emptyPara())
-    return undefined
+    const separator = emptyPara()
+    if (row === 0) {
+      env.doc.blocks.splice(at.blockIndex, 0, separator)
+      return `__LOCATE__${separator.id}`
+    }
+    const tail = table.rows.splice(row)
+    const heights = table.rowHeights
+    const second: Table = {
+      ...table,
+      id: uid('tbl'),
+      rows: tail,
+      widths: [...table.widths],
+      rowHeights: heights?.splice(row),
+      headerRows: 0,
+    }
+    cleanMerges(table)
+    cleanMerges(second)
+    env.doc.blocks.splice(at.blockIndex + 1, 0, separator, second)
+    return `__LOCATE__${separator.id}`
   },
   sortAsc: (env) => sortTable(env, true),
   sortDesc: (env) => sortTable(env, false),
@@ -311,6 +454,11 @@ function sortTable(env: CommandEnv, ascending: boolean): string | undefined {
     const cmp = an != null && bn != null ? an - bn : av.localeCompare(bv, undefined, { numeric: true })
     return ascending ? cmp : -cmp
   })
+  const heights = at.table.rowHeights
+  if (heights) {
+    const byRow = new Map(at.table.rows.map((row, i) => [row, heights[i]]))
+    at.table.rowHeights = [...head, ...body].map(row => byRow.get(row) ?? null)
+  }
   at.table.rows = [...head, ...body]
   return undefined
 }

@@ -1,6 +1,57 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+test('RWord preserves real DOCX field instructions and cached results', async () => {
+  const word = await import('@voffice/rword/engine')
+  const doc = word.newDoc()
+  doc.blocks[0].runs = [{ text: '1', raw: '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>' }]
+  const blob = await word.writeDocx(doc)
+  const result = await word.readDocx(new Uint8Array(await blob.arrayBuffer()))
+  assert.match(result.pkg.text('word/document.xml'), /fldChar w:fldCharType="begin"/)
+  assert.match(result.pkg.text('word/document.xml'), /instrText[^>]*> PAGE /)
+  assert.match(result.pkg.text('word/document.xml'), /fldChar w:fldCharType="end"/)
+  assert.equal(result.doc.blocks[0].runs.some(run => run.text === '1'), true)
+})
+
+test('RWord writes edited header and footer parts and section references', async () => {
+  const word = await import('@voffice/rword/engine')
+  const doc = word.newDoc()
+  doc.headerFooter = { header: 'Header text', footer: 'Footer text', showText: true }
+  const blob = await word.writeDocx(doc)
+  const result = await word.readDocx(new Uint8Array(await blob.arrayBuffer()))
+  const names = [...result.pkg.parts.keys()]
+  assert.ok(names.includes('word/header1.xml'))
+  assert.ok(names.includes('word/footer1.xml'))
+  assert.match(result.pkg.text('word/header1.xml'), /Header text/)
+  assert.match(result.pkg.text('word/footer1.xml'), /Footer text/)
+  assert.match(result.pkg.text('word/document.xml'), /w:headerReference[^>]+r:id=/)
+  assert.match(result.pkg.text('word/document.xml'), /w:footerReference[^>]+r:id=/)
+  const second = await word.writeDocx(result.doc, { pkg: result.pkg, part: result.part })
+  const reopened = await word.readDocx(new Uint8Array(await second.arrayBuffer()))
+  assert.match(reopened.pkg.text('word/header1.xml'), /Header text/)
+  assert.match(reopened.pkg.text('word/footer1.xml'), /Footer text/)
+})
+
+test('RWord preserves fractional grid and cell widths in twips across two DOCX saves', async () => {
+  const word = await import('@voffice/rword/engine')
+  let doc = word.newDoc(), pkg
+  const table = word.createTable(2, 2)
+  table.widths = [1439 / 15, 1441 / 15]
+  table.rows[0].forEach((cell, i) => { cell.width = table.widths[i] })
+  table.rows[1] = [{ gridSpan: 2, paras: [word.emptyPara()] }]
+  doc.blocks.unshift(table)
+  for (let n = 0; n < 2; n++) {
+    const blob = await word.writeDocx(doc, {pkg})
+    const reopened = await word.readDocx(new Uint8Array(await blob.arrayBuffer()))
+    doc = reopened.doc
+    pkg = reopened.pkg
+    const xml = pkg.text('word/document.xml')
+    assert.deepEqual(Array.from(xml.matchAll(/<w:gridCol w:w="(\d+)"/g), m => +m[1]), [1439,1441])
+    assert.deepEqual(Array.from(xml.matchAll(/<w:tcW w:w="(\d+)"/g), m => +m[1]), [1439,1441,2880])
+    assert.deepEqual(doc.blocks[0].widths, table.widths)
+  }
+})
+
 test('command-created formatting and table state survives DOCX round-trip', async () => {
   const word = await import('@voffice/rword/engine')
   const doc = word.newDoc()

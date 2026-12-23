@@ -12,6 +12,23 @@ test('Ledger shifts only references to the edited sheet, retaining absolute mark
   assert.throws(() => insert('Sheet1!XFD1', 'c', 0))
 })
 
+test('RExcel keeps unknown worksheet children when editing a same-package workbook', async () => {
+  const excel = await import('@voffice/rexcel/engine')
+  const workbook = excel.newWorkbook()
+  excel.setCell(workbook.sheets[0], 0, 0, { v: 1, t: 'n' })
+  const first = await excel.writeXlsx(workbook)
+  const loaded = await excel.readXlsx(new Uint8Array(await first.arrayBuffer()))
+  const source = loaded.pkg.text(loaded.sheetParts[0]).replace('</sheetData>', '</sheetData><hyperlinks><hyperlink ref="A1" location="Sheet2!A1"/></hyperlinks>')
+  loaded.pkg.setPart(loaded.sheetParts[0], source)
+  const withUnknown = await loaded.pkg.save()
+  const edited = await excel.readXlsx(new Uint8Array(await withUnknown.arrayBuffer()))
+  excel.setCell(edited.wb.sheets[0], 0, 0, { v: 2, t: 'n' })
+  const saved = await excel.writeXlsx(edited.wb, { pkg: edited.pkg, sheetParts: edited.sheetParts })
+  const reopened = await excel.readXlsx(new Uint8Array(await saved.arrayBuffer()))
+  assert.match(reopened.pkg.text(reopened.sheetParts[0]), /hyperlinks[^>]*>.*location="Sheet2!A1"/s)
+  assert.equal(reopened.wb.sheets[0].cells.get('A1')?.v, 2)
+})
+
 test('React office engines round-trip minimal OOXML documents', async () => {
   const word = await import('@voffice/rword/engine')
   const doc = word.newDoc()
@@ -24,9 +41,12 @@ test('React office engines round-trip minimal OOXML documents', async () => {
   const workbook = excel.newWorkbook()
   excel.setCell(workbook.sheets[0], 0, 0, { v: 'React Ledger', t: 's' })
   workbook.sheets[0].frozen = { rows: 1, cols: 2 }
+  excel.setCell(workbook.sheets[0], 0, 1, { f: 'A1+2', v: 44, t: 'n' })
   const xlsx = await excel.writeXlsx(workbook)
   const reopenedWorkbook = await excel.readXlsx(new Uint8Array(await xlsx.arrayBuffer()))
   assert.equal(reopenedWorkbook.wb.sheets[0].cells.get('A1')?.v, 'React Ledger')
+  assert.equal(reopenedWorkbook.wb.sheets[0].cells.get('B1')?.v, 44)
+  assert.equal(reopenedWorkbook.wb.sheets[0].cells.get('B1')?.f, 'A1+2')
   assert.deepEqual(reopenedWorkbook.wb.sheets[0].frozen, { rows: 1, cols: 2 })
 
   const pptx = await import('@voffice/rpptx/engine')

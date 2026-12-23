@@ -127,6 +127,7 @@ function readRun(el: El, pkg: Package, part: string): Run {
   }
   const t = kid(el, 't')
   if (t) return { text: t.textContent, rPr }
+  if (kid(el, 'fldChar') || kid(el, 'instrText')) return { raw: serializeRaw(el), rPr }
   // anything else (fields, symbols, …): keep verbatim
   const txt = el.textContent
   if (txt) return { text: txt, rPr }
@@ -194,7 +195,7 @@ function readPara(el: El, pkg: Package, part: string): Para {
 
 function readTable(el: El, pkg: Package, part: string): Table {
   const grid = kid(el, 'tblGrid')
-  const widths = grid ? kids(grid, 'gridCol').map((c) => Math.round(+(attr(c, 'w') || 1000) / TWIP_PER_PX)) : []
+  const widths = grid ? kids(grid, 'gridCol').map((c) => +(attr(c, 'w') || 1000) / TWIP_PER_PX) : []
   const rows: Cell[][] = []
   for (const tr of kids(el, 'tr')) {
     const row: Cell[] = []
@@ -208,7 +209,7 @@ function readTable(el: El, pkg: Package, part: string): Table {
       const shd = tcPr ? kid(tcPr, 'shd') : undefined
       if (shd && attr(shd, 'fill') && attr(shd, 'fill') !== 'auto') cell.fill = '#' + attr(shd, 'fill')
       const tcW = tcPr ? kid(tcPr, 'tcW') : undefined
-      if (tcW) cell.width = Math.round(+(attr(tcW, 'w') || 0) / TWIP_PER_PX)
+      if (tcW) cell.width = +(attr(tcW, 'w') || 0) / TWIP_PER_PX
       const va = tcPr ? kid(tcPr, 'vAlign') : undefined
       if (va) cell.vAlign = attr(va, 'val') === 'center' ? 'center' : attr(va, 'val') === 'bottom' ? 'bottom' : 'top'
       const tcBorders = tcPr ? kid(tcPr, 'tcBorders') : undefined
@@ -237,12 +238,22 @@ function readTable(el: El, pkg: Package, part: string): Table {
     rows.push(row)
   }
   const table: Table = { kind: 'tbl', id: uid('t'), rows, widths }
+  const heights: NonNullable<Table['rowHeights']> = kids(el, 'tr').map(tr => {
+    const props = kid(tr, 'trPr')
+    const height = props && kid(props, 'trHeight')
+    if (!height) return null
+    const rule = attr(height, 'hRule')
+    const px = Number(attr(height, 'val')) / TWIP_PER_PX
+    return Number.isFinite(px) && px >= 0 ? { px, rule: rule === 'exact' || rule === 'auto' ? rule : 'atLeast' } : null
+  })
+  if (heights.some(Boolean)) table.rowHeights = heights
   const tblPr = kid(el, 'tblPr')
   if (tblPr) {
     const jc = kid(tblPr, 'jc')
     if (jc) table.align = attr(jc, 'val') === 'center' ? 'center' : attr(jc, 'val') === 'right' ? 'right' : 'left'
     const layout = kid(tblPr, 'tblLayout')
     if (layout && attr(layout, 'type') === 'autofit') table.autoFit = 'content'
+    if (layout && attr(layout, 'type') === 'fixed') table.autoFit = 'fixed'
     const firstRow = kids(el, 'tr')[0]
     const firstTrPr = firstRow ? kid(firstRow, 'trPr') : undefined
     if (firstTrPr && kid(firstTrPr, 'tblHeader')) table.headerRows = 1

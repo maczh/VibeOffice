@@ -156,8 +156,13 @@ async function tableXml(ctx: WriteCtx, t: Table): Promise<string> {
   for (let ri = 0; ri < t.rows.length; ri++) {
     const row = t.rows[ri]
     const cells: string[] = []
+    let gridIndex = 0
     for (const c of row) {
-      let tcPr = `<w:tcW w:w="${tw(c.width || 100)}" w:type="dxa"/>`
+      const span = c.gridSpan || 1
+      const computedWidth = t.widths.slice(gridIndex, gridIndex + span).reduce((sum, width) => sum + width, 0)
+      gridIndex += span
+      const width = c.width != null ? c.width : computedWidth || 100
+      let tcPr = `<w:tcW w:w="${tw(width)}" w:type="dxa"/>`
       if (c.gridSpan && c.gridSpan > 1) tcPr += `<w:gridSpan w:val="${c.gridSpan}"/>`
       if (c.vMerge) tcPr += c.vMerge === 'restart' ? '<w:vMerge w:val="restart"/>' : '<w:vMerge/>'
       if (c.fill) tcPr += `<w:shd w:val="clear" w:color="auto" w:fill="${c.fill.replace('#', '').toUpperCase()}"/>`
@@ -178,16 +183,43 @@ async function tableXml(ctx: WriteCtx, t: Table): Promise<string> {
       for (const p of c.paras) paras.push(await paraXml(ctx, p))
       cells.push(`<w:tc><w:tcPr>${tcPr}</w:tcPr>${paras.join('')}</w:tc>`)
     }
-    const trPr = ri === 0 && t.headerRows ? '<w:trPr><w:tblHeader/></w:trPr>' : ''
+    const height = t.rowHeights?.[ri]
+    const size = height ? `<w:trHeight w:val="${tw(height.px)}" w:hRule="${height.rule}"/>` : ''
+    const header = ri === 0 && t.headerRows ? '<w:tblHeader/>' : ''
+    const trPr = size || header ? `<w:trPr>${size}${header}</w:trPr>` : ''
     rows.push(`<w:tr>${trPr}${cells.join('')}</w:tr>`)
   }
   return `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/>${borders}${jc}${layout}</w:tblPr><w:tblGrid>${grid}</w:tblGrid>${rows.join('')}</w:tbl>`
 }
 
-function sectXml(doc: Doc): string {
+const HEADER_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml'
+const FOOTER_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml'
+const HEADER_REL = NS.rel + '/header'
+const FOOTER_REL = NS.rel + '/footer'
+
+function headerPart(ctx: WriteCtx, kind: 'header' | 'footer', text: string): string {
+  const type = kind === 'header' ? HEADER_REL : FOOTER_REL
+  const existing = ctx.pkg.relsOf(ctx.part).find(rel => rel.type === type && rel.mode !== 'External')
+  const part = existing ? ctx.pkg.related(ctx.part, type)[0] : `word/${kind}1.xml`
+  const relId = existing?.id ?? ctx.pkg.addRel(ctx.part, type, part.slice('word/'.length))
+  const lines = text.split(/\\r?\\n/).map(line => `<w:p><w:r><w:t xml:space="preserve">${escText(line)}</w:t></w:r></w:p>`).join('') || '<w:p/>'
+  ctx.pkg.addPart(part, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<w:${kind} ${ROOT_NS}>${lines}</w:${kind}>`, kind === 'header' ? HEADER_CT : FOOTER_CT)
+  return `<w:${kind}Reference w:type="default" r:id="${relId}"/>`
+}
+
+function preservedRefs(ctx: WriteCtx, kind: 'header' | 'footer'): string {
+  const type = kind === 'header' ? HEADER_REL : FOOTER_REL
+  return ctx.pkg.relsOf(ctx.part).filter(rel => rel.type === type && rel.mode !== 'External')
+    .map(rel => `<w:${kind}Reference w:type="default" r:id="${rel.id}"/>`).join('')
+}
+
+function sectXml(ctx: WriteCtx, doc: Doc): string {
   const s = doc.section || defaultSection()
   const m = s.margins
-  return `<w:sectPr><w:pgSz w:w="${s.pageW}" w:h="${s.pageH}"/>` +
+  const hf = doc.headerFooter
+  const refs = (hf?.header !== undefined ? headerPart(ctx, 'header', hf.header) : preservedRefs(ctx, 'header')) +
+    (hf?.footer !== undefined ? headerPart(ctx, 'footer', hf.footer) : preservedRefs(ctx, 'footer'))
+  return `<w:sectPr>${refs}<w:pgSz w:w="${s.pageW}" w:h="${s.pageH}"/>` +
     `<w:pgMar w:top="${m.top}" w:right="${m.right}" w:bottom="${m.bottom}" w:left="${m.left}" w:header="720" w:footer="720" w:gutter="0"/>` +
     `<w:cols w:num="${Math.max(1, s.columns || 1)}" w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>`
 }
@@ -198,7 +230,7 @@ async function bodyXml(ctx: WriteCtx, doc: Doc): Promise<string> {
     if (isPara(b)) out.push(await paraXml(ctx, b))
     else if (isTable(b)) out.push(await tableXml(ctx, b))
   }
-  return out.join('') + sectXml(doc)
+  return out.join('') + sectXml(ctx, doc)
 }
 
 const STYLES_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml'

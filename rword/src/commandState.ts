@@ -202,6 +202,7 @@ export function commandEnabled(id: string, s: CommandState): boolean {
 
     /* tables */
     case 'drawTable':
+      return s.canEdit
     case 'eraser':
       return s.canEdit
     case 'insertTable':

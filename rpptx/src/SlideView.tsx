@@ -116,9 +116,9 @@ export function SlideView({ pres, index, selected, select, move, resize }: Slide
         data-text-shape={interactive ? shape.id : undefined}
         style={{ pointerEvents: interactive ? 'all' : 'none', cursor: move ? 'move' : 'default', touchAction: 'none' }}
         onPointerDown={e => {
-          if (!interactive || e.button !== 0) return
+          if (!interactive || (e.button !== 0 && e.button !== 2)) return
           select(shape)
-          if (!move) return
+          if (e.button !== 0 || !move) return
           const point = position(e)
           e.currentTarget.setPointerCapture(e.pointerId)
           setDrag({ shape, startX: point.x, startY: point.y, x: shape.x, y: shape.y })

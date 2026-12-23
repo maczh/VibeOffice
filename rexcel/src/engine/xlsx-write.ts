@@ -1,6 +1,6 @@
 /* workbook model → XLSX. Regenerates sheet parts, sharedStrings and styles; keeps every
  * other source part byte-for-byte. workbook.xml is kept unless the sheet set changed. */
-import { Package, NS, formats, newPackage, type FormatInfo } from '@voffice/react-shared'
+import { Package, NS, formats, newPackage, parseXml, serializeXml, type FormatInfo } from '@voffice/react-shared'
 import { esc, escText } from '@voffice/react-shared'
 import { type Workbook, type Sheet, type Cell, addr, colName, parseAddr } from './model'
 
@@ -22,7 +22,10 @@ function cellXml(ctx: WriteCtx, r: number, c: number, cell: Cell): string {
   const ref = addr(r, c)
   const sAttr = cell.s ? ` s="${cell.s}"` : ''
   if (cell.f != null) {
-    return `<c r="${ref}"${sAttr}><f>${escText(cell.f)}</f></c>`
+    if (cell.v == null) return `<c r="${ref}"${sAttr}><f>${escText(cell.f)}</f></c>`
+    const value = typeof cell.v === 'boolean' ? (cell.v ? '1' : '0') : String(cell.v)
+    const type = typeof cell.v === 'string' ? ' t="str"' : typeof cell.v === 'boolean' ? ' t="b"' : cell.t === 'e' ? ' t="e"' : ''
+    return `<c r="${ref}"${sAttr}${type}><f>${escText(cell.f)}</f><v>${escText(value)}</v></c>`
   }
   if (cell.t === 'e') return `<c r="${ref}"${sAttr} t="e"><v>${escText(String(cell.v))}</v></c>`
   if (cell.t === 'b') return `<c r="${ref}"${sAttr} t="b"><v>${cell.v ? 1 : 0}</v></c>`
@@ -144,6 +147,26 @@ function stylesXml(wb: Workbook): string {
 const SS_CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml'
 const ST_CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml'
 const SH_CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml'
+const modeledSheetChildren = new Set(['dimension', 'sheetViews', 'sheetFormatPr', 'cols', 'sheetData', 'mergeCells'])
+
+function mergeSheetXml(pkg: Package, part: string, generated: string): string {
+  if (!pkg.has(part)) return generated
+  const source = pkg.xml(part)
+  const next = parseXml(generated)
+  for (const child of next.children) {
+    if (!modeledSheetChildren.has(child.localName)) continue
+    const existing = source.children.find(candidate => candidate.localName === child.localName)
+    if (existing) existing.replaceWith(child.cloneNode(true))
+    else {
+      source.appendChild(child.cloneNode(true))
+    }
+  }
+  for (const child of [...source.children]) {
+    if (!modeledSheetChildren.has(child.localName)) continue
+    if (!next.children.some(candidate => candidate.localName === child.localName)) child.remove()
+  }
+  return serializeXml(source)
+}
 
 export interface XlsxWriteOpts { pkg?: Package; sheetParts?: string[]; format?: string }
 
@@ -155,7 +178,7 @@ export async function writeXlsx(wb: Workbook, opts: XlsxWriteOpts = {}): Promise
   const parts = opts.sheetParts && opts.sheetParts.length === wb.sheets.length
     ? opts.sheetParts
     : wb.sheets.map((_, i) => `xl/worksheets/sheet${i + 1}.xml`)
-  sheetXmls.forEach((xml, i) => pkg.addPart(parts[i], xml, SH_CT))
+  sheetXmls.forEach((xml, i) => pkg.addPart(parts[i], opts.pkg ? mergeSheetXml(pkg, parts[i], xml) : xml, SH_CT))
   pkg.addPart('xl/sharedStrings.xml', sharedStringsXml(ctx), SS_CT)
   pkg.addPart('xl/styles.xml', stylesXml(wb), ST_CT)
   // workbook.xml: keep source when the sheet set is unchanged, else regenerate

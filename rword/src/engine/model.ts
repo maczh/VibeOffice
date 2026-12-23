@@ -135,12 +135,37 @@ export interface Table {
   kind: 'tbl'
   id: string
   rows: Cell[][]
+  rowHeights?: ({ px: number; rule: 'atLeast' | 'exact' | 'auto' } | null)[]
   /** column widths in px */
   widths: number[]
   align?: 'left' | 'center' | 'right'
   autoFit?: 'content' | 'window' | 'fixed'
   headerRows?: number
   raw?: string
+}
+
+export function tableGrid(table: Table) {
+  type Entry = { cell: Cell; start: number; span: number; rowSpan: number }
+  let active = new Map<number, Entry>()
+  return table.rows.map(row => {
+    const next = new Map<number, Entry>()
+    let start = 0
+    const entries = row.map(cell => {
+      const span = cell.gridSpan || 1
+      const entry = { cell, start, span, rowSpan: 1 }
+      const above = active.get(start)
+      if (cell.vMerge === 'restart') next.set(start, entry)
+      else if (cell.vMerge === 'continue' && above?.span === span) {
+        above.rowSpan++
+        entry.rowSpan = 0
+        next.set(start, above)
+      }
+      start += span
+      return entry
+    })
+    active = next
+    return entries
+  })
 }
 
 export type Block = Para | Table

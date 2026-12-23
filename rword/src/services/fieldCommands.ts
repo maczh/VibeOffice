@@ -2,10 +2,23 @@
 import { type Doc, type ImageRef, type Para, type Run, isPara, uid } from '../engine/model'
 import { type CommandEnv, type CommandFn } from './documentCommands'
 import { evaluateField } from './fields'
+import { escText } from '@voffice/react-shared'
 
 const insertText = (para: Para | null | undefined, text: string, rPr?: Run['rPr']): void => {
   if (!para) return
   para.runs.push({ text, ...(rPr ? { rPr } : {}) })
+}
+
+function insertField(para: Para | null | undefined, instruction: string, result: string, rPr?: Run['rPr']) {
+  if (!para) return
+  const preserve = /\s/.test(instruction) ? ' xml:space="preserve"' : ''
+  const style = rPr ? `<w:rPr>${rPr.bold ? '<w:b/>' : ''}${rPr.italic ? '<w:i/>' : ''}</w:rPr>` : ''
+  para.runs.push({ text: result, ...(rPr ? { rPr } : {}), raw:
+    `<w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
+    `<w:r>${style}<w:instrText${preserve}>${escText(instruction)}</w:instrText></w:r>` +
+    `<w:r><w:fldChar w:fldCharType="separate"/></w:r>` +
+    `<w:r>${style}<w:t xml:space="preserve">${escText(result)}</w:t></w:r>` +
+    `<w:r><w:fldChar w:fldCharType="end"/></w:r>` })
 }
 
 function fieldContext(env: CommandEnv) {
@@ -37,18 +50,18 @@ export const symbolCommands: Record<string, CommandFn> = {
 }
 
 export const fieldCommands: Record<string, CommandFn> = {
-  insertFieldBraces: (env) => { insertText(env.loc?.para, '{ FIELD }'); return undefined },
+  insertFieldBraces: (env) => { insertField(env.loc?.para, env.arg || 'FIELD', '', undefined); return undefined },
   hyphenation: (env) => { insertText(env.loc?.para, '\u00AD'); return undefined },
   versions: (env) => `${(env.doc.revisions || []).length} saved version(s).`,
   reviewersMenu: (env) => [...new Set((env.doc.comments || []).map((c) => c.author))].join(', ') || 'No reviewers.',
   insertField: (env) => {
     const instruction = env.arg || 'DATE'
-    insertText(env.loc?.para, evaluateField(instruction, fieldContext(env)))
+    insertField(env.loc?.para, instruction, evaluateField(instruction, fieldContext(env)))
     return undefined
   },
-  insertDateField: (env) => { insertText(env.loc?.para, evaluateField('DATE', fieldContext(env))); return undefined },
-  insertTimeField: (env) => { insertText(env.loc?.para, evaluateField('TIME', fieldContext(env))); return undefined },
-  insertPageField: (env) => { insertText(env.loc?.para, evaluateField('PAGE', fieldContext(env))); return undefined },
+  insertDateField: (env) => { insertField(env.loc?.para, 'DATE', evaluateField('DATE', fieldContext(env))); return undefined },
+  insertTimeField: (env) => { insertField(env.loc?.para, 'TIME', evaluateField('TIME', fieldContext(env))); return undefined },
+  insertPageField: (env) => { insertField(env.loc?.para, 'PAGE', evaluateField('PAGE', fieldContext(env))); return undefined },
   pageNumbers: (env) => {
     const hf = (env.doc.headerFooter ||= {})
     hf.footer = (hf.footer || '') + '\tPage «PAGE» of «NUMPAGES»'
@@ -191,7 +204,6 @@ export const mailMergeCommands: Record<string, CommandFn> = {
   mmMergeNew: (env) => {
     const rows = env.doc.merge?.rows || []
     if (!rows.length) return 'Load a CSV data source first.'
-    replaceMergeFields(env.doc, rows[env.doc.merge?.index || 0])
     return `${rows.length} merged document(s) prepared.`
   },
   mmMergePrint: (env) => mailMergeCommands.mmMergeNew!(env),
@@ -219,7 +231,6 @@ function moveRecord(env: CommandEnv, to: 'first' | 'prev' | 'next' | 'last'): st
   const current = env.doc.merge?.index || 0
   const index = to === 'first' ? 0 : to === 'last' ? rows.length - 1 : to === 'prev' ? Math.max(0, current - 1) : Math.min(rows.length - 1, current + 1)
   env.doc.merge = { ...env.doc.merge, index }
-  replaceMergeFields(env.doc, rows[index])
   return `Record ${index + 1} of ${rows.length}.`
 }
 
@@ -233,19 +244,7 @@ export function loadMergeSource(doc: Doc, text: string): number {
     return Object.fromEntries(headers.map((h, i) => [h, cells[i] || '']))
   })
   doc.merge = { ...doc.merge, rows, index: 0 }
-  replaceMergeFields(doc, rows[0])
   return rows.length
-}
-
-function replaceMergeFields(doc: Doc, row: Record<string, string> | undefined): void {
-  if (!row) return
-  for (const block of doc.blocks) {
-    if (!isPara(block)) continue
-    for (const run of block.runs) {
-      if (!run.text || !run.text.includes('«')) continue
-      run.text = run.text.replace(/«([^»]+)»/g, (_, key: string) => row[key] ?? '')
-    }
-  }
 }
 
 /* Drawing tools insert real SVG shapes as picture runs, so they appear on the page

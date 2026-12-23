@@ -89,6 +89,7 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
   const [dialog, setDialog] = useState<'open' | 'save' | 'about' | null>(null)
   const [show, setShow] = useState<number | null>(null)
   const [blankScreen, setBlankScreen] = useState<'black' | 'white' | null>(null)
+  const [zoom, setZoom] = useState(1)
   const [current, setCurrent] = useState<Snapshot>(() => ({ pres: blank(), slideIndex: 0, textIndex: 0 }))
   const { pres, slideIndex, textIndex } = current
   // Imperative callers can request a blob immediately after awaiting open(), before React commits.
@@ -128,6 +129,7 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
   const pictureInput = useRef<HTMLInputElement>(null)
   const shapeInput = useRef<HTMLSelectElement>(null)
   const canvas = useRef<HTMLDivElement>(null)
+  const [clipboard, setClipboard] = useState<Shape | null>(null)
   const chooseFile = () => fileInput.current?.click()
   const choosePicture = () => pictureInput.current?.click()
   const reset = (model: Presentation, filename: string, source: OpenInput | null, pkg: Package | null, parts: string[]) => {
@@ -135,6 +137,8 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
     setBusy('')
     setBlankScreen(null)
     setShow(null)
+    setContext(null)
+    setClipboard(null)
     setImageMode(null)
     modelRef.current = model
     pkgRef.current = pkg
@@ -260,6 +264,14 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
     const y = pres.slideH * (0.25 + (shapes.length % 4) * 0.12)
     updateShapes([...slide.shapes, newTextShape(pres.slideW / 4, y, pres.slideW / 2, pres.slideH / 8)], shapes.length)
   }
+  const insertShape = () => {
+    if (readonly || busy) return
+    const y = pres.slideH * (0.2 + (shapes.length % 4) * 0.15)
+    const next = newTextShape(pres.slideW / 3, y, pres.slideW / 3, pres.slideH / 6)
+    next.fill = { color: '#d9eaf7' }
+    next.line = { color: '#4472c4', width: 1 }
+    updateShapes([...slide.shapes, next], shapes.length)
+  }
   const insertPicture = async (file: File) => {
     const url = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()
@@ -280,6 +292,26 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
   }
   const deleteShape = () => {
     if (shape) updateShapes(slide.shapes.filter(s => s !== shape), Math.max(0, textIndex - 1))
+  }
+  const copyShape = () => {
+    if (!shape || busy) return
+    setClipboard(structuredClone(shape))
+    canvas.current?.focus()
+  }
+  const cutShape = () => {
+    if (!shape || readonly || busy) return
+    copyShape()
+    deleteShape()
+  }
+  const pasteShape = () => {
+    const source = clipboard
+    if (!source || readonly || busy) return
+    const pasted = structuredClone(source)
+    canvas.current?.focus()
+    pasted.id = uid('sh')
+    pasted.x = Math.min(Math.max(0, pasted.x + 20000), Math.max(0, pres.slideW - pasted.w))
+    pasted.y = Math.min(Math.max(0, pasted.y + 20000), Math.max(0, pres.slideH - pasted.h))
+    updateShapes([...slide.shapes, pasted], shapes.length)
   }
   const nextSlide = () => {
     if (blankScreen) setBlankScreen(null)
@@ -334,6 +366,22 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
       }
       if (!(event.ctrlKey || event.metaKey)) return
       const key = event.key.toLowerCase()
+      const shapeTarget = event.target === shapeInput.current || event.target === canvas.current
+      if (shapeTarget && !event.shiftKey && !event.altKey && key === 'c') {
+        event.preventDefault()
+        copyShape()
+        return
+      }
+      if (shapeTarget && !event.shiftKey && !event.altKey && key === 'x') {
+        event.preventDefault()
+        cutShape()
+        return
+      }
+      if (shapeTarget && !event.shiftKey && !event.altKey && key === 'v') {
+        event.preventDefault()
+        pasteShape()
+        return
+      }
       if (!event.shiftKey && !event.altKey && ['b', 'i', 'u'].includes(key)) {
         event.preventDefault()
         formatText(key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline')
@@ -354,6 +402,7 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
   const insertSlide = { id: 'slide', label: 'New Slide', run: addSlide, disabled: !!readonly || !!busy }
   const textTool = { id: 'text', label: 'Text Box', run: insertTextBox, disabled: !!readonly || !!busy }
   const pictureTool = { id: 'picture', label: 'Picture…', run: choosePicture, disabled: !!readonly || !!busy }
+  const shapeTool = { id: 'shape', label: 'Shape', run: insertShape, disabled: !!readonly || !!busy }
   const pictureCommand = (id: string, label: string, patch: Partial<Shape>) => ({
     id, label, disabled: !!readonly || !!busy || shape?.kind !== 'pic',
     run: () => { if (shape?.kind === 'pic') editShape(shape, patch) },
@@ -422,18 +471,26 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
     pictureCommand('resetCorrections', 'Reset Corrections', { brightness: 0, contrast: 0, grayscale: false, threshold: undefined, duotone: null }),
   ]
   const removeTool = { label: 'Delete Shape', run: deleteShape, disabled: !!readonly || !!busy || !shape }
+  const cutTool = { label: 'Cut', run: cutShape, disabled: !!readonly || !!busy || !shape }
+  const copyTool = { label: 'Copy', run: copyShape, disabled: !!busy || !shape }
+  const pasteTool = { label: 'Paste', run: pasteShape, disabled: !!readonly || !!busy || !clipboard }
   const fromStart = { id: 'start', label: 'From Beginning', key: 'F5', run: () => setShow(0) }
   const fromCurrent = { id: 'current', label: 'From Current Slide', key: 'Shift+F5', run: () => setShow(slideIndex) }
   const menus: MenuDef[] = [
     { label: 'File', items: [{ label: 'New', run: create }, { label: 'Open…', run: chooseFile }, { sep: true, label: '' }, { label: 'Save', run: save }, { label: 'Save As…', run: async () => { await saveAs() } }] },
-    { label: 'Edit', items: [{ label: 'Undo', run: undo, disabled: readonly || !history.current.length }, { label: 'Redo', run: redo, disabled: readonly || !future.current.length }, { sep: true, label: '' }, removeTool] },
-    { label: 'View', items: [{ label: 'Fit to Window', disabled: true }, { label: 'Zoom In', disabled: true }, { label: 'Slide Show', run: fromStart.run }] },
-    { label: 'Insert', items: [insertSlide, duplicateSlide, textTool, pictureTool, { label: 'Shape', disabled: true }] },
+    { label: 'Edit', items: [{ label: 'Undo', run: undo, disabled: readonly || !history.current.length }, { label: 'Redo', run: redo, disabled: readonly || !future.current.length }, { sep: true, label: '' }, cutTool, copyTool, pasteTool, { sep: true, label: '' }, removeTool] },
+    { label: 'View', items: [
+      { label: 'Fit to Window', run: () => setZoom(1) },
+      { label: 'Zoom In', run: () => setZoom(value => Math.min(2, value + 0.2)) },
+      { label: 'Zoom Out', run: () => setZoom(value => Math.max(0.5, value - 0.2)) },
+      { label: 'Slide Show', run: fromStart.run },
+    ] },
+    { label: 'Insert', items: [insertSlide, duplicateSlide, textTool, pictureTool, shapeTool] },
     { label: 'Format', items: [...pictureTools, ...corrections, ...textTools, fillTool, ...backgroundTools] },
     { label: 'Slide Show', items: [fromStart, fromCurrent] },
     { label: 'Help', items: [{ label: 'About Lectern', run: () => setDialog('about') }] }
   ]
-  const tools = [{ id: 'new', label: 'New', run: create }, { id: 'open', label: 'Open', run: chooseFile }, { id: 'online-open', label: 'Online Open', run: () => setDialog('open') }, { id: 'save', label: 'Save', run: save }, { id: 'undo', label: 'Undo', run: undo }, { id: 'redo', label: 'Redo', run: redo }, { id: 'online-save', label: 'Online Save', run: () => setDialog('save') }, { id: 'about', label: 'About', run: () => setDialog('about') }, insertSlide, textTool, pictureTool, ...pictureTools, { id: 'show', label: 'Slide Show', run: fromStart.run }]
+  const tools = [{ id: 'new', label: 'New', run: create }, { id: 'open', label: 'Open', run: chooseFile }, { id: 'online-open', label: 'Online Open', run: () => setDialog('open') }, { id: 'save', label: 'Save', run: save }, { id: 'undo', label: 'Undo', run: undo }, { id: 'redo', label: 'Redo', run: redo }, { id: 'online-save', label: 'Online Save', run: () => setDialog('save') }, { id: 'about', label: 'About', run: () => setDialog('about') }, insertSlide, textTool, pictureTool, ...pictureTools, shapeTool, { id: 'show', label: 'Slide Show', run: fromStart.run }]
   return <ErrorBoundary><div className="vo-office vo-lectern">
     <div className="vo-title">Lectern — {name}{dirty ? ' *' : ''}</div>
     <input ref={pictureInput} id="rpptx-picture" hidden type="file" accept="image/*" onChange={event => {
@@ -447,7 +504,7 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
       if (file && confirmReplace()) void open(file)
     }} />
     <MenuBar menus={menus} /><Toolbar items={tools} />
-    <Ribbon tabs={[{ id: 'home', label: 'Home', items: [...tools, ...textTools, fillTool] }, { id: 'insert', label: 'Insert', items: [insertSlide, duplicateSlide, textTool, pictureTool] }, { id: 'pictureFormat', label: 'Picture Format', items: [...pictureTools, ...corrections] }, { id: 'show', label: 'Slide Show', items: [fromStart, fromCurrent] }, { id: 'design', label: 'Design', items: backgroundTools }]} />
+    <Ribbon tabs={[{ id: 'home', label: 'Home', items: [...tools, ...textTools, fillTool] }, { id: 'insert', label: 'Insert', items: [insertSlide, duplicateSlide, textTool, pictureTool, shapeTool] }, { id: 'pictureFormat', label: 'Picture Format', items: [...pictureTools, ...corrections] }, { id: 'show', label: 'Slide Show', items: [fromStart, fromCurrent] }, { id: 'design', label: 'Design', items: backgroundTools }]} />
     {!imageMode && !fillTool.disabled && <dialog key={shape.id} ref={fillDialog} aria-label={fillTool.label}>
       <form method="dialog" onSubmit={event => {
         const data = new FormData(event.currentTarget, event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null)
@@ -514,7 +571,11 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
         </select></label>
         <button type="button" disabled={insertSlide.disabled} onClick={addSlide}>New Slide</button>
       </div>
-      <div ref={canvas} tabIndex={0} onPointerDownCapture={() => canvas.current?.focus()} style={{ width: `min(100%, ${Math.max(1, pres.slideW / pres.slideH) * 48}vh)`, aspectRatio: `${pres.slideW} / ${pres.slideH}`, margin: '0 auto 12px' }}>
+      <div ref={canvas} tabIndex={0} onPointerDownCapture={() => canvas.current?.focus()}
+        onContextMenu={event => {
+          event.preventDefault()
+          setContext({ x: event.clientX, y: event.clientY })
+        }} style={{ width: `min(100%, ${Math.max(1, pres.slideW / pres.slideH) * 48 * zoom}vh)`, aspectRatio: `${pres.slideW} / ${pres.slideH}`, margin: '0 auto 12px' }}>
         <SlideView key={slide.id} pres={pres} index={slideIndex} selected={shape}
           select={s => setCurrent({ ...current, textIndex: shapes.indexOf(s) })}
           move={readonly || busy ? undefined : (target, x, y) => editShape(target, { x, y })}
@@ -527,7 +588,6 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
         setSelection({ shapeId: shape.id, start, end })
       }} key={shape?.id ?? slide.id} readOnly={readonly || !!busy || !shape?.text} value={shape ? shapeText(shape) : ''} placeholder={shape ? (readonly ? '' : placeholderPrompt(shape)) : 'This slide has no editable shapes.'}
         style={{ minHeight: 60, height: '12vh', boxSizing: 'border-box', padding: 8 }}
-        onContextMenu={event => { event.preventDefault(); setContext({ x: event.clientX, y: event.clientY }) }}
         onKeyDown={event => {
           const input = event.currentTarget
           if (event.key !== 'Tab' || input.readOnly || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
@@ -538,7 +598,7 @@ export const RPptx = forwardRef<OfficeApi, RPptxProps>(function RPptx({ src, fil
         onChange={event => updateText(event.target.value)} aria-label="Presentation editor" />
     </main>
     <StatusBar>{busy || `Slide ${slideIndex + 1} of ${pres.slides.length} · Shape ${shape ? textIndex + 1 : 0} of ${shapes.length}`}</StatusBar>
-    {context && <ContextMenu x={context.x} y={context.y} onClose={() => setContext(null)} items={[{ label: 'Cut', disabled: true }, { label: 'Copy', disabled: true }, { label: 'Paste', disabled: true }, { sep: true, label: '' }, removeTool, insertSlide]} />}
+    {context && <ContextMenu x={context.x} y={context.y} onClose={() => setContext(null)} items={[cutTool, copyTool, pasteTool, { sep: true, label: '' }, removeTool, insertSlide]} />}
     {dialog === 'open' && <OnlineDialog mode="open" onClose={() => setDialog(null)} onSubmit={url => { setDialog(null); if (confirmReplace()) void open(url) }} />}
     {dialog === 'save' && <OnlineDialog mode="save" fileName={name} onClose={() => setDialog(null)} onSubmit={url => { setDialog(null); void saveOnline({ kind: 'presigned', url, putUrl: url }, getBlob(), name) }} />}
     {dialog === 'about' && <Dialog title="About Lectern" onClose={() => setDialog(null)}><p>Lectern is the VibeOffice presentation editor.</p></Dialog>}

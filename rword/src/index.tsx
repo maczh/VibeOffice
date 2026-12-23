@@ -1,16 +1,17 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
 import { ErrorBoundary, FileSession, downloadBlob, fetchOnline, saveOnline, useDirtyGuard, type OfficeApi, type OfficeProps, type OpenInput, type SaveTarget } from '@voffice/react-shared'
 import type { Package } from '@voffice/react-shared'
 import {
-  docText, emptyPara, htmlToText, imageRun, insertTable, newDoc, readMarkdown, renderBlock, resolveMarkers,
+  createTable, docText, emptyPara, htmlToText, imageRun, insertTable, newDoc, readMarkdown, renderBlock, resolveMarkers,
   textToHtml, writeMarkdown, wordCount, type Doc,
 } from './engine'
 import { syncEditorBlocks } from './engine/render'
+import { mergeTableRange, mergeRowCells, resizeTableColumn, resizeTableRow, splitCellAcross, splitCellDown, splitTableCells } from './services/tables'
 import { readDocx, writeDocx } from './engine'
 import { replaceInDoc } from './find'
 import { buildWelcomeDoc } from './welcome'
 import { commandChecked, commandEnabled, historyEnabled, selectionState, type CommandState } from './commandState'
-import { documentCommands, fallbackLocation, locate, type CommandEnv, type CommandFn } from './services/documentCommands'
+import { documentCommands, fallbackLocation, locate, type CommandEnv, type CommandFn, type TableRange } from './services/documentCommands'
 import { recordInsertion, reviewCommands } from './services/reviewCommands'
 import { auxiliaryCommands, loadMergeSource } from './services/fieldCommands'
 import { toolbarCommands } from './services/toolbarCommands'
@@ -41,7 +42,7 @@ export interface RWordProps extends OfficeProps { onReady?: () => void; onChange
 
 type Pane = 'getting-started' | 'help' | 'new' | 'search' | 'styles' | 'reveal' | 'mailmerge' | 'menu'
 type Dialog = 'open' | 'save' | 'about' | 'find' | 'table' | 'wordcount' | 'font' | 'paragraph' | 'pagesetup' | 'zoom'
-  | 'changeCase' | 'insertCells' | 'insertSymbol' | 'hyperlink' | 'bookmark' | 'field' | 'mergeSource'
+  | 'splitCells' | 'deleteCells' | 'changeCase' | 'insertCells' | 'insertSymbol' | 'hyperlink' | 'bookmark' | 'field' | 'mergeSource'
   | 'tableProps' | 'borders' | 'formula' | 'comment' | 'pvGrid' | null
 
 /* The labels Quire's command registry gives each id, before L.t translates them. */
@@ -75,7 +76,7 @@ export type ActionFn = (arg?: string) => void
 
 /* Commands whose Quire implementation asks for a value before touching the document. */
 const COMMAND_DIALOGS: Record<string, Dialog> = {
-  changeCase: 'changeCase', insertCells: 'insertCells', insertSymbol: 'insertSymbol',
+  changeCase: 'changeCase', insertCells: 'insertCells', deleteCells: 'deleteCells', insertSymbol: 'insertSymbol',
   hyperlink: 'hyperlink', bookmark: 'bookmark', insertField: 'field',
   insertComment: 'comment', mmInsertField: 'mergeSource', mmOpenSource: 'mergeSource',
   tableProps: 'tableProps', bordersDlg: 'borders', formulaDlg: 'formula', sortDlg: 'formula',
@@ -139,6 +140,14 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   const [replaceText, setReplaceText] = useState('')
   const [findAllFlag, setFindAllFlag] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
+  const [splitTarget, setSplitTarget] = useState<{
+    table: Extract<Doc['blocks'][number], { kind: 'tbl' }>
+    row: number; col: number; endRow: number; endCol: number; range: Range
+  }>()
+  const splitCaret = useRef<string | undefined>(undefined)
+  const tableSelection = useRef<TableRange | undefined>(undefined)
+  const [cellCount, setCellCount] = useState('1')
+  const [cellMode, setCellMode] = useState('down')
   const [tableRows, setTableRows] = useState(3)
   const [tableCols, setTableCols] = useState(3)
   const [taskPane, setTaskPane] = useState(() => typeof window === 'undefined' || window.innerWidth >= 820)
@@ -178,6 +187,88 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   const sourceRef = useRef<OpenInput | null>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
   const surfaceRefs = useRef<HTMLDivElement[]>([])
+  const [tableTool, setTableTool] = useState<'draw' | 'erase' | undefined>()
+  const tableDrag = useRef<{ x: number; y: number; page: HTMLElement; pointer: number; anchor: string; cell?: HTMLTableCellElement | null } | undefined>(undefined)
+  const resizeDrag = useRef<{ table: Extract<Doc['blocks'][number], { kind: 'tbl' }>; kind: 'col' | 'row'; boundary?: number; row?: number; x: number; y: number; height?: number; pointer: number } | undefined>(undefined)
+  const ghost = useRef<HTMLDivElement>(null)
+  const resizeGuide = useRef<HTMLDivElement>(null)
+  const cancelTableDrag = useCallback(() => {
+    tableDrag.current = undefined
+    resizeDrag.current = undefined
+    if (ghost.current) ghost.current.hidden = true
+    if (resizeGuide.current) {
+      resizeGuide.current.remove()
+      resizeGuide.current = null
+    }
+  }, [])
+  const tableResizeHit = (event: PointerEvent<HTMLDivElement>) => {
+    if (tableTool || !canEdit || busy) return undefined
+    const cell = (event.target as Element).closest<HTMLTableCellElement>('td')
+    const tableEl = cell?.closest<HTMLTableElement>('table.tbl')
+    if (!cell || !tableEl) return undefined
+    const rect = cell.getBoundingClientRect()
+    const tolerance = 4
+    const grid = Number(cell.dataset.grid)
+    const span = cell.colSpan || 1
+    const block = docRef.current.blocks.find(block => block.kind === 'tbl' && block.id === tableEl.dataset.id)
+    if (!block || block.kind !== 'tbl') return undefined
+    if (Math.abs(event.clientX - rect.right) <= tolerance)
+      return { table: block, kind: 'col' as const, boundary: grid + span - 1 }
+    if (grid > 0 && Math.abs(event.clientX - rect.left) <= tolerance)
+      return { table: block, kind: 'col' as const, boundary: grid - 1 }
+    if (Math.abs(event.clientY - rect.bottom) <= tolerance) {
+      const tr = cell.closest('tr')
+      if (!tr) return undefined
+      return { table: block, kind: 'row' as const, row: tr.rowIndex + cell.rowSpan - 1, height: tr.getBoundingClientRect().height }
+    }
+    return undefined
+  }
+  const startTableResize = (event: PointerEvent<HTMLDivElement>) => {
+    const hit = tableResizeHit(event)
+    if (!hit || !canEdit || busy) return false
+    event.preventDefault()
+    event.stopPropagation()
+    resizeDrag.current = { ...hit, x: event.clientX, y: event.clientY, pointer: event.pointerId }
+    const guide = document.createElement('div')
+    guide.className = `resize-ghost${hit.kind === 'row' ? ' h' : ''}`
+    resizeGuide.current = guide
+    event.currentTarget.appendChild(guide)
+    event.currentTarget.setPointerCapture(event.pointerId)
+    return true
+  }
+  const finishTableResize = (event: PointerEvent<HTMLDivElement>) => {
+    const start = resizeDrag.current
+    if (!start || start.pointer !== event.pointerId) return false
+    const delta = start.kind === 'col' ? (event.clientX - start.x) / zoom : (event.clientY - start.y) / zoom
+    cancelTableDrag()
+    if (!canEdit || busy || Math.abs(delta) * 0.75 <= 0.5 || !docRef.current.blocks.includes(start.table)) return true
+    const changed = start.kind === 'col'
+      ? resizeTableColumn(start.table, start.boundary!, delta, event.shiftKey)
+      : resizeTableRow(start.table, start.row!, delta, start.height! / zoom)
+    if (changed) commit({ label: t(start.kind === 'col' ? 'Column Width' : 'Row Height') })
+    return true
+  }
+  const moveTableResize = (event: PointerEvent<HTMLDivElement>) => {
+    const start = resizeDrag.current
+    const guide = resizeGuide.current
+    if (!start || !guide || start.pointer !== event.pointerId) return false
+    const frame = event.currentTarget.getBoundingClientRect()
+    if (start.kind === 'col') {
+      guide.style.left = `${event.clientX - frame.left + event.currentTarget.scrollLeft}px`
+      guide.style.top = `${event.currentTarget.scrollTop}px`
+      guide.style.height = `${event.currentTarget.clientHeight}px`
+    } else {
+      guide.style.top = `${event.clientY - frame.top + event.currentTarget.scrollTop}px`
+      guide.style.left = `${event.currentTarget.scrollLeft}px`
+      guide.style.width = `${event.currentTarget.clientWidth}px`
+    }
+    return true
+  }
+  const toggleTableTool = (tool: 'draw' | 'erase') => {
+    cancelTableDrag()
+    setToolbars(current => ({ ...current, tables: true }))
+    setTableTool(current => current === tool ? undefined : tool)
+  }
   const fileRef = useRef<HTMLInputElement>(null)
   const imageRef = useRef<HTMLInputElement>(null)
   const csvRef = useRef<HTMLInputElement>(null)
@@ -342,6 +433,59 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     setDialog(null)
     flash('Table inserted.')
   }, [commit, flash])
+
+  const finishDrawTable = (event: PointerEvent<HTMLDivElement>) => {
+    const start = tableDrag.current
+    if (!start || start.pointer !== event.pointerId) return
+    cancelTableDrag()
+    if (!canEdit || busy || tableTool !== 'draw' || !start.page.isConnected) return
+    const rect = start.page.getBoundingClientRect()
+    const width = Math.abs(event.clientX - (rect.left + start.x)) / zoom
+    const height = Math.abs(event.clientY - (rect.top + start.y)) / zoom
+    if (Math.max(width, height) * 0.75 < 4) return
+    const blocks = docRef.current.blocks
+    const index = blocks.findIndex(block => block.id === start.anchor)
+    if (index < 0) return
+    if (start.cell) {
+      const table = blocks[index]
+      if (table.kind !== 'tbl' || !start.cell.isConnected) return
+      const row = (start.cell.parentElement as HTMLTableRowElement).rowIndex
+      const col = Number(start.cell.dataset.cell)
+      const bounds = start.cell.getBoundingClientRect()
+      const fraction = ((rect.left + start.x + event.clientX) / 2 - bounds.left) / bounds.width
+      const changed = width > height ? splitCellAcross(table, row, col) : splitCellDown(table, row, col, Math.max(0.1, Math.min(0.9, fraction)))
+      if (changed) commit({ label: t('Draw Table') })
+      return
+    }
+    const table = createTable(1, 1)
+    table.autoFit = 'fixed'
+    if (height * 0.75 > 14) table.rowHeights = [{ px: height, rule: 'atLeast' }]
+    table.widths[0] = table.rows[0][0].width = Math.max(24, Math.round(width))
+    blocks.splice(index + 1, 0, table)
+    commit({ label: t('Draw Table') })
+  }
+  const eraseTableCell = useCallback((event: { target: EventTarget | null; clientX: number; clientY: number }) => {
+    if (tableTool !== 'erase') return false
+    const target = event.target instanceof Element ? event.target : null
+    const cell = target?.closest<HTMLTableCellElement>('td')
+    const tableElement = cell?.closest<HTMLTableElement>('table')
+    if (!cell || !tableElement) return false
+    const rect = cell.getBoundingClientRect()
+    const left = Math.abs(event.clientX - rect.left), right = Math.abs(event.clientX - rect.right)
+    const top = Math.abs(event.clientY - rect.top), bottom = Math.abs(event.clientY - rect.bottom)
+    const dx = Math.min(left, right), dy = Math.min(top, bottom)
+    if (Math.min(dx, dy) > 10) return false
+    const row = (cell.parentElement as HTMLTableRowElement).rowIndex
+    const col = Number(cell.dataset.cell)
+    const table = docRef.current.blocks.find(block => block.id === tableElement.dataset.id)
+    if (table?.kind !== 'tbl' || !table.rows[row]?.[col]) return false
+    const merged = dx <= 4 || (bottom > 4 && dx <= dy)
+      ? mergeRowCells(table, row, left <= right ? col - 1 : col, 2)
+      : mergeTableRange(table, row, col, top < bottom ? row - 1 : row + cell.rowSpan)
+    if (!merged) return false
+    commit({ label: t('Merge Cells') })
+    return true
+  }, [commit, tableTool])
 
   const insertImage = useCallback(async (file: File) => {
     const url = await new Promise<string>((resolve, reject) => {
@@ -522,7 +666,12 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
         else if (key === 'r') { event.preventDefault(); exec('justifyRight') }
         else if (key === 'j') { event.preventDefault(); exec('justifyFull') }
       } else if (event.key === 'F1') { event.preventDefault(); setPane('help'); setTaskPane(true) }
-      else if (event.key === 'Escape') { setContext(null); setDialog(null) }
+      else if (event.key === 'Escape') {
+        cancelTableDrag()
+        setTableTool(undefined)
+        setContext(null)
+        setDialog(null)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -538,6 +687,13 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
       for (const p of surface.querySelectorAll('.p')) renderedParagraphs.current.set(p, p.outerHTML)
     })
     const surface = surfaces[0]
+    if (splitCaret.current) {
+      const selector = `.p[data-id="${CSS.escape(splitCaret.current)}"]`
+      const para = surfaces.map(page => page.querySelector(selector)).find(Boolean)
+      para?.closest<HTMLElement>('.pg-col')?.focus()
+      if (para) window.getSelection()?.collapse(para, 0)
+      splitCaret.current = undefined
+    }
     if (caret.current) {
       try {
         const range = document.createRange()
@@ -611,22 +767,86 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     if (id === 'hfClose') { setHfEdit(null); setToolbars(current => ({ ...current, headerFooter: false })) }
     if (id === 'hfSwitch') setHfEdit(current => current === 'header' ? 'footer' : 'header')
     if (arg === undefined && COMMAND_DIALOGS[id]) {
+      if (id === 'insertCells') { setCellMode('down'); setCellCount('1') }
+      if (id === 'deleteCells') setCellMode('left')
       setCommandArg('')
       setPendingCommand(id)
       setDialog(COMMAND_DIALOGS[id]!)
       return true
     }
-    const env: CommandEnv = { doc: docRef.current, loc: activeLocation(), selection: selectionText(), selectedImageKey, headerFooterMode: hfEdit || undefined, arg }
-    const result = fn(env)
-    if (typeof result === 'string' && result.startsWith('__LOCATE__')) {
-      const target = result.slice('__LOCATE__'.length)
-      surfaceRef.current?.querySelector<HTMLElement>(`[data-id="${target}"]`)?.scrollIntoView({ block: 'center' })
-      return true
+    const env: CommandEnv = { doc: docRef.current, loc: activeLocation(), selection: selectionText(), range: tableSelection.current, selectedImageKey, headerFooterMode: hfEdit || undefined, arg }
+    if (!['deleteRows', 'deleteCols', 'deleteCells', 'insertCells', 'rowAbove', 'rowBelow', 'colLeft', 'colRight'].includes(id)) tableSelection.current = undefined
+    if ((id === 'mergeCells' || id === 'splitCells') && arg === undefined) {
+      const selection = window.getSelection()
+      if (!selection?.rangeCount || (selection.isCollapsed && id === 'mergeCells')) return true
+      const range = selection.getRangeAt(0)
+      const endpoint = (node: Node, offset: number, last: boolean) => {
+        const el = node instanceof Element ? node : node.parentElement
+        let cell = el?.closest('td')
+        if (el?.matches('tr,tbody,table')) {
+          const child = el.childNodes[offset - Number(last)]
+          if (child instanceof HTMLTableCellElement) cell = child
+          else {
+            const cells = el.querySelectorAll('td')
+            cell = cells[last ? cells.length - 1 : 0]
+          }
+        }
+        return locate(docRef.current, cell?.querySelector<HTMLElement>('.p')?.dataset.id)
+      }
+      const start = endpoint(range.startContainer, range.startOffset, false)
+      const end = endpoint(range.endContainer, range.endOffset, true)?.table
+      if (!start?.table || !end || start.table.table !== end.table) return true
+      if (id === 'splitCells') {
+        const { table, row, col } = start.table
+        setSplitTarget({ table, row, col, endRow: end.row, endCol: end.col, range: range.cloneRange() })
+        setDialog('splitCells')
+        return true
+      }
+      if (start.table.row !== end.row) {
+        if (mergeTableRange(end.table, start.table.row, start.table.col, end.row, end.col)) commit({ label: t('Merge Cells') })
+        return true
+      }
+      env.loc = start
+      env.arg = String(end.col - start.table.col + 1)
     }
+    const result = fn(env)
+    const locateTarget = typeof result === 'string' && result.startsWith('__LOCATE__')
+      ? result.slice('__LOCATE__'.length)
+      : undefined
+    if (locateTarget) splitCaret.current = locateTarget
     commit({ label: plainAmp(t(COMMAND_LABELS[id] || labelFor(id))) })
+    if (locateTarget) surfaceRef.current?.querySelector<HTMLElement>(`[data-id="${locateTarget}"]`)?.scrollIntoView({ block: 'center' })
     if (result) flash(t(result))
     return true
   }, [activeLocation, selectionText, selectedImageKey, hfEdit, commit, flash])
+
+  const cancelSplit = () => {
+    setDialog(null)
+    setSplitTarget(undefined)
+    if (!splitTarget || !docRef.current.blocks.includes(splitTarget.table)) return
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(splitTarget.range)
+  }
+
+  const acceptSplit = (form: HTMLFormElement) => {
+    if (!splitTarget || !canEdit || busy || !docRef.current.blocks.includes(splitTarget.table)) return cancelSplit()
+    const { table, row, col, endRow, endCol } = splitTarget
+    const data = new FormData(form)
+    const result = splitTableCells(table, row, col, {
+      rows: Number(data.get('rows')), columns: Number(data.get('columns')), mergeFirst: data.has('merge'), endRow, endCol,
+    })
+    if (!result) return cancelSplit()
+    setDialog(null)
+    setSplitTarget(undefined)
+    if (result.merged) {
+      Object.assign(table, result.merged)
+      commit({ label: t('Merge Cells') })
+    }
+    Object.assign(table, result.table)
+    splitCaret.current = result.paragraph
+    commit({ label: t('Split Cells') })
+  }
 
   const acceptCommandDialog = useCallback(() => {
     const id = pendingCommand
@@ -637,6 +857,12 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     runCommand(id, value || undefined)
   }, [pendingCommand, commandArg, runCommand])
 
+  const acceptCellDialog = useCallback(() => {
+    const id = dialog === 'insertCells' ? 'insertCells' : 'deleteCells'
+    setDialog(null)
+    runCommand(id, id === 'insertCells' ? `${cellMode}:${cellCount}` : cellMode)
+  }, [dialog, cellMode, cellCount, runCommand])
+
   const selectInSurface = useCallback((scope: 'para' | 'cell' | 'row' | 'col' | 'table') => {
     const surface = surfaceRef.current
     const id = activeLocation()?.para?.id
@@ -646,11 +872,37 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     if (scope === 'para' || scope === 'cell') target = paraEl
     else {
       const cell = paraEl?.closest('td')
+      const tableEl = cell?.closest('table')
+      const block = docRef.current.blocks.find(item => item.kind === 'tbl' && item.id === tableEl?.dataset.id)
+      if (block?.kind === 'tbl' && cell && tableEl) {
+        const row = Number(cell.closest('tr')?.dataset.ri ?? 0)
+        const start = Number(cell.dataset.grid ?? 0)
+        const span = cell.colSpan || 1
+        tableSelection.current = scope === 'row'
+          ? { table: block, r0: row, r1: row, c0: 0, c1: block.widths.length - 1 }
+          : scope === 'col'
+            ? { table: block, r0: 0, r1: block.rows.length - 1, c0: start, c1: start + span - 1 }
+            : scope === 'table'
+              ? { table: block, r0: 0, r1: block.rows.length - 1, c0: 0, c1: block.widths.length - 1 }
+              : undefined
+      }
       if (scope === 'row') target = cell?.closest('tr') ?? null
       else if (scope === 'table') target = cell?.closest('table') ?? null
       else if (scope === 'col') {
-        const index = cell ? Array.from(cell.parentElement?.children || []).indexOf(cell) : -1
-        target = index >= 0 ? (surface.querySelectorAll('table tr')[0]?.children[index] as HTMLElement | undefined) ?? null : null
+        const table = cell?.closest('table')
+        const index = Number(cell?.dataset.grid)
+        const cells = table ? Array.from(table.rows).flatMap(row => Array.from(row.cells).filter(td => {
+          const start = Number(td.dataset.grid)
+          return start <= index && index < start + td.colSpan
+        })) : []
+        if (cells.length) {
+          const range = document.createRange()
+          range.setStart(cells[0], 0)
+          range.setEndAfter(cells.at(-1)!)
+          const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(range)
+          cells.at(-1)!.scrollIntoView({ block: 'center' })
+          return
+        }
       }
     }
     if (!target) { flash(t('Place the cursor in a table cell first.')); return }
@@ -771,7 +1023,9 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     wordCount: () => setDialog('wordcount'),
     spelling: () => { setSpellOn((s) => !s); flash('Spelling check toggled.') },
     trackChanges: () => { if (canEdit) setTrk((s) => !s) },
-    insertTable: () => setDialog('table'), drawTable: () => setDialog('table'),
+    insertTable: () => setDialog('table'),
+    drawTable: () => toggleTableTool('draw'),
+    eraser: () => toggleTableTool('erase'),
     insertPicture: () => imageRef.current?.click(),
     insertClipArt: () => { setPane('getting-started'); setTaskPane(true) },
     help: () => { setPane('help'); setTaskPane(true) },
@@ -858,7 +1112,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     trackChanges: trk, docMap: docMapOpen, showMarks: marks,
     hfOnly: hfEdit !== null, hfLinked: !!docRef.current.headerFooter?.linkPrev,
     hfShowText: !!docRef.current.headerFooter?.showText, hasData: !!docRef.current.merge?.rows?.length,
-    mmPreview: false,
+    mmPreview: false, tableTool,
   }
   const item = (id: string, key?: string, checked?: boolean): QItem => ({
     id, label: COMMAND_LABELS[id] || labelFor(id), icon: iconFor(id), key,
@@ -1200,12 +1454,51 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
             <div className="ruler-v" id="vruler">
               <canvas ref={(el) => { if (el) drawRuler(el, 'vertical', contentH * zoom, zoom) }} />
             </div>
-            <div className={`scroller${view === 'web' || view === 'normal' ? ' flowview' : ''}${view === 'web' ? ' webview' : ''}${view === 'preview' && pvZoomed ? ' zoomed' : ''}`} id="scroller"
+            <div className={`scroller${tableTool === 'draw' ? ' tool-pen' : tableTool === 'erase' ? ' tool-eraser' : ''}${view === 'web' || view === 'normal' ? ' flowview' : ''}${view === 'web' ? ' webview' : ''}${view === 'preview' && pvZoomed ? ' zoomed' : ''}`} id="scroller"
               ref={scrollerRef} tabIndex={-1}
               onClick={view === 'preview' && pvMag ? () => {
                 if (zoom < 0.95) { setZoom(1); setPvZoomed(true) } else { setZoom(fitZoom()); setPvZoomed(false) }
               } : undefined}
+              onPointerDown={(event) => {
+                const target = event.target as Element
+                if (!canEdit || busy || event.button !== 0 || !event.isPrimary) return
+                if (startTableResize(event)) return
+                if (!tableTool) return
+                const page = target.closest<HTMLElement>('.pg')
+                if (!page) return
+                event.preventDefault()
+                if (tableTool === 'erase') { eraseTableCell(event); return }
+                const cell = target.closest('td')
+                const candidates = Array.from(page.querySelectorAll<HTMLElement>('.pg-col > [data-id]'))
+                const anchor = cell?.closest('table') ?? candidates.find(el => el.getBoundingClientRect().bottom >= event.clientY) ?? candidates.at(-1)
+                if (!anchor?.dataset.id) return
+                const rect = page.getBoundingClientRect()
+                tableDrag.current = { x: event.clientX - rect.left, y: event.clientY - rect.top, page, pointer: event.pointerId, anchor: anchor.dataset.id, cell }
+                event.currentTarget.setPointerCapture(event.pointerId)
+              }}
+              onPointerMove={event => {
+                if (moveTableResize(event)) return
+                const sc = event.currentTarget
+                if (!resizeDrag.current && !tableDrag.current) {
+                  const hit = tableResizeHit(event)
+                  sc.classList.toggle('col-resize', hit?.kind === 'col')
+                  sc.classList.toggle('row-resize', hit?.kind === 'row')
+                }
+                const start = tableDrag.current
+                if (!start || start.pointer !== event.pointerId || !ghost.current) return
+                const frame = sc.getBoundingClientRect(), page = start.page.getBoundingClientRect()
+                const x = page.left + start.x, y = page.top + start.y
+                ghost.current.hidden = false
+                Object.assign(ghost.current.style, {
+                  left: `${Math.min(x, event.clientX) - frame.left + sc.scrollLeft}px`,
+                  top: `${Math.min(y, event.clientY) - frame.top + sc.scrollTop}px`,
+                  width: `${Math.abs(event.clientX - x)}px`, height: `${Math.abs(event.clientY - y)}px`,
+                })
+              }}
+              onPointerCancel={cancelTableDrag} onLostPointerCapture={cancelTableDrag}
+              onPointerUp={event => { if (!finishTableResize(event)) finishDrawTable(event) }}
               onContextMenu={(e) => { e.preventDefault(); captureCaret(); setContext({ x: e.clientX, y: e.clientY }) }}>
+              <div ref={ghost} className="draw-ghost" hidden />
               <div className="sizer">
                 <div className={`pages${columns > 1 ? ' multi' : ''}${marks ? ' marks' : ''}`} id="pages" style={{ width: '100%', transform: `scale(${zoom})` }}>
                   {(pageGroups.length ? pageGroups : [[]]).map((group, pageIndex) => <div className="pg" key={pageIndex} ref={pageIndex === 0 ? pageRef : undefined} style={{ ...pageStyle, height: `${pageH}px` }}>
@@ -1291,6 +1584,14 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
           <button className="btn" onClick={() => setDialog(null)}>{t('Cancel')}</button>
         </div>
       </QDialog>}
+      {dialog === 'splitCells' && splitTarget && <QDialog title={t('Split Cells')} onClose={cancelSplit}>
+        <form onSubmit={event => { event.preventDefault(); acceptSplit(event.currentTarget) }}>
+          <div className="row"><label htmlFor="sc-c">{t('Number of columns')}</label><input id="sc-c" name="columns" type="number" min={1} max={63} defaultValue={2} required autoFocus /></div>
+          <div className="row"><label htmlFor="sc-r">{t('Number of rows')}</label><input id="sc-r" name="rows" type="number" min={1} max={100} defaultValue={1} required /></div>
+          <label className="row"><input type="checkbox" name="merge" defaultChecked={splitTarget.row !== splitTarget.endRow || splitTarget.col !== splitTarget.endCol} />{t('Merge cells before split')}</label>
+          <div className="tp-btns"><button className="btn" type="submit">{t('OK')}</button><button className="btn" type="button" onClick={cancelSplit}>{t('Cancel')}</button></div>
+        </form>
+      </QDialog>}
       {dialog === 'table' && <QDialog title={t('Insert Table')} onClose={() => setDialog(null)}>
         <div className="row"><label>{t('Number of rows')}</label><input type="number" min="1" max="20" value={tableRows} onChange={(e) => setTableRows(Math.max(1, Math.min(20, Number(e.target.value))))} /></div>
         <div className="row"><label>{t('Number of columns')}</label><input type="number" min="1" max="20" value={tableCols} onChange={(e) => setTableCols(Math.max(1, Math.min(20, Number(e.target.value))))} /></div>
@@ -1365,9 +1666,23 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
         <div className="tp-btns"><button className="btn" onClick={acceptCommandDialog}>{t('OK')}</button><button className="btn" onClick={() => setDialog(null)}>{t('Cancel')}</button></div>
       </QDialog>}
       {dialog === 'insertCells' && <QDialog title={t('Insert Cells')} onClose={() => setDialog(null)}>
-        <div className="row"><label>{t('Number of cells')}</label>
-          <input type="number" min="1" max="20" value={commandArg || '1'} onChange={(e) => setCommandArg(e.target.value)} /></div>
-        <div className="tp-btns"><button className="btn" onClick={acceptCommandDialog}>{t('OK')}</button><button className="btn" onClick={() => setDialog(null)}>{t('Cancel')}</button></div>
+        <div className="col">
+          <label><input type="radio" name="cell-mode" checked={cellMode === 'right'} onChange={() => setCellMode('right')} />{t('Shift cells right')}</label>
+          <label><input type="radio" name="cell-mode" checked={cellMode === 'down'} onChange={() => setCellMode('down')} />{t('Shift cells down')}</label>
+          <label><input type="radio" name="cell-mode" checked={cellMode === 'row'} onChange={() => setCellMode('row')} />{t('Insert entire row')}</label>
+          <label><input type="radio" name="cell-mode" checked={cellMode === 'col'} onChange={() => setCellMode('col')} />{t('Insert entire column')}</label>
+          <div className="row"><label>{t('Number of cells')}</label><input type="number" min="1" max="20" value={cellCount} onChange={(e) => setCellCount(e.target.value)} /></div>
+        </div>
+        <div className="tp-btns"><button className="btn" onClick={acceptCellDialog}>{t('OK')}</button><button className="btn" onClick={() => setDialog(null)}>{t('Cancel')}</button></div>
+      </QDialog>}
+      {dialog === 'deleteCells' && <QDialog title={t('Delete Cells')} onClose={() => setDialog(null)}>
+        <div className="col">
+          <label><input type="radio" name="delete-mode" checked={cellMode === 'left'} onChange={() => setCellMode('left')} />{t('Shift cells left')}</label>
+          <label><input type="radio" name="delete-mode" checked={cellMode === 'up'} onChange={() => setCellMode('up')} />{t('Shift cells up')}</label>
+          <label><input type="radio" name="delete-mode" checked={cellMode === 'row'} onChange={() => setCellMode('row')} />{t('Delete entire row')}</label>
+          <label><input type="radio" name="delete-mode" checked={cellMode === 'col'} onChange={() => setCellMode('col')} />{t('Delete entire column')}</label>
+        </div>
+        <div className="tp-btns"><button className="btn" onClick={acceptCellDialog}>{t('OK')}</button><button className="btn" onClick={() => setDialog(null)}>{t('Cancel')}</button></div>
       </QDialog>}
       {dialog === 'insertSymbol' && <QDialog title={t('Symbol')} onClose={() => setDialog(null)}>
         <div className="tp-row">
