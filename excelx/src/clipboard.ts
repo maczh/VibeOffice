@@ -1,6 +1,6 @@
 /* Excelx — clipboard transactions and paste/cut operations. */
 // @ts-nocheck -- clipboard payloads bridge workbook model, UI notifications, and browser events.
-import { captureEngineMount } from '@vibeoffice/core';
+import { captureEngineMount, readClipboardText, writeClipboardText } from '@vibeoffice/core';
 const installedRuntimes = new WeakSet<object>();
 export function installExcelxClipboard(runtime: Window): void {
   const root = runtime;
@@ -12,7 +12,10 @@ export function installExcelxClipboard(runtime: Window): void {
   const CL = (L.clip = {});
   const G = () => L.grid;
   let clip = null, marqueeTimer = null, removeMarqueeCleanup = () => {};
+  let clipboardRevision = 0;
   CL.get = () => clip;
+  // Leaving a sheet invalidates pending browser reads, not the copied cells.
+  CL.cancelPendingPaste = () => { clipboardRevision++; };
   // Copy history outlives the marquee, but must not outlive the workbook host.
   CL.bindMount = () => {
     const { panes, drawing, grid } = L;
@@ -122,6 +125,7 @@ export function installExcelxClipboard(runtime: Window): void {
   }
   /** copy (or cut) the selection; e: the ClipboardEvent when available */
   CL.copy = function (e, cut) {
+    clipboardRevision++;
     const g = G(), sh = g.sheet(), s = g.sel();
     if (g.selectedObject() && L.drawing) { L.drawing.copy(g.selectedObject(), cut); return; }
     if (L.drawing) L.drawing.clipboard = null;
@@ -140,7 +144,7 @@ export function installExcelxClipboard(runtime: Window): void {
     if (e && e.clipboardData) {
       e.clipboardData.setData('text/plain', clip.text);
       try { e.clipboardData.setData('text/html', asHTML(sh, rg, id)); } catch (err) { /* ignore */ }
-    } else root.navigator.clipboard?.writeText?.(clip.text).catch(() => {});
+    } else void writeClipboardText(root, clip.text);
     g.state.marquee = { sh, ranges: [rg], phase: 0 };
     stopMarqueeTimer();
     marqueeTimer = setInterval(() => { if (!g.state.marquee) { stopMarqueeTimer(); return; } g.state.marquee.phase = (g.state.marquee.phase + 2) % 8; g.paint(); }, 120);
@@ -159,6 +163,7 @@ export function installExcelxClipboard(runtime: Window): void {
   /* ------------------------------------------------------------ paste */
   /** paste from a ClipboardEvent (keyboard) */
   CL.paste = function (e) {
+    clipboardRevision++;
     if (L.drawing && L.drawing.clipboard) { L.drawing.pasteObject(); return; }
     const dt = e.clipboardData;
     const html = dt ? dt.getData('text/html') : '';
@@ -173,14 +178,23 @@ export function installExcelxClipboard(runtime: Window): void {
   };
   /** Edit ▸ Paste from the menu: internal clipboard, else the system clipboard if readable */
   CL.pasteCommand = async function (opts) {
+    const revision = ++clipboardRevision;
     if (L.drawing && L.drawing.clipboard) { L.drawing.pasteObject(); return; }
     if (clip) { CL.pasteInternal(opts || {}); return; }
     const current = captureEngineMount(root, L);
-    const workbook = G().wb;
-    let text;
-    try { text = await root.navigator.clipboard?.readText?.(); }
-    catch (err) { /* blocked */ }
-    if (!current() || L.clip !== CL || G().wb !== workbook) return;
+    const grid = G(), workbook = grid.wb, sheet = grid.sheet();
+    // Selection objects are mutable. Snapshot the coordinates used by destFor
+    // before a permission prompt gives the user time to switch destinations.
+    const selection = grid.sel();
+    const { r1, c1, r2, c2 } = selection.ranges[selection.active];
+    const book = L.app.books[L.app.cur];
+    const changes = root.VO?.changeCount?.(book);
+    const text = await readClipboardText(root);
+    if (!current() || revision !== clipboardRevision || L.clip !== CL || G() !== grid ||
+        grid.wb !== workbook || grid.sheet() !== sheet || grid.selectedObject() || L.editor?.active ||
+        L.app.books[L.app.cur] !== book || root.VO?.changeCount?.(book) !== changes) return;
+    const next = grid.sel(), range = next.ranges[next.active];
+    if (!range || range.r1 !== r1 || range.c1 !== c1 || range.r2 !== r2 || range.c2 !== c2) return;
     if (text) { pasteText(text); return; }
     L.ui.msg('Use Ctrl+V to paste from other programs.', { icon: 'info' });
   };

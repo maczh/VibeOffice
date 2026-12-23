@@ -84,6 +84,7 @@ export function installSharedLook(runtime: Window): void | (() => void) {
     if (disposed) return;
     disposed = true;
     window.removeEventListener('storage', onStorage);
+    localFonts.dispose();
     unsubscribe();
     listeners.clear();
     refreshLookByWindow.delete(runtime);

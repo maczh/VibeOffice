@@ -26,7 +26,7 @@ export function installToastBusyService(runtime: Window): () => void {
     }));
   };
 
-  view.L.ui.busy = (on: boolean, text?: string): void => {
+  view.L.ui.busy = (on: boolean, text?: string, options?: { translated?: boolean }): void => {
     const root = host();
     if (!root?.isConnected) return;
     const next = !!on;
@@ -36,7 +36,7 @@ export function installToastBusyService(runtime: Window): () => void {
       if (disposed || busy !== next) return;
     }
     root.dispatchEvent(new CustomEventConstructor('vibeoffice-react-busy', {
-      detail: next ? { text: view.L?.t ? view.L.t(text || 'Working...') : text || 'Working...' } : null,
+      detail: next ? { text: text || 'Working...', translated: !!text && !!options?.translated } : null,
       bubbles: true,
     }));
   };

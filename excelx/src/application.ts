@@ -104,6 +104,7 @@ export function installExcelxApplication(runtime: Window): void {
   let bookVersion = 0;
   function showBook() {
     bookVersion++;
+    L.clip.cancelPendingPaste();
     const b = book();
     if (!b) return;
     if (L.editor.active) L.editor.cancel();
@@ -128,7 +129,7 @@ export function installExcelxApplication(runtime: Window): void {
     const mounted = fileOperationGuard(), version = bookVersion;
     const changes = window.VO?.changeCount(b);
     const current = () => mounted() && bookVersion === version && book() === b && window.VO?.changeCount(b) === changes;
-    const r = await ui.msg(L.t("Do you want to save the changes you made to '{0}'?", b.name), { icon: 'warn', buttons: ['&Yes', '&No', 'Cancel'] });
+    const r = await ui.msg(L.t("Do you want to save the changes you made to '{0}'?", b.name), { translated: true, icon: 'warn', buttons: ['&Yes', '&No', 'Cancel'] });
     if (!current()) return false;
     if (r === 0) return !!(await A.save()) && current() && !b.dirty;
     if (r !== 1) return false;
@@ -183,7 +184,7 @@ export function installExcelxApplication(runtime: Window): void {
     opts = opts || {};
     const name = file.name || 'Book.xlsx';
     const ext = (name.split('.').pop() || '').toLowerCase();
-    ui.busy(true, L.t('Opening {0}...', name));
+    ui.busy(true, L.t('Opening {0}...', name), { translated: true });
     try {
       const bytes = new Uint8Array(await L.readAsArrayBuffer(file));
       if (!current()) return;
@@ -316,7 +317,7 @@ export function installExcelxApplication(runtime: Window): void {
     const w = b.wb;
     const before = window.VO ? VO.changeCount(b) : 0;
     name = name || b.name.replace(/\.[^.]+$/, '') + '.' + ({ xmlss: 'xml', html: 'htm', txt: 'txt' }[type] || type);
-    ui.busy(true, L.t('Saving {0}...', name));
+    ui.busy(true, L.t('Saving {0}...', name), { translated: true });
     try {
       let blob;
       if (type === 'csv' || type === 'txt') {
@@ -472,6 +473,7 @@ export function installExcelxApplication(runtime: Window): void {
   A.activateSheet = function (i) {
     L.ui.dragCancel();   /* another sheet: a drag on this one ends */
     const w = wb();
+    if (i !== w.active) L.clip.cancelPendingPaste();
     if (L.editor.active) {
       if (L.editor.canPoint()) { w.active = i; sheetSel = null; renderTabs(); G().paint(true); G().syncObjects(true); L.editor.sheetChanged(); return; }
       if (!L.editor.commit()) return;

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { PptxThumbnailArtwork } from './slides-pane.js';
 
 interface PptxGridGuide { axis: 'x' | 'y'; position: number }
 interface PptxGridCatalog {
@@ -9,8 +10,13 @@ interface PptxGridCatalog {
   backgroundPosition: string;
   guides: PptxGridGuide[];
 }
+interface SlideArtwork { target: HTMLElement; shapes: HTMLElement[] }
 interface GridRuntime {
-  ed?: { reactGridCatalog?(): PptxGridCatalog | null };
+  ed?: {
+    reactGridCatalog?(): PptxGridCatalog | null;
+    reactMasterArtwork?: SlideArtwork | null;
+    reactFooterArtwork?: SlideArtwork | null;
+  };
   bus?: { on(event: string, listener: () => void): () => void };
 }
 
@@ -84,6 +90,15 @@ export function PptxGridLayer({ host }: { host: HTMLElement }) {
       target.style.backgroundColor = original.color;
     };
   }, [background?.target, background?.image, background?.color]);
+  const { reactMasterArtwork: master, reactFooterArtwork: footer } = runtime(host)?.ed ?? {};
+  // A layout may include both its own and its master's decorations with the same part-local ID.
+  const occurrences = new Map<string, number>();
+  const masterPortal = master && host.contains(master.target) && createPortal(master.shapes.map(element => {
+    const id = element.dataset.sid || '';
+    const ordinal = occurrences.get(id) ?? 0;
+    occurrences.set(id, ordinal + 1);
+    return <PptxThumbnailArtwork key={`${id}:${ordinal}`} element={element} owner="pptx-master-shape" />;
+  }), master.target);
   const target = host.querySelector<HTMLElement>('.ed-grid');
   useLayoutEffect(() => {
     if (!target) return;
@@ -91,6 +106,10 @@ export function PptxGridLayer({ host }: { host: HTMLElement }) {
     return () => { target.hidden = true; };
   }, [target, catalog?.visible]);
   return <>
+    {masterPortal}
+    {footer && host.contains(footer.target) && createPortal(footer.shapes.map(element =>
+      <PptxThumbnailArtwork key={element.dataset.sid} element={element} owner="pptx-footer-shape" />
+    ), footer.target)}
     {background && createPortal(<div data-react-owned="pptx-slide-background" style={{ position: 'absolute', inset: 0, backgroundImage: background.image, backgroundColor: background.color, backgroundRepeat: background.repeat, backgroundPosition: background.position, backgroundSize: background.size }} />, background.target)}
     {catalog?.visible && target ? createPortal(
       <div className="pptx-react-grid" data-react-owned="pptx-grid" style={{ position: 'absolute', inset: 0, backgroundImage: catalog.backgroundImage, backgroundSize: catalog.backgroundSize, backgroundPosition: catalog.backgroundPosition }}>

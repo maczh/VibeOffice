@@ -33,13 +33,27 @@ Invoice, Timecard, Personal Monthly Budget, Task Tracker, Shopping List, Weekly 
 Properties. Several workbooks can be open at once (Window menu). A new workbook follows the UI's
 language: A4, and Japanese, Korean or Chinese defaults for font and row height ([i18n.md](i18n.md), Defaults).
 
+**Menu Paste.** While Excelx waits for browser clipboard permission, selecting another range, switching sheets or workbooks, editing the workbook, or starting another copy or paste cancels the pending write. Returning to the original sheet and cell does not resume the request. Choose Paste again at the intended destination.
+
 **Edit.** Multi-level Undo and Redo, including structural changes (inserting or deleting rows,
 sorting, moving sheets). Cut, Copy, Paste, Paste Special (values, formulas, formats, comments,
 validation, column widths, operations, skip blanks, transpose, paste link), the Office Clipboard (24
 items), Fill (Down, Right, Up, Left, Across Worksheets, Series with linear, growth, date and AutoFill
 types, Justify), Clear, Delete, Delete Sheet, Move or Copy Sheet, Find and Replace (Find All list,
 within sheet or workbook, by rows or columns, formulas, values or comments, match case or entire cell),
-Go To and Go To Special, Edit Links. Copying to and from other programs carries tab-separated text and
+Go To and Go To Special, Edit Links. Switching workbooks keeps the Find and Replace window open
+with the same search settings but clears the previous results. Replace All and Undo affect only the active workbook.
+With Within set to Sheet, selecting several cells or separate areas restricts Find and Replace to their union.
+Find Next and Previous move the active cell without dropping the selection. Replace changes just the current match;
+Replace All skips the gaps between areas. A single selected cell still searches the whole sheet.
+Replacing part of a text cell keeps the result as text, including leading zeros, apostrophes and literal
+formula strings such as `=1+2`. Removing the entire string clears the cell. Existing formulas remain editable as formulas.
+An empty search never replaces data. A wildcard-only `*` matches nonempty cell text once, and `?` matches
+one Unicode code point, including a supplementary character. Use `~*`, `~?` and `~~` for literal characters.
+Searching comments in a selected rectangle follows the same row or column order as searching cell values,
+regardless of when the comments were added. Reopening Find and Replace selects the previous query. Enter in either text field finds the next match
+without replacing it; Shift+Enter in the search field finds the previous match. Escape returns to the grid.
+Copying to and from other programs carries tab-separated text and
 HTML tables.
 Ctrl+D and Ctrl+R fill the entire selected range, including empty destinations beyond the used
 cells, and copy formatting and translated relative formulas. A single destination cell copies

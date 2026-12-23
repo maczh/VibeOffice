@@ -3,7 +3,7 @@
  * page thumbnails, Print Preview and the Reading Layout toolbar.
  */
 // @ts-nocheck -- pane catalog and view helpers retain existing Wordx engine contracts.
-import { standardColorName } from '@vibeoffice/core';
+import { standardColorName, writeClipboardText } from '@vibeoffice/core';
 const installedWordxPanes = new WeakSet<object>();
 export function installWordxPanes(runtime: Window): void {
   const window = runtime as Window & { L?: any; VO?: any };
@@ -20,6 +20,10 @@ export function installWordxPanes(runtime: Window): void {
   const P = (L.panes = {});
   const doc = () => D.doc;
   const A = () => L.app;
+  function copyResearchWord(word: string) {
+    E.clip = { text: word, blocks: [D.para([D.text(word)])], html: word };
+    void writeClipboardText(window, word);
+  }
 
   /* ================= task pane shell ================= */
   const TP = (P.task = { stack: [], pos: -1, registry: {} });
@@ -470,7 +474,7 @@ export function installWordxPanes(runtime: Window): void {
     btn.addEventListener('click', (e) => {
       ui.openMenu([
         { label: '&Insert', run: () => { if (E.sel && E.collapsed()) { const wd = O.wordAt(E.sel.f); if (wd) E.setSel(wd[0], wd[1]); } E.insertTextAt(w, 'Insert'); } },
-        { label: '&Copy', run: () => { try { navigator.clipboard.writeText(w).catch(() => {}); } catch (err) { /* ignore */ } E.clip = { text: w, blocks: [D.para([D.text(w)])], html: w }; } },
+        { label: '&Copy', run: () => copyResearchWord(w) },
         { label: '&Look Up', run: () => onLookUp(w) },
       ], btn.getBoundingClientRect());
       e.stopPropagation();
@@ -529,6 +533,7 @@ export function installWordxPanes(runtime: Window): void {
     if (query && !fromHistory && history[history.length - 1] !== query) history.push(query);
     const result = { thesaurus: null, document: [], error: '' };
     if (!query) return result;
+    const current = A().captureDocumentTarget();
     if (service === 'thesaurus' || service === 'thesaurusUK' || service === 'all') {
       try {
         await TH.load();
@@ -537,6 +542,7 @@ export function installWordxPanes(runtime: Window): void {
       } catch (error) { result.error = L.t('The thesaurus could not be loaded ({0}). Serve Wordx from a web server rather than opening index.html as a local file.', error.message || error); }
     }
     if (service === 'document' || service === 'all') {
+      if (!current()) return null;
       const d = doc(), needle = query.toLowerCase(), hits = [];
       D.reindex(d);
       for (const story of D.stories(d)) for (const paragraph of story.paras || []) {
@@ -547,14 +553,19 @@ export function installWordxPanes(runtime: Window): void {
           offset = textValue.toLowerCase().indexOf(needle, end);
         }
       }
-      P.reactResearchHits = hits; result.document = hits.map(({ before, match, after }) => ({ before, match, after }));
+      // Keep navigation with its visible match, not in a shared last-search array.
+      result.document = hits.map(({ before, match, after, paragraph, offset }) => ({
+        before, match, after,
+        open() {
+          if (current()) A().gotoPos(D.pos(paragraph, offset), D.pos(paragraph, offset + match.length));
+        },
+      }));
     }
     return result;
   };
-  P.reactOpenResearchHit = (index) => { const hit = P.reactResearchHits?.[index]; if (hit) A().gotoPos(D.pos(hit.paragraph, hit.offset), D.pos(hit.paragraph, hit.offset + hit.match.length)); };
   P.reactResearchWordMenu = (word, rect, lookUp) => ui.openMenu([
     { label: '&Insert', run: () => { if (E.sel && E.collapsed()) { const range = O.wordAt(E.sel.f); if (range) E.setSel(range[0], range[1]); } E.insertTextAt(word, 'Insert'); } },
-    { label: '&Copy', run: () => { try { navigator.clipboard.writeText(word).catch(() => {}); } catch (error) { /* clipboard may be unavailable */ } E.clip = { text: word, blocks: [D.para([D.text(word)])], html: word }; } },
+    { label: '&Copy', run: () => copyResearchWord(word) },
     { label: '&Look Up', run: () => lookUp(word) },
   ], rect);
   /* ---------- Styles and Formatting ---------- */

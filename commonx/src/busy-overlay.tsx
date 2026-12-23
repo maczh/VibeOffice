@@ -2,6 +2,7 @@ import { useVibeOffice } from './react-bridge.js';
 
 export interface BusyRequest {
   text: string;
+  translated?: boolean;
 }
 
 interface BusyOverlayProps {
@@ -12,6 +13,6 @@ interface BusyOverlayProps {
 export function BusyOverlay({ request }: BusyOverlayProps) {
   const { translate } = useVibeOffice();
   return <div className="busy vibeoffice-busy" role="status" aria-live="polite" aria-busy="true">
-    <div className="busy-box"><span className="busy-spin" aria-hidden="true" /><span className="busy-t">{translate(request.text)}</span></div>
+    <div className="busy-box"><span className="busy-spin" aria-hidden="true" /><span className="busy-t">{request.translated ? request.text : translate(request.text)}</span></div>
   </div>;
 }

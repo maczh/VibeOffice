@@ -763,6 +763,9 @@ export function installPptxModel(runtime: Window): void {
   };
   H.breakCoalesce = () => { H._key = null; };
   H.doUndo = () => {
+    // Outline typing pushes its undo entry before the debounced DOM-to-slide
+    // commit. Capture that input in Redo before restoring the older slides.
+    L.panes?.left?.commitOutline?.(true);
     const e = H.undo.pop();
     if (!e) return false;
     H.redo.push({ label: e.label, snap: H.snapshot(), sel: L.ed ? L.ed.saveSel() : null });

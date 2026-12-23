@@ -7,17 +7,241 @@ import { WordxEditor } from '@vibeoffice/wordx';
 import { ExcelxEditor } from '@vibeoffice/excelx';
 import { PptxEditor } from '@vibeoffice/pptx';
 import { AppearanceControls, OfficeDialog, VibeOfficeProvider, installClipArtService, installColorPickerService, installCommandMatcher, installCommandSearchService, installReactCommandService, installReactDialogService, installReactToolbarService, installReactTooltipService, installReactUiMountService, installReactUiRefreshService, installReactUiTextService, standardColorName } from '@vibeoffice/core';
-import { createDirectEngineBridge, createIndexedDbDraftStore, openLocalDocument, resolveUnsavedChanges, saveLocalDocument } from '@vibeoffice/core';
+import { readClipboardText, writeClipboardText, createLocalFonts, createDirectEngineBridge, createIndexedDbDraftStore, openLocalDocument, resolveUnsavedChanges, saveLocalDocument } from '@vibeoffice/core';
 import { IDBFactory } from 'fake-indexeddb';
+import { fontWindow, unsupportedFontWindow } from './font-window.mjs';
 import { createRemoteFileCallbacks, createUrlReadProvider, createWebDavProvider, remoteConflict } from '@vibeoffice/core';
 import { reactCsp } from '../../tools/vite/react-csp.mjs';
 import { editorRuntime, legacyRuntime, reactTemplates } from '../../tools/vite/legacy-runtime.mjs';
+
+test('PPTX app schedules and cancels frames and delays on the installing window', async () => {
+  const { installPptxApp } = await import('../../pptx/src/app.ts');
+  const cleanups = new Set(), calls = [];
+  let frame, delay;
+  const L = {
+    N: text => text, clone: structuredClone, ui: { cmd() {}, brush() { return {}; } }, bus: { on() {} }, icons: {}, dlg: {}, file: {},
+    addMountCleanup(fn) { cleanups.add(fn); return () => cleanups.delete(fn); },
+  };
+  const view = {
+    L, VO: { reactDirectHost: {} }, document: {},
+    requestAnimationFrame(fn) { assert.equal(this, view); frame = fn; return 31; },
+    cancelAnimationFrame(id) { calls.push(['cancelFrame', id]); },
+    setTimeout(fn, ms) { assert.equal(this, view); delay = fn; calls.push(['timer', ms]); return 42; },
+    clearTimeout(id) { calls.push(['cancelTimer', id]); },
+  };
+  installPptxApp(view);
+  const schedule = () => {
+    L.app.onMountFrame(() => calls.push('paint'));
+    L.app.onMountTimeout(() => calls.push('finish'), 250);
+  };
+  schedule(); frame(); delay();
+  assert.deepEqual(calls.splice(0), [['timer', 250], 'paint', 'finish']);
+  assert.equal(cleanups.size, 0);
+  schedule(); cleanups.forEach(dispose => dispose());
+  assert.deepEqual(calls, [['timer', 250], ['cancelFrame', 31], ['cancelTimer', 42]]);
+});
+
+test('PPTX canvas reports each edited slide in its own host, not the current selection', async () => {
+  const { installPptxEditor } = await import('../../pptx/src/canvas-editor.ts');
+  const events=[], cleanup=[], timers=new Map();
+  const L={pres:{slides:[{},{}]}, onLook(){}, addMountCleanup:fn=>cleanup.push(fn), bus:{emit:(...args)=>events.push(args)}};
+  const changes=[];
+  const view={L,VO:{changed:pres=>changes.push(pres)},document:{},setTimeout(fn,ms){assert.equal(ms,120); timers.set(1,fn); return 1;},clearTimeout(id){timers.delete(id);}};
+  installPptxEditor(view);
+  const flush=()=>{const fn=timers.get(1); timers.delete(1); fn();};
+  L.ed.touched(); L.ed.touched(); L.ed.idx=1;
+  assert.equal(timers.size,1);
+  assert.deepEqual(changes,[L.pres,L.pres]);
+  flush();
+  const preview = index => ['slide-modified',index,{previewOnly:true}];
+  assert.deepEqual(events.splice(0),[preview(0)]);
+  assert.equal(changes.length,2);
+  L.ed.touchNow();
+  assert.deepEqual(events.splice(0),[['slide-modified',1]]);
+  L.ed.touched(); L.ed.idx=0; L.ed.touched(); L.pres.slides.reverse(); flush();
+  assert.deepEqual(events.splice(0),[preview(0),preview(1)]);
+  L.ed.touched(); L.pres={slides:[{}]}; flush();
+  assert.deepEqual(events,[]);
+  L.ed.touched(); cleanup.forEach(fn=>fn()); assert.equal(timers.size,0);
+});
+
+test('PPTX inline playback schedules and disposes work in its supplied window', async () => {
+  const { installPptxSlideshow } = await import('../../pptx/src/slideshow.ts');
+  const calls = [];
+  let frame, timer, dispose;
+  const L = {
+    N: text => text,
+    render: { slide: () => ({ remove: () => calls.push('remove') }) },
+    addMountCleanup(fn) { dispose = fn; return () => calls.push('unregister'); },
+  };
+  const view = {
+    L, document: {},
+    requestAnimationFrame(fn) { assert.equal(this, view); frame = fn; return 17; },
+    cancelAnimationFrame(id) { if (id) calls.push(['cancelFrame', id]); },
+    setTimeout(fn, ms) { assert.equal(this, view); timer = fn; calls.push(['timer', ms]); return 21; },
+    clearTimeout(id) { if (id) calls.push(['cancelTimer', id]); },
+  };
+  installPptxSlideshow(view);
+  const play = () => L.show.playInline({ appendChild() {} }, {}, { done: () => calls.push('done') });
+  play(); dispose(); frame();
+  assert.deepEqual(calls.splice(0), [['cancelFrame', 17], 'remove', 'unregister']);
+  play(); frame(); dispose(); timer();
+  assert.deepEqual(calls.splice(0), [['timer', 700], ['cancelTimer', 21], 'remove', 'unregister']);
+  play(); frame(); timer();
+  assert.deepEqual(calls, [['timer', 700], 'unregister', 'done']);
+});
+
+test('PPTX slideshow start dispatches a host-owned event with its original preview options', async () => {
+  const { installPptxSlideshow } = await import('../../pptx/src/slideshow.ts');
+  const events = [];
+  class HostEvent extends Event {
+    constructor(type, init) { super(type, init); this.detail = init.detail; }
+  }
+  const root = { isConnected: true, closest: () => null, dispatchEvent: event => { events.push(event); return true; } };
+  const L = { N: text => text, pres: { slides: [{}] } };
+  installPptxSlideshow({ L, document: {}, CustomEvent: HostEvent, VO: { reactDirectHost: { root } } });
+  L.show.reactMounted = true;
+  const opts = { preview: 0 };
+  L.show.start(opts);
+  assert.equal(events.length, 1);
+  assert.ok(events[0] instanceof HostEvent);
+  assert.equal(events[0].type, 'vibeoffice-react-show-start');
+  assert.equal(events[0].bubbles, true);
+  assert.equal(events[0].detail, opts);
+});
+
+test('PPTX pen color callbacks only update the dialog that opened the picker', async () => {
+  const { installPptxDialogs } = await import('../../pptx/src/dialogs.ts');
+  class HostElement {}
+  const anchor = new HostElement(), callbacks = [], events = [];
+  const L = {
+    N: text => text, pres: { show: {}, slides: [{}] }, bus: { emit: name => events.push(name) },
+    ui: { colorMenu(target, options, choose) { assert.equal(target, anchor); callbacks.push(choose); } },
+  };
+  installPptxDialogs({ L, document: {}, HTMLElement: HostElement, __VIBE_OFFICE_DIRECT_HOST__: true });
+  const d = L.dlg;
+  d.setupShow();
+  assert.equal(d.reactSetupShowOpenPenColor({}), false);
+  assert.ok(d.reactSetupShowOpenPenColor(anchor));
+  d.reactSetupShowAction('close'); d.setupShow();
+  events.length = 0;
+  callbacks[0]('#123456');
+  assert.equal(d.reactSetupShowCatalog().penColor, '#FF0000');
+  assert.deepEqual(events, []);
+  d.reactSetupShowOpenPenColor(anchor); callbacks[1]('#654321');
+  assert.equal(d.reactSetupShowCatalog().penColor, '#654321');
+  assert.deepEqual(events, ['pptx-setup-show-dialog']);
+  d.reactSetupShowAction('close'); callbacks[1]('#ABCDEF');
+  assert.equal(d.reactSetupShowCatalog(), null);
+});
+
+test('PPTX host adapters construct DOM events and element checks in the supplied window realm', () => {
+  const sources = ['pptx/src/app.ts', 'pptx/src/dialogs.ts', 'pptx/src/diagram.ts', 'pptx/src/slideshow.ts'].map((file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8')).join('\n');
+  assert.doesNotMatch(sources, /new CustomEvent\(/, 'PPTX must not construct events in the ambient realm');
+  assert.doesNotMatch(sources, /instanceof HTMLElement/, 'PPTX must not use the ambient HTMLElement constructor');
+  assert.match(sources, /window\.CustomEvent/, 'PPTX host events use the supplied window realm');
+  assert.match(sources, /window\.HTMLElement/, 'PPTX host element checks use the supplied window realm');
+});
+
+test('Excelx Find and Replace agree on wildcards, Unicode and empty queries', async () => {
+  const { installExcelxOperations } = await import('../../excelx/src/operations.ts');
+  const L = { model: { isErr: () => false }, calc: {}, formula: {}, numfmt: {}, layout: {} };
+  installExcelxOperations({ L });
+  const ops = L.ops, cell = { v: '' }, sheet = { rows: [{ cells: [cell] }], get: () => cell };
+  const wb = { activeSheet: sheet };
+  ops.tx = (_wb, _label, apply) => apply();
+  ops.setValue = (_sheet, _r, _c, text) => { cell.v = text; };
+  const run = (text, what, whole = false) => {
+    cell.v = text;
+    const query = { what, with: 'X', whole };
+    const hits = ops.findAll(wb, query);
+    return [hits.length, ops.replaceAll(wb, query, hits), cell.v];
+  };
+  assert.deepEqual([
+    run('abc', ''), run('abc', '*'), run('abc', '**'), run('😀', '?', true),
+    run('A😀B', '?'), run('~*?', '~~~*~?'), run('A\nB', 'a*b'), run('a.b', '.'),
+  ], [
+    [0, 0, 'abc'], [1, 1, 'X'], [1, 1, 'X'], [1, 1, 'X'],
+    [1, 1, 'XXX'], [1, 1, 'X'], [1, 1, 'X'], [1, 1, 'aXb'],
+  ]);
+});
+
+test('Excelx Find All collects large sheets without spreading matches as call arguments', async () => {
+  const { installExcelxOperations } = await import('../../excelx/src/operations.ts');
+  const L = { model: { isErr: () => false }, calc: {}, formula: {}, numfmt: {}, layout: {} };
+  installExcelxOperations({ L });
+  const row = { cells: Array(1000).fill({ v: 'match' }) };
+  const sheet = { rows: Array(200).fill(row) };
+  const hits = L.ops.findAll({ activeSheet: sheet }, { what: 'match' });
+  assert.equal(hits.length, 200000);
+  assert.deepEqual(hits.at(-1), { sh: sheet, r: 199, c: 999 });
+  const columns = L.ops.findAll({ activeSheet: sheet }, { what: 'match', by: 'cols' });
+  assert.equal(columns.length, hits.length);
+  assert.deepEqual(columns[200], { sh: sheet, r: 0, c: 1 });
+});
 
 const editors = [
   { component: WordxEditor, label: 'Wordx editor', id: 'wordx' },
   { component: ExcelxEditor, label: 'Excelx editor', id: 'excelx' },
   { component: PptxEditor, label: 'PPTX editor', id: 'pptx' },
 ];
+
+test('clipboard reads use the supplied navigator and tolerate both forms of denial', async () => {
+  assert.equal(await readClipboardText({ navigator: { clipboard: { async readText() { return '来自宿主'; } } } }), '来自宿主');
+  for (const navigator of [{}, {get clipboard() { throw new Error('blocked'); }}, {clipboard: {async readText() { throw new Error('denied'); }}}]) {
+    assert.equal(await readClipboardText({ navigator }), undefined);
+  }
+  assert.equal(await readClipboardText(null), undefined);
+});
+
+test('clipboard writes use the supplied navigator and tolerate both forms of denial', async () => {
+  const writes = [];
+  const clipboard = { async writeText(text) { assert.equal(this, clipboard); writes.push(text); } };
+  assert.equal(await writeClipboardText({ navigator: { clipboard } }, '宿主'), true);
+  for (const navigator of [{}, {get clipboard() { throw new Error('blocked'); }}, {clipboard: {async writeText() { throw new Error('denied'); }}}]) {
+    assert.equal(await writeClipboardText({ navigator }, 'blocked'), false);
+  }
+  assert.equal(await writeClipboardText(null, 'detached'), false);
+  assert.deepEqual(writes, ['宿主']);
+});
+
+test('browsers without font access keep existing families without querying or writing', async () => {
+  const fonts = createLocalFonts(unsupportedFontWindow(), {
+    get: () => '["Saved"]', set: assert.fail, remove: assert.fail, on: () => () => {},
+  });
+  assert.equal(fonts.supported(), false);
+  assert.equal(await fonts.load(), 1);
+  assert.deepEqual(fonts.list(), ['Saved']);
+  fonts.dispose();
+});
+
+test('font loads ignore stale permission errors and release their storage listener exactly once', async () => {
+  let releases = 0, stored = null;
+  const requests = [];
+  const fonts = createLocalFonts(fontWindow(() => new Promise((resolve, reject) => requests.push({resolve, reject}))), {
+    get: () => stored,
+    set: (_, value) => { stored = value; },
+    remove: () => { stored = null; },
+    on: () => () => { releases++; },
+  });
+  const first = fonts.load(), second = fonts.load();
+  await fonts.load(AbortSignal.abort());
+  requests[1].resolve([{family:'Current'}]);
+  assert.equal(await second, 1);
+  requests[0].reject(new Error('obsolete denial'));
+  assert.equal(await first, 1);
+  const live = fonts.load();
+  requests[2].reject(new Error('live denial'));
+  await assert.rejects(live, /live denial/);
+  const pending = fonts.load();
+  fonts.dispose();
+  fonts.dispose();
+  requests[3].reject(new Error('late denial'));
+  assert.equal(await pending, 0);
+  assert.equal(releases, 1);
+  assert.equal(stored, '["Current"]');
+  assert.deepEqual(fonts.list(), []);
+});
 
 test('React Clip Art catalog restores its previous owner on editor disposal', () => {
   const previous = { search: () => ['host'] };

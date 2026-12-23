@@ -1384,25 +1384,43 @@ export function installExcelxOperations(runtime: Window): void {
   };
 
   /* ------------------------------------------------------------ find */
+  function searchPattern(o, global = false) {
+    const text = String(o.what ?? '');
+    if (!text) return null;
+    // A bare wildcard consumes the cell once, never an extra empty suffix.
+    const pattern = /^\*+$/.test(text) ? '.+' : text.replace(/~([*?~])|(\*+|\?)|([.+^${}()|[\]\\])/g,
+      (_, literal, wildcard, special) => {
+        if (literal === '~') return '~';
+        if (wildcard) return wildcard === '?' ? '.' : '.*';
+        return '\\' + (literal || special);
+      });
+    // Dot matches line breaks and consumes a whole Unicode code point.
+    return new RegExp(o.whole ? '^' + pattern + '$' : pattern, 'su' + (o.matchCase ? '' : 'i') + (global ? 'g' : ''));
+  }
   /**
    * Find cells. o: {what, within:'sheet'|'workbook', by:'rows'|'cols', lookIn:'formulas'|'values'|'comments', matchCase, whole, from:{sh,r,c}, back}
    * returns array of {sh, r, c} (all matches, in search order)
    */
   O.findAll = function (wb, o) {
     const out = [];
-    const pat = String(o.what);
-    let re;
-    try {
-      const esc = pat.replace(/~([*?~])|([*?])|([.+^${}()|[\]\\])/g, (m, e, w, sp) => (e ? '\\' + e : w === '*' ? '[\\s\\S]*' : w === '?' ? '[\\s\\S]' : '\\' + sp));
-      re = new RegExp(o.whole ? '^' + esc + '$' : esc, o.matchCase ? '' : 'i');
-    } catch (e) { return out; }
+    const re = searchPattern(o);
+    if (!re) return out;
+    // Replace-current supplies one explicit cell, overriding any broader selection.
+    const areas = o.range ? [o.range] : o.ranges;
+    const inScope = (r, c) => !areas || areas.some(area => M.rangeContains(area, r, c));
     const sheets = o.within === 'workbook' ? wb.sheets : [o.sheet || wb.activeSheet];
     for (const sh of sheets) {
-      const hits = [];
-      if (o.lookIn === 'comments') { for (const cm of sh.comments.values()) if (re.test(cm.text || '')) hits.push({ sh, r: cm.r, c: cm.c }); }
-      else sh.rows.forEach((row, r) => { if (!row) return; row.cells.forEach((cell, c) => {
+      // Cell arrays already traverse by row; comments are stored in insertion order.
+      const comments = o.lookIn === 'comments';
+      const hits = comments || o.by === 'cols' ? [] : out;
+      if (comments) {
+        for (const { r, c, text } of sh.comments.values()) {
+          if (!inScope(r, c)) continue;
+          if (re.test(text || '')) hits.push({ sh, r, c });
+        }
+      } else sh.rows.forEach((row, r) => { if (!row) return; row.cells.forEach((cell, c) => {
         if (!cell) return;
-        if (o.range && !M.rangeContains(o.range, r, c)) return;
+        if (!inScope(r, c)) return;
         let text;
         if (o.lookIn === 'values' || cell.f == null) {
           const v = cell.dirty ? C.cellValue(sh, r, c) : cell.v;
@@ -1413,16 +1431,16 @@ export function installExcelxOperations(runtime: Window): void {
         if (re.test(text)) hits.push({ sh, r, c });
       }); });
       if (o.by === 'cols') hits.sort((a, b) => a.c - b.c || a.r - b.r);
-      out.push(...hits);
+      else if (comments) hits.sort((a, b) => a.r - b.r || a.c - b.c);
+      if (hits !== out) for (const hit of hits) out.push(hit);
     }
     return out;
   };
   /** replace text in matching cells; returns count */
   O.replaceAll = function (wb, o, cells) {
     let n = 0;
-    const flags = 'g' + (o.matchCase ? '' : 'i');
-    const esc = String(o.what).replace(/~([*?~])|([*?])|([.+^${}()|[\]\\])/g, (m, e, w, sp) => (e ? '\\' + e : w === '*' ? '[\\s\\S]*' : w === '?' ? '[\\s\\S]' : '\\' + sp));
-    const re = new RegExp(o.whole ? '^' + esc + '$' : esc, flags);
+    const re = searchPattern(o, true);
+    if (!re) return 0;
     O.tx(wb, N('Replace'), () => {
       for (const h of cells) {
         const cell = h.sh.get(h.r, h.c);
@@ -1430,7 +1448,15 @@ export function installExcelxOperations(runtime: Window): void {
         const src = cell.f != null ? '=' + F.display(cell.f) : cell.v == null ? '' : typeof cell.v === 'boolean' ? (cell.v ? 'TRUE' : 'FALSE') : M.isErr(cell.v) ? cell.v.e : String(cell.v);
         const out = src.replace(re, () => o.with);
         if (out === src) continue;
-        try { O.enter(h.sh, h.r, h.c, typeof cell.v === 'string' && cell.f == null && !/^=/.test(out) && /^[\d.,$%+-]/.test(out) && cell.v === src ? out : out, { keepFormat: true }); n++; } catch (e) { /* invalid formula: skip */ }
+        // Editing an existing string is not keyboard input: keep leading zeros,
+        // apostrophes and formula-like text literal. An empty result clears the cell.
+        if (cell.f == null && typeof cell.v === 'string') {
+          O.setValue(h.sh, h.r, h.c, out === '' ? null : out);
+        } else {
+          try { O.enter(h.sh, h.r, h.c, out, { keepFormat: true }); }
+          catch (error) { if (error.code === 'formula') continue; throw error; }
+        }
+        n++;
       }
     });
     return n;

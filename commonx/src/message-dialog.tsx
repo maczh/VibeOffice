@@ -19,6 +19,12 @@ interface MessageDialogProps {
   onClose: () => void;
 }
 
+// React's autoFocus runs while the native dialog is still closed. Let
+// showModal() find the default button via the DOM autofocus attribute.
+function markDefault(button: HTMLButtonElement | null) {
+  if (button) button.autofocus = true;
+}
+
 function visibleButtonLabel(value: string): { label: string; accessKey?: string } {
   const translated = value;
   const access = /&([^&\s])/.exec(translated)?.[1];
@@ -35,7 +41,7 @@ export function MessageDialog({ request, onClose }: MessageDialogProps) {
   const cancel = () => finish(request.escapeIndex >= 0 ? request.escapeIndex : null);
   const lines = request.text.split('\n');
 
-  return <OfficeDialog title={translate(request.title)} className={`vibeoffice-message-dialog vibeoffice-message-dialog--${request.icon}`} style={{ width: `min(92vw, ${request.width}px)` }} onRequestClose={cancel}>
+  return <OfficeDialog title={translate(request.title)} className={`vibeoffice-message-dialog vibeoffice-message-dialog--${request.icon}`} style={{ width: `min(92vw, ${request.width}px)` }} onRequestClose={cancel} onDefaultAction={() => finish(request.defaultButton)}>
     <div className="vibeoffice-message-dialog__body">
       <span aria-hidden="true"><SvgArtwork markup={request.iconSvg} owner="message-icon" /></span>
       <div role="document">{lines.map((line, index) => <span key={`${index}:${line}`}>{index > 0 && <br />}{line}</span>)}</div>
@@ -43,7 +49,8 @@ export function MessageDialog({ request, onClose }: MessageDialogProps) {
     <div className="vibeoffice-message-dialog__actions">
       {request.buttons.map((rawLabel, index) => {
         const { label, accessKey } = visibleButtonLabel(translate(rawLabel));
-        return <button key={label} type="button" accessKey={accessKey} className={index === request.defaultButton ? 'primary' : undefined} onClick={() => finish(index)}>{label}</button>;
+        const primary = index === request.defaultButton;
+        return <button key={index} ref={primary ? markDefault : undefined} type="button" accessKey={accessKey} className={primary ? 'primary' : undefined} onClick={() => finish(index)}>{label}</button>;
       })}
     </div>
   </OfficeDialog>;

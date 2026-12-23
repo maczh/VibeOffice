@@ -251,8 +251,9 @@
    *  settings for every app of the suite; the Font boxes show them (L.localFonts in core.js) */
   const LOCAL_FONTS = 'vibeoffice.localFonts';
   let localFonts = null;
-  VO.settings.on((key) => { if (key === LOCAL_FONTS || key === null) localFonts = null; });
-  VO.localFonts = {
+  // React installs a subscribable list before the first editor loads this script.
+  if (!VO.localFonts) VO.settings.on((key) => { if (key === LOCAL_FONTS || key === null) localFonts = null; });
+  VO.localFonts ??= {
     supported: () => typeof window.queryLocalFonts === 'function',
     list() {
       if (!localFonts) { try { localFonts = JSON.parse(VO.settings.get(LOCAL_FONTS)) || []; } catch (e) { localFonts = []; } }

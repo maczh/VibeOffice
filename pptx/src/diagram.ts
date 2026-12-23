@@ -691,8 +691,8 @@ export function installPptxDiagram(runtime: Window): void {
       if (!shown.some(([key]) => key === g.sa.colors)) shown.unshift([g.sa.colors, DG.colorsLabel(g.sa.colors)]);
       groups = [{ id: 'colors', label: '', choices: shown.map(([key, label]) => ({ id: key, label, preview: DG.thumb('process', 72, 28, { colors: key, style: g.sa.style, items: three }), selected: g.sa.colors === key })) }];
     } else groups = DG.STYLE_GROUPS.map(([language, title]) => ({ id: language, label: title, choices: DG.STYLES.filter((style) => DG.styleLang(style[0]) === language).map(([key, label]) => ({ id: key, label, preview: DG.thumb('process', 72, 34, { colors: g.sa.colors, style: key, items: three }), selected: g.sa.style === key })) }));
-    directHost.root.dispatchEvent(new CustomEvent('vibeoffice-react-diagram-menu', { detail: {
-      kind, left: r.left, bottom: r.bottom, anchor: anchor instanceof HTMLElement ? anchor : null, groups,
+    directHost.root.dispatchEvent(new window.CustomEvent('vibeoffice-react-diagram-menu', { detail: {
+      kind, left: r.left, bottom: r.bottom, anchor: anchor instanceof window.HTMLElement ? anchor : null, groups,
       choose: (key) => DG.set(kind === 'layout' ? 'layout' : kind === 'colors' ? 'colors' : 'style', key, g),
       ...(kind === 'layout' ? { moreLabel: L.t('More Layouts...'), more: () => ui.exec('diagramLayout') } : {}),
     }, bubbles: true }));

@@ -181,6 +181,37 @@ class EditorRenderBoundary extends Component<EditorRenderBoundaryProps, { error:
   }
 }
 
+// The host renders one dialog per kind. Track ownership synchronously because
+// several engine requests can arrive before React commits even the first one.
+function useLatestDialog<T>(cancel: (request: T) => void) {
+  const owner = useRef<{ sequence: number; active: T | null }>({ sequence: 0, active: null });
+  const [dialog, setDialog] = useState<{ id: number; request: T; close: () => void } | null>(null);
+  useEffect(() => () => {
+    const active = owner.current.active;
+    owner.current.active = null;
+    if (active !== null) cancel(active);
+  }, [cancel]);
+  const open = useCallback((request: T) => {
+    const current = owner.current;
+    const previous = current.active;
+    const id = ++current.sequence;
+    current.active = request;
+    setDialog({ id, request, close() {
+      if (current.sequence !== id) return;
+      current.active = null;
+      setDialog(null);
+    } });
+    if (previous !== null) cancel(previous);
+  }, [cancel]);
+  return [dialog, open] as const;
+}
+
+const cancelInput = (request: PromptRequest | PasswordRequest) => request.respond(null);
+const cancelLink = (request: LinkRequest) => request.respond();
+const cancelMessage = (request: MessageRequest) => request.respond(null);
+const cancelCompatibility = (request: CompatibilityRequest) => request.respond(false);
+const cancelAbout = (request: AboutRequest) => request.respond?.(0);
+
 function EditorChrome({ appName }: { appName: string }) {
   const office = useVibeOffice();
   const chromeRef = useRef<HTMLElement>(null);
@@ -188,19 +219,21 @@ function EditorChrome({ appName }: { appName: string }) {
   const [url, setUrl] = useState('');
   const [urlError, setUrlError] = useState('');
   const [urlPending, setUrlPending] = useState(false);
-  const [about, setAbout] = useState<AboutRequest | null>(null);
-  const [message, setMessage] = useState<MessageRequest | null>(null);
+  const [about, setAbout] = useLatestDialog(cancelAbout);
+  const [message, setMessage] = useLatestDialog(cancelMessage);
   const [toast, setToast] = useState<ToastRequest | null>(null);
   const [busy, setBusy] = useState<BusyRequest | null>(null);
-  const [prompt, setPrompt] = useState<PromptRequest | null>(null);
-  const [password, setPassword] = useState<PasswordRequest | null>(null);
-  const [link, setLink] = useState<LinkRequest | null>(null);
-  const [compatibility, setCompatibility] = useState<CompatibilityRequest | null>(null);
+  const [prompt, setPrompt] = useLatestDialog<PromptRequest>(cancelInput);
+  const [password, setPassword] = useLatestDialog<PasswordRequest>(cancelInput);
+  const [link, setLink] = useLatestDialog(cancelLink);
+  const [compatibility, setCompatibility] = useLatestDialog(cancelCompatibility);
   const [colorMenu, setColorMenu] = useState<ColorMenuRequest | null>(null);
   const [moreColors, setMoreColors] = useState<MoreColorsRequest | null>(null);
-  const closeAbout = () => setAbout(null);
-  const closeMessage = () => setMessage(null);
-  const dismissToast = useCallback(() => setToast(null), []);
+
+
+  const dismissToast = useCallback(() => {
+    setToast(current => current === toast ? null : current);
+  }, [toast]);
   useEffect(() => {
     const engine = chromeRef.current?.closest('.vibe-editor')?.querySelector('.vibe-editor__engine');
     if (!engine) return;
@@ -230,7 +263,9 @@ function EditorChrome({ appName }: { appName: string }) {
     };
     const onLink = (event: Event) => {
       const request = (event as CustomEvent<LinkRequest>).detail;
-      if (request && typeof request.url === 'string' && typeof request.mail === 'boolean' && typeof request.respond === 'function') setLink(request);
+      if (request && typeof request.url === 'string' && typeof request.mail === 'boolean' && typeof request.respond === 'function') {
+        setLink(request);
+      }
     };
     const onCompatibility = (event: Event) => {
       const request = (event as CustomEvent<CompatibilityRequest>).detail;
@@ -313,14 +348,14 @@ function EditorChrome({ appName }: { appName: string }) {
     <span className="vibe-editor__chrome-spacer" />
     <AppearanceControls onLookChange={(look) => appearanceChanged({ look })} onLanguageChange={(language) => appearanceChanged({ language })} />
     </nav>
-    {about && <AboutDialog request={about} onClose={closeAbout} />}
-    {message && <MessageDialog request={message} onClose={closeMessage} />}
+    {about && <AboutDialog key={`about-${about.id}`} request={about.request} onClose={about.close} />}
+    {message && <MessageDialog key={`message-${message.id}`} request={message.request} onClose={message.close} />}
     {toast && <Toast request={toast} onDismiss={dismissToast} />}
     {busy && <BusyOverlay request={busy} />}
-    {prompt && <PromptDialog request={prompt} onClose={() => setPrompt(null)} />}
-    {password && <PasswordDialog request={password} onClose={() => setPassword(null)} />}
-    {link && <LinkDialog request={link} onClose={() => setLink(null)} />}
-    {compatibility && <CompatibilityDialog request={compatibility} onClose={() => setCompatibility(null)} />}
+    {prompt && <PromptDialog key={`prompt-${prompt.id}`} request={prompt.request} onClose={prompt.close} />}
+    {password && <PasswordDialog key={`password-${password.id}`} request={password.request} onClose={password.close} />}
+    {link && <LinkDialog key={`link-${link.id}`} request={link.request} onClose={link.close} />}
+    {compatibility && <CompatibilityDialog key={`compatibility-${compatibility.id}`} request={compatibility.request} onClose={compatibility.close} />}
     {colorMenu && <ColorMenu request={colorMenu} onClose={() => setColorMenu(null)} />}
     {moreColors && <MoreColorsDialog request={moreColors} onClose={() => setMoreColors(null)} />}
   </>;

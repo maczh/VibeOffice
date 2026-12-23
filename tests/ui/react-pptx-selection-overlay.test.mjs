@@ -56,6 +56,33 @@ test('PPTX selection controls are React-owned and retain their resize handles', 
     assert.equal(reactThumbnails.tag, 'DIV');
     assert.equal(reactThumbnails.className, 'thumb-box');
     assert.ok(reactThumbnails.children > 0, 'the React-owned thumbnail retains rendered slide artwork');
+    const foreignArtwork = await page.evaluate(`(async()=>{
+      // Only the detached artwork comes from a second realm; the editor stays in the host.
+      const frame=document.createElement('iframe'), original=L.render.thumb;
+      frame.hidden=true; document.body.append(frame);
+      try {
+        const source=frame.contentDocument;
+        let rendered=false;
+        L.render.thumb=(...args)=>{
+          const copy=source.importNode(original(...args),true);
+          copy.dataset.foreign='yes'; rendered=true;
+          const pic=source.createElement('div'), img=source.createElement('img');
+          pic.className='pic'; img.draggable=false; img.dataset.mediaId='foreign-test';
+          pic.append(img); copy.append(pic);
+          return copy;
+        };
+        L.panes.left.render();
+        const query=()=>document.querySelector('.th-frame > [data-foreign=yes]');
+        const end=Date.now()+2000;
+        while(!query() && Date.now()<end) await new Promise(r=>setTimeout(r,25));
+        const root=query(), image=root?.querySelector('img[data-media-id=foreign-test]');
+        const result=[rendered,!!root?.querySelector('.sl'),image?.draggable];
+        image?.dispatchEvent(new Event('error'));
+        while(image && !query()?.querySelector('.pic.missing .pic-missing') && Date.now()<end) await new Promise(r=>setTimeout(r,25));
+        return [...result,!!query()?.querySelector('.pic.missing .pic-missing')];
+      } finally { L.render.thumb=original; L.panes.left.render(); frame.remove(); }
+    })()`);
+    assert.deepEqual(foreignArtwork,[true,true,false,true],'React keeps foreign slide nodes, image attributes and missing-picture feedback');
     const sorterArtwork = await page.evaluate(`new Promise((resolve) => {
       L.app.setView('sorter');
       const end=Date.now()+3000;

@@ -1,6 +1,7 @@
 // @ts-nocheck -- Canvas editing remains integrated with the dynamic presentation model and host DOM.
 /* PPTX — slide editor: selection, handles, move/resize/rotate, drawing tools. */
 export function installPptxEditor(runtime: Window): void {
+  const window = runtime, document = runtime.document;
   const L = (runtime as Window & { L?: any }).L;
   const { h } = L;
   const M = L.model;
@@ -30,6 +31,7 @@ export function installPptxEditor(runtime: Window): void {
       E.wrap = E.scroller = E.canvas = E.host = E.gridEl = E.overlay = null;
       E.empty = E.rulerH = E.rulerV = null;
       E.surfaceOwnedByReact = false;
+      E.reactMasterArtwork = E.reactFooterArtwork = null;
     });
     const reactSurface = window.__VIBE_OFFICE_DIRECT_HOST__ && container.querySelector(':scope > .ed-scroll[data-react-owned="pptx-canvas-surface"]');
     if (reactSurface) {
@@ -103,10 +105,10 @@ export function installPptxEditor(runtime: Window): void {
       E.scroller.addEventListener('contextmenu', onContext);
       E.scroller.addEventListener('wheel', onWheel, { passive: false });
     }
-    container.dispatchEvent(new CustomEvent('vibeoffice-pptx-editor-surface-mounted', { bubbles: true }));
+    container.dispatchEvent(new window.CustomEvent('vibeoffice-pptx-editor-surface-mounted', { bubbles: true }));
     if (window.__VIBE_OFFICE_DIRECT_HOST__ && window.VO?.reactDirectHost) return;
     if (window.ResizeObserver) {
-      const observer = new ResizeObserver(() => E.layout());
+      const observer = new window.ResizeObserver(() => E.layout());
       observer.observe(E.scroller);
       L.addMountCleanup(() => observer.disconnect());
     }
@@ -278,10 +280,15 @@ export function installPptxEditor(runtime: Window): void {
     const sl = E.slide();
     const wasEditing = E.editing() ? L.te.snapshot() : null;
     if (wasEditing && !opts.keepEdit) L.te.detach();
+    E.reactMasterArtwork = E.reactFooterArtwork = null;
     L.clear(E.host);
     if (!E.surfaceOwnedByReact) { E.empty.hidden = !!sl; E.canvas.hidden = !sl; }
     if (!sl) { E.sel = []; E.drawOverlay(); L.bus.emit('slide-rendered'); return; }
-    const el = L.render.slide(L.pres, sl, { mode: 'edit', index: E.view === 'master' ? 0 : E.idx });
+    const el = L.render.slide(L.pres, sl, {
+      mode: 'edit', index: E.view === 'master' ? 0 : E.idx,
+      renderMaster: E.surfaceOwnedByReact && ((target, shapes) => { E.reactMasterArtwork = { target, shapes }; }),
+      renderFooters: E.surfaceOwnedByReact && ((target, shapes) => { E.reactFooterArtwork = { target, shapes }; }),
+    });
     el.style.transform = `scale(${E.scale})`;
     el.style.transformOrigin = '0 0';
     E.host.appendChild(el);
@@ -295,13 +302,13 @@ export function installPptxEditor(runtime: Window): void {
   /** Replace one shape's element in place (fast path) */
   E.renderShape = function (id) {
     const f = E.find(id);
-    const old = E.host.querySelector(`.shp[data-sid="${id}"]`);
+    const old = E.elOf(id);
     if (!f || !old) { E.render(); return; }
     const top = f.parent ? E.topOf(id) : f.shape;
     if (top !== f.shape) { E.render(); return; }
     const snap = E.editing() && L.te.target() && L.te.target().sh.id === id ? L.te.snapshot() : null;
     if (snap) L.te.detach();
-    const ctx = { pres: L.pres, slide: E.slide(), design: E.design(), mode: 'edit', num: E.idx + (L.pres.firstNum || 1) };
+    const ctx = { pres: L.pres, slide: E.slide(), design: E.design(), mode: 'edit', num: E.idx + (L.pres.firstNum ?? 1) };
     const el = L.render.shape(f.shape, ctx, {});
     old.replaceWith(el);
     if (snap) L.te.resume(snap);
@@ -315,7 +322,8 @@ export function installPptxEditor(runtime: Window): void {
     }
     return null;
   };
-  E.elOf = (id) => E.host.querySelector(`.shp[data-sid="${id}"]`);
+  // Master and slide IDs are scoped to their own parts, not the entire canvas.
+  E.elOf = (id) => E.host.querySelector(`.shp.ia[data-sid="${id}"]`);
 
   /* ---------- selection ---------- */
   E.select = function (ids, opts) {
@@ -330,7 +338,11 @@ export function installPptxEditor(runtime: Window): void {
   E.clearSel = () => E.select([]);
   E.toggleSel = (id) => { const i = E.sel.indexOf(id); if (i >= 0) E.sel.splice(i, 1); else E.sel.push(id); E.select(E.sel.slice()); };
   E.selectAll = () => { const sl = E.slide(); if (sl) E.select(sl.shapes.map((s) => s.id)); };
-  E.saveSel = () => ({ idx: E.idx, view: E.view, sel: E.sel.slice(), edit: E.editing() ? L.te.snapshot() : null });
+  E.saveSel = () => ({
+    idx: E.idx, view: E.view, sel: E.sel.slice(), edit: E.editing() ? L.te.snapshot() : null,
+    // Indices belong to the same slide order as this history snapshot.
+    slideSelection: Array.from(L.app.slideSel),
+  });
   E.restoreSel = function (st) {
     E.endInteraction();   /* the model was replaced (undo, redo): a drag in progress holds shapes no longer there */
     if (!st) { E.render(); return; }
@@ -341,7 +353,7 @@ export function installPptxEditor(runtime: Window): void {
     if (L.te.active()) L.te.detach(true);
     E.render({ keepEdit: false });
     if (st.edit && E.shape(st.edit.id)) L.te.resume(st.edit);
-    L.bus.emit('slide-changed');
+    L.bus.emit('slide-changed', { slideSelection: st.slideSelection ?? [E.idx] });
     L.ui.refresh();
   };
   E.goto = function (i, opts) {
@@ -355,7 +367,7 @@ export function installPptxEditor(runtime: Window): void {
     E.idx = i;
     E.sel = [];
     E.render();
-    if (changed || (opts && opts.force)) L.bus.emit('slide-changed');
+    if (changed || opts?.force) L.bus.emit('slide-changed', { slideSelection: opts?.slideSelection });
     L.ui.refresh();
   };
 
@@ -488,10 +500,24 @@ export function installPptxEditor(runtime: Window): void {
     E.touched();
   };
   let touchedTimer = 0;
-  L.addMountCleanup(() => { clearTimeout(touchedTimer); touchedTimer = 0; });
+  // Selection and slide order may both change before the debounce expires.
+  const touchedSlides = new Set();
+  L.addMountCleanup(() => { window.clearTimeout(touchedTimer); touchedTimer = 0; touchedSlides.clear(); });
   E.touched = () => {
-    clearTimeout(touchedTimer);
-    touchedTimer = setTimeout(() => { touchedTimer = 0; L.bus.emit('slide-modified', E.idx); }, 120);
+    // A save can finish before the preview timer. Record each edit now, even
+    // when multiple edits on the same slide share one preview refresh.
+    window.VO?.changed?.(L.pres);
+    touchedSlides.add(L.pres.slides[E.idx]);
+    window.clearTimeout(touchedTimer);
+    touchedTimer = window.setTimeout(() => {
+      touchedTimer = 0;
+      const pending = [...touchedSlides];
+      touchedSlides.clear();
+      for (const slide of pending) {
+        const index = L.pres.slides.indexOf(slide);
+        if (index >= 0) L.bus.emit('slide-modified', index, { previewOnly: true });
+      }
+    }, 120);
   };
   E.touchNow = () => L.bus.emit('slide-modified', E.idx);
 
@@ -511,14 +537,14 @@ export function installPptxEditor(runtime: Window): void {
      started on, and a double-click's second press lands where the first did. The press ends with its drag (whichever
      way it ends) or, when it started none, at once. */
   let pressing = false, laterTimer = 0, later = null;
-  L.addMountCleanup(() => { clearTimeout(laterTimer); laterTimer = 0; later = null; pressing = false; });
-  function pressStart() { pressing = true; clearTimeout(laterTimer); laterTimer = 0; }
+  L.addMountCleanup(() => { window.clearTimeout(laterTimer); laterTimer = 0; later = null; pressing = false; });
+  function pressStart() { pressing = true; window.clearTimeout(laterTimer); laterTimer = 0; }
   function pressEnd(clicked) {
     if (!pressing) return;
     pressing = false;
-    if (later) { if (clicked) laterTimer = setTimeout(flushLater, 450); else flushLater(); }
+    if (later) { if (clicked) laterTimer = window.setTimeout(flushLater, 450); else flushLater(); }
   }
-  function flushLater() { clearTimeout(laterTimer); laterTimer = 0; const fn = later; later = null; if (fn) fn(); }
+  function flushLater() { window.clearTimeout(laterTimer); laterTimer = 0; const fn = later; later = null; if (fn) fn(); }
   /** true when fn (a change of the slide area's size) must wait for the press; it then runs when the press is over */
   E.holdLayout = (fn) => { if (!pressing && !laterTimer) return false; later = fn; return true; };
   /** shapes a drag changes as it goes: put back on cancel; on commit, one undo step for what changed */

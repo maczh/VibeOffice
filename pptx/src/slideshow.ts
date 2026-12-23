@@ -372,7 +372,7 @@ export function installPptxSlideshow(runtime: Window): void {
       if (!host || !host.isConnected) return;
       const fullscreenHost = host.closest('.vibe-editor') || host;
       if (opts.preview == null) requestShowFullscreen(fullscreenHost);
-      host.dispatchEvent(new CustomEvent('vibeoffice-react-show-start', { detail: opts, bubbles: true }));
+      host.dispatchEvent(new window.CustomEvent('vibeoffice-react-show-start', { detail: opts, bubbles: true }));
       return;
     }
     if (L.te && L.te.active()) L.te.end();
@@ -396,7 +396,7 @@ export function installPptxSlideshow(runtime: Window): void {
       order: opts.preview != null ? [opts.preview] : slideOrder(),
       pos: 0, step: 0, steps: [], running: null, timer: 0, ink: {}, pen: null, penColor: sh.penColor || '#FF0000', history: [],
       noAnim: !!sh.noAnim, loop: !!sh.loop || !!sh.kiosk, kiosk: !!sh.kiosk, useTimings: sh.useTimings !== false, rehearse: !!opts.rehearse, preview: opts.preview != null,
-      slideStart: performance.now(), times: {}, paused: false, ended: false, gotoBuf: '', blank: null, idle: 0,
+      slideStart: window.performance.now(), times: {}, paused: false, ended: false, gotoBuf: '', blank: null, idle: 0,
       disposing: false,
     };
     const showState = st;
@@ -419,7 +419,7 @@ export function installPptxSlideshow(runtime: Window): void {
     }
     if (!S.reactMounted && !st.preview) requestShowFullscreen(root);
     try {
-      if (navigator.wakeLock) navigator.wakeLock.request('screen').then((lock) => {
+      if (window.navigator.wakeLock) window.navigator.wakeLock.request('screen').then((lock) => {
         if (st !== showState || showState.disposing) { void lock.release(); return; }
         showState.wake = lock;
       }).catch(() => {});
@@ -522,13 +522,13 @@ export function installPptxSlideshow(runtime: Window): void {
   /** play one build step; returns a controller */
   function playStep(step, onDone) {
     let rafId = 0, done = false;
-    const t0 = performance.now();
+    const t0 = window.performance.now();
     const started = new Set();
     const pathBase = new Map();
     const complete = () => { if (done) return; done = true; for (const it of step.items) it.done = false; if (onDone) onDone(); };
     const ctl = {
-      finishNow() { cancelAnimationFrame(rafId); for (const it of step.items) { if (it.a.cls === 'path' && pathBase.has(it)) it.tgt.pathOff = pathBase.get(it); finish(it); } complete(); },
-      cancel() { cancelAnimationFrame(rafId); done = true; },
+      finishNow() { window.cancelAnimationFrame(rafId); for (const it of step.items) { if (it.a.cls === 'path' && pathBase.has(it)) it.tgt.pathOff = pathBase.get(it); finish(it); } complete(); },
+      cancel() { window.cancelAnimationFrame(rafId); done = true; },
     };
     const tick = (now) => {
       if (done) return;
@@ -548,9 +548,9 @@ export function installPptxSlideshow(runtime: Window): void {
         else if (!it.done) { it.done = true; if (it.a.cls === 'path') it.tgt.pathOff = pathBase.get(it); finish(it); }
       }
       if (all) { complete(); return; }
-      rafId = requestAnimationFrame(tick);
+      rafId = window.requestAnimationFrame(tick);
     };
-    rafId = requestAnimationFrame(tick);
+    rafId = window.requestAnimationFrame(tick);
     return ctl;
   }
   function runStep(idx, onDone) {
@@ -568,8 +568,8 @@ export function installPptxSlideshow(runtime: Window): void {
     const dispose = () => {
       if (!active) return;
       active = false;
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
       controller && controller.cancel();
       el.remove();
       removeCleanup();
@@ -583,11 +583,11 @@ export function installPptxSlideshow(runtime: Window): void {
       if (opts.done) opts.done();
     };
     const later = (callback, delay) => {
-      clearTimeout(timer);
-      timer = setTimeout(() => { timer = 0; if (active) callback(); }, delay);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { timer = 0; if (active) callback(); }, delay);
     };
     removeCleanup = L.addMountCleanup(dispose);
-    frame = requestAnimationFrame(() => {
+    frame = window.requestAnimationFrame(() => {
       frame = 0;
       if (!active) return;
       let steps = compile(slide, el, false);
@@ -618,7 +618,7 @@ export function installPptxSlideshow(runtime: Window): void {
   }
   function showSlide(pos, opts) {
     opts = opts || {};
-    clearTimeout(st.timer);
+    window.clearTimeout(st.timer);
     if (st.running) { if (st.running.cancel) st.running.cancel(); st.running = null; }
     const old = layer;
     const prevPos = st.pos;
@@ -636,7 +636,7 @@ export function installPptxSlideshow(runtime: Window): void {
     st.step = 0;
     applyState(st.steps, opts.atEnd ? st.steps.length : 0);
     if (opts.atEnd) st.step = st.steps.length;
-    st.slideStart = performance.now();
+    st.slideStart = window.performance.now();
     redrawInk();
     const afterIn = () => {
       if (old && old.parentNode) old.remove();
@@ -662,14 +662,14 @@ export function installPptxSlideshow(runtime: Window): void {
   }
   function scheduleAuto() {
     if (!st) return;
-    clearTimeout(st.timer);
+    window.clearTimeout(st.timer);
     if (st.step < st.steps.length) return;
     const slide = L.pres.slides[st.order[st.pos]];
     const tr2 = slide.trans || {};
     if (st.rehearse || !st.useTimings || st.paused) return;
     if (tr2.after != null && tr2.after !== '') {
-      const elapsed = performance.now() - st.slideStart;
-      st.timer = setTimeout(() => S.next(true), Math.max(0, tr2.after - elapsed));
+      const elapsed = window.performance.now() - st.slideStart;
+      st.timer = window.setTimeout(() => S.next(true), Math.max(0, tr2.after - elapsed));
     }
   }
 
@@ -680,7 +680,7 @@ export function installPptxSlideshow(runtime: Window): void {
     const dur = tt.type === 'cut' && !tt.thruBlk ? 1 : A.transDur(tt);
     const W = L.pres.W, H = L.pres.H;
     const full = { x: 0, y: 0, w: W, h: H };
-    const t0 = performance.now();
+    const t0 = window.performance.now();
     let combClone = null;
     if (tt.type === 'comb') {
       combClone = newL.cloneNode(true);
@@ -726,19 +726,19 @@ export function installPptxSlideshow(runtime: Window): void {
         }
         default: newL.style.opacity = String(p);
       }
-      if (p < 1) myRaf = requestAnimationFrame(step);
+      if (p < 1) myRaf = window.requestAnimationFrame(step);
       else finish();
     };
     let myRaf = 0;
     const cancel = () => {
-      cancelAnimationFrame(myRaf);
+      window.cancelAnimationFrame(myRaf);
       clearFx(newL);
       combClone?.remove();
       cx.state.inTransition = false;
     };
     const finish = () => { cancel(); done(); };
     cx.state.inTransition = { finish, cancel };
-    myRaf = requestAnimationFrame(step);
+    myRaf = window.requestAnimationFrame(step);
   }
 
   /* ---- navigation ---- */
@@ -786,7 +786,7 @@ export function installPptxSlideshow(runtime: Window): void {
   };
   function endScreen() {
     st.ended = true;
-    clearTimeout(st.timer);
+    window.clearTimeout(st.timer);
     if (S.reactMounted) {
       L.bus.emit('pptx-show-overlay');
       return;
@@ -814,9 +814,9 @@ export function installPptxSlideshow(runtime: Window): void {
     pressLost();
     if (st.running && st.running.cancel) st.running.cancel();
     if (st.inTransition) st.inTransition.cancel();
-    clearInterval(st.rTimer);
-    clearTimeout(st.timer);
-    clearTimeout(st._idle);
+    window.clearInterval(st.rTimer);
+    window.clearTimeout(st.timer);
+    window.clearTimeout(st._idle);
     st._idle = 0;
     if (st.rehearse && !st.ended) recordTime(st.pos);
     if (!S.reactMounted) {
@@ -840,7 +840,7 @@ export function installPptxSlideshow(runtime: Window): void {
     if (S.reactMounted) {
       const directHost = window.VO && window.VO.reactDirectHost;
       const host = directHost && directHost.root;
-      if (host && host.isConnected) { host.dispatchEvent(new CustomEvent('vibeoffice-react-show-end', { detail: root, bubbles: true })); reactUnmountRequested = true; }
+      if (host && host.isConnected) { host.dispatchEvent(new window.CustomEvent('vibeoffice-react-show-end', { detail: root, bubbles: true })); reactUnmountRequested = true; }
     }
     if (!reactUnmountRequested) root.remove();
     root = stage = layer = inkCanvas = ink = popbar = null;
@@ -986,8 +986,8 @@ export function installPptxSlideshow(runtime: Window): void {
   function idleCursor() {
     if (!root) return;
     root.classList.remove('nocursor');
-    clearTimeout(st && st._idle);
-    if (st) st._idle = setTimeout(() => { if (root && st && !st.pen) root.classList.add('nocursor'); }, 3000);
+    window.clearTimeout(st && st._idle);
+    if (st) st._idle = window.setTimeout(() => { if (root && st && !st.pen) root.classList.add('nocursor'); }, 3000);
   }
 
   /* ---- menus ---- */
@@ -1030,7 +1030,7 @@ export function installPptxSlideshow(runtime: Window): void {
   const ui = () => L.ui;
   function togglePause() {
     st.paused = !st.paused;
-    if (st.paused) clearTimeout(st.timer); else scheduleAuto();
+    if (st.paused) window.clearTimeout(st.timer); else scheduleAuto();
   }
   function showHelp() {
     L.ui.msg('Slide Show Help\n\nN, Enter, Page Down, Right Arrow, Down Arrow or Spacebar: next animation or slide\nP, Page Up, Left Arrow, Up Arrow or Backspace: previous animation or slide\nNumber + Enter: go to that slide\nB or Period: black / unblack screen\nW or Comma: white / unwhite screen\nS or Plus: stop or restart automatic show\nEsc, Ctrl+Break or Hyphen: end slide show\nE: erase drawing on screen\nCtrl+P: pen  ·  Ctrl+A: arrow  ·  Ctrl+E: eraser  ·  Ctrl+H: hide pointer\nHome: first slide  ·  End: last slide', { title: 'Slide Show Help', width: 500 });
@@ -1096,14 +1096,14 @@ export function installPptxSlideshow(runtime: Window): void {
       h('button', { type: 'button', class: 'tb-btn', 'aria-label': 'Repeat', html: L.icons.get('undo'), onclick: (e) => { e.stopPropagation(); S.repeatRehearse(); } }),
       h('span', { class: 'tot', text: '0:00:00' }));
     if (!S.reactMounted) root.appendChild(bar);
-    st.rTimer = setInterval(updateRehearse, 250);
+    st.rTimer = window.setInterval(updateRehearse, 250);
   }
   function updateRehearse() {
     if (!st || !st.rehearse || !root) return;
     if (S.reactMounted) { L.bus.emit('pptx-show-rehearse'); return; }
     const bar = root.querySelector('.rehearse');
     if (!bar) return;
-    const now = st.rPaused ? st.rPauseAt : performance.now();
+    const now = st.rPaused ? st.rPauseAt : window.performance.now();
     const cur = now - st.slideStart;
     const tot = Object.values(st.times).reduce((a, b) => a + b, 0) + cur;
     bar.querySelector('.rt').textContent = fmtTime(cur);
@@ -1112,23 +1112,23 @@ export function installPptxSlideshow(runtime: Window): void {
   function recordTime(pos) {
     if (!st || !st.rehearse) return;
     const idx = st.order[pos];
-    st.times[idx] = performance.now() - st.slideStart;
+    st.times[idx] = window.performance.now() - st.slideStart;
   }
   function fmtTime(ms) { const s = Math.floor(ms / 1000); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }
   S.rehearseCatalog = function () {
     if (!st || !st.rehearse) return null;
-    const now = st.rPaused ? st.rPauseAt : performance.now();
+    const now = st.rPaused ? st.rPauseAt : window.performance.now();
     const current = now - st.slideStart;
     const total = Object.values(st.times).reduce((sum, value) => sum + value, 0) + current;
     return { current: fmtTime(current), total: fmtTime(total), paused: !!st.rPaused };
   };
   S.toggleRehearsePause = function () {
     if (!st || !st.rehearse) return;
-    if (st.rPaused) { st.slideStart += performance.now() - st.rPauseAt; st.rPaused = false; }
-    else { st.rPaused = true; st.rPauseAt = performance.now(); }
+    if (st.rPaused) { st.slideStart += window.performance.now() - st.rPauseAt; st.rPaused = false; }
+    else { st.rPaused = true; st.rPauseAt = window.performance.now(); }
     L.bus.emit('pptx-show-rehearse');
   };
-  S.repeatRehearse = function () { if (!st || !st.rehearse) return; st.slideStart = performance.now(); L.bus.emit('pptx-show-rehearse'); };
+  S.repeatRehearse = function () { if (!st || !st.rehearse) return; st.slideStart = window.performance.now(); L.bus.emit('pptx-show-rehearse'); };
 
   /* preview helpers used by task panes (AutoPreview) */
   S.previewTransition = function (host, pres, slide, prevSlide) {

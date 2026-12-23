@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useVibeOffice } from './react-bridge.js';
 
 export interface ToastRequest {
@@ -14,17 +14,21 @@ interface ToastProps {
 
 export function Toast({ request, onDismiss }: ToastProps) {
   const { translate } = useVibeOffice();
+  const notice = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const timer = window.setTimeout(onDismiss, request.duration);
-    return () => window.clearTimeout(timer);
-  }, [onDismiss, request.duration, request.text]);
+    const view = notice.current?.ownerDocument.defaultView;
+    if (!view) return;
+    const timer = view.setTimeout(onDismiss, request.duration);
+    return () => view.clearTimeout(timer);
+  }, [onDismiss, request]);
 
   const runAction = () => {
-    request.action?.run();
+    // The action may synchronously publish a replacement notice.
     onDismiss();
+    request.action?.run();
   };
 
-  return <div className="toast vibeoffice-toast" role="status" aria-live="polite">
+  return <div ref={notice} className="toast vibeoffice-toast" role="status" aria-live="polite">
     <span>{request.text}</span>
     {request.action && <button className="toast-act" type="button" onClick={runAction}>{translate(request.action.label)}</button>}
   </div>;

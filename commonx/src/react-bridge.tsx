@@ -20,6 +20,10 @@ export interface VibeOfficeServices {
   localFonts: { supported: () => boolean; list: () => string[]; load(signal?: AbortSignal): Promise<number>; forget(): void; subscribe(listener: () => void): () => void };
 }
 
+const noLocalFonts: VibeOfficeServices['localFonts'] = {
+  supported: () => false, list: () => [], load: async () => 0, forget: () => {}, subscribe: () => () => {},
+};
+
 interface LegacyVibeOffice {
   VERSION?: string;
   t?: (message: string, ...values: Array<string | number>) => string;
@@ -135,7 +139,7 @@ export function VibeOfficeProvider({ children, services }: VibeOfficeProviderPro
     setLook: (next) => (services?.setLook ?? defaultSetLook)(next),
     setLanguage: (next) => (services?.setLanguage ?? defaultSetLanguage)(next),
     execute: services?.execute ?? defaultExecute,
-    localFonts: typeof window !== 'undefined' ? (window.VO?.localFonts ?? { supported: () => false, list: () => [], load: async () => 0, forget: () => {}, subscribe: () => () => {} }) : { supported: () => false, list: () => [], load: async () => 0, forget: () => {}, subscribe: () => () => {} },
+    localFonts: globalThis.window?.VO?.localFonts ?? noLocalFonts,
   }), [look, language, services]);
 
   return <Context.Provider value={value}>{children}</Context.Provider>;

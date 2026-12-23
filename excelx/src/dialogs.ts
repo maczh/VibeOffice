@@ -1073,7 +1073,7 @@ export function installExcelxDialogs(runtime: Window): void {
   /* ================================================================ Find and Replace */
   let findState = { what: '', with: '', within: 'sheet', by: 'rows', lookIn: 'formulas', matchCase: false, whole: false, more: false };
   D.find = function (mode) {
-    const w = wb();
+    let w = wb();
     const what = h('input', { type: 'text', value: findState.what, style: 'width:100%' });
     const withIn = h('input', { type: 'text', value: findState.with, style: 'width:100%' });
     const withRow = ui.field('R&eplace with:', withIn);
@@ -1086,8 +1086,17 @@ export function installExcelxDialogs(runtime: Window): void {
     const moreBtn = ui.button(findState.more ? 'Options <<' : 'Op&tions >>', () => { findState.more = !findState.more; optBox.hidden = !findState.more; moreBtn.innerHTML = ui.ampHTML(findState.more ? 'Options <<' : 'Op&tions >>'); });
     let reactFindDirect = false;
     const sync = () => { if (!reactFindDirect) { findState.what = what.value; findState.with = withIn.value; } };
-    const query = () => { sync(); const selRg = G().range(); const multi = G().ranges().length > 1 || selRg.r1 !== selRg.r2 || selRg.c1 !== selRg.c2; return Object.assign({}, findState, { sheet: sh(), range: findState.within === 'sheet' && multi ? selRg : null }); };
-    const goTo = (hit) => { const i = w.sheets.indexOf(hit.sh); if (i !== w.active) A().activateSheet(i); G().select(hit.r, hit.c); };
+    const query = () => {
+      sync();
+      const ranges = G().ranges(), active = G().range();
+      const multi = ranges.length > 1 || active.r1 !== active.r2 || active.c1 !== active.c2;
+      return { ...findState, sheet: sh(), ranges: findState.within === 'sheet' && multi ? ranges : null };
+    };
+    const goTo = (hit) => {
+      const i = w.sheets.indexOf(hit.sh);
+      if (i !== w.active) A().activateSheet(i);
+      G().select(hit.r, hit.c, { keepAreas: findState.within === 'sheet' });
+    };
     const findNext = (back) => {
       const q = query();
       if (!q.what) return null;
@@ -1105,6 +1114,7 @@ export function installExcelxDialogs(runtime: Window): void {
       reactFindDirect = true;
       let hits = [];
       const snapshot = (results = reactFind?.results || [], status = reactFind?.status || '') => {
+        if (!results.length) hits = [];
         reactFind = { mode: reactFind?.mode ?? (mode === 'replace' ? 1 : 0), state: { ...findState }, results, status, action };
         L.bus.emit('excelx-find-dialog');
       };
@@ -1114,8 +1124,14 @@ export function installExcelxDialogs(runtime: Window): void {
         return { index, book: A().books[A().cur].name, sheet: hit.sh.name, name: name?.name || '', cell: F.cellName(hit.r, hit.c, true, true), value: L.csv.cellText(hit.sh, hit.r, hit.c), formula: cell?.f != null ? '=' + F.display(cell.f) : '' };
       };
       const action = (kind, key, value) => {
-        if (!reactFind) return false;
+        if (reactFind?.action !== action) return false;
         if (kind === 'close') { reactFind = null; L.bus.emit('excelx-find-dialog'); return true; }
+        // The modeless window follows the active workbook, but its hits never do.
+        if (kind === 'book' || w !== wb()) {
+          w = wb();
+          snapshot([], '');
+          if (kind === 'book' || kind === 'select') return kind === 'book';
+        }
         if (kind === 'set' && ['what', 'with', 'within', 'by', 'lookIn', 'matchCase', 'whole', 'more'].includes(key)) {
           findState[key] = value; snapshot([], ''); return true;
         }
@@ -1130,7 +1146,11 @@ export function installExcelxDialogs(runtime: Window): void {
           snapshot(hits.slice(0, 2000).map(resultItem), L.t('{0} cell(s) found', hits.length));
           return true;
         }
-        if (kind === 'select' && Number.isInteger(value) && hits[value]) { goTo(hits[value]); snapshot(reactFind.results, reactFind.status); return true; }
+        if (kind === 'select' && Number.isInteger(value) && reactFind.results[value]) {
+          const hit = hits[value];
+          if (!hit || !w.sheets.includes(hit.sh)) { snapshot([], ''); return false; }
+          goTo(hit); snapshot(); return true;
+        }
         if (kind === 'replaceAll' || kind === 'replace') {
           const q = query();
           const found = kind === 'replaceAll' ? O.findAll(w, Object.assign({}, q, { lookIn: 'formulas' })) : O.findAll(w, Object.assign({}, q, { lookIn: 'formulas', within: 'sheet', range: (() => { const selected = G().sel(); return { r1: selected.r, c1: selected.c, r2: selected.r, c2: selected.c }; })() }));

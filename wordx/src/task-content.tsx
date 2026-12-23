@@ -57,8 +57,7 @@ interface WordxRuntime {
     reactProtectCatalog?(): { formatting: boolean; editing: boolean; kind: string; on: boolean };
     reactProtectSet?(field: string, value: boolean): void;
     reactProtectApply?(state: { editing: boolean; formatting: boolean; kind: string }): Promise<void>;
-    reactResearchSearch?(query: string, service: string, fromHistory?: boolean): Promise<{ thesaurus: null | { base?: string; missing?: boolean; near?: string[]; senses?: Array<{ heading: string; words: string[] }>; antonyms?: string[] }; document: Array<{ before: string; match: string; after: string }>; error: string }>;
-    reactOpenResearchHit?(index: number): void;
+    reactResearchSearch?(query: string, service: string, fromHistory?: boolean): Promise<ResearchResult | null>;
     reactResearchWordMenu?(word: string, rect: DOMRect, lookUp: (word: string) => void): void;
     researchQuery?: string;
     researchService?: string;
@@ -591,17 +590,28 @@ function ProtectDocumentPane({ L }: { L: WordxRuntime }) {
   </div>;
 }
 
+interface ResearchResult {
+  thesaurus: null | { base?: string; missing?: boolean; near?: string[]; senses?: Array<{ heading: string; words: string[] }>; antonyms?: string[] };
+  document: Array<{ before: string; match: string; after: string; open(): void }>;
+  error: string;
+}
+
 function ResearchPane({ L }: { L: WordxRuntime }) {
   const [query, setQuery] = useState(L.panes?.researchQuery || '');
   const [service, setService] = useState(L.panes?.researchService || 'thesaurus');
-  const [result, setResult] = useState<{ thesaurus: null | { base?: string; missing?: boolean; near?: string[]; senses?: Array<{ heading: string; words: string[] }>; antonyms?: string[] }; document: Array<{ before: string; match: string; after: string }>; error: string } | null>(null);
+  const [result, setResult] = useState<ResearchResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [revision, refresh] = useState(0);
+  const searchToken = useRef(0);
+  useEffect(() => () => { searchToken.current += 1; }, []);
   const search = async (value = query, fromHistory = false) => {
+    const token = ++searchToken.current;
     setQuery(value);
+    setResult(null);
+    setLoading(!!value.trim());
     if (!value.trim()) return;
-    setLoading(true);
     const data = await L.panes?.reactResearchSearch?.(value, service, fromHistory);
+    if (token !== searchToken.current) return;
     setResult(data || null); setLoading(false); refresh((v) => v + 1);
   };
   useEffect(() => { if (query && L.panes && L.panes.researchAuto !== false) { L.panes.researchAuto = false; void search(query); } }, []);
@@ -614,7 +624,7 @@ function ResearchPane({ L }: { L: WordxRuntime }) {
     {loading && <div className="tp-note">{tr(L, 'Searching...')}</div>}
     {result?.error && <div className="tp-note">{result.error}</div>}
     {result?.thesaurus && <section className="help-topic"><h4>{tr(L, 'Thesaurus: English')}</h4>{result.thesaurus.base && <p className="tp-note">{L.t?.('Showing results for "{0}".', result.thesaurus.base)}</p>}{result.thesaurus.missing && <><p className="tp-note">{L.t?.('No results were found for "{0}". Alphabetical list:', query)}</p>{words(result.thesaurus.near || [])}</>}{result.thesaurus.senses?.map((sense) => <div key={sense.heading}><div className="th-sense"><b>{sense.heading}</b></div>{words(sense.words)}</div>)}{!!result.thesaurus.antonyms?.length && <div><div className="th-sense"><b>{L.t?.('{0} (Antonym)', result.thesaurus.antonyms[0])}</b></div>{words(result.thesaurus.antonyms)}</div>}</section>}
-    {result && (service === 'document' || service === 'all') && <section className="help-topic"><h4>{tr(L, 'In this document')}</h4>{result.document.map((hit, index) => <button className="search-hit" type="button" key={`${index}:${hit.before}:${hit.match}`} onClick={() => L.panes?.reactOpenResearchHit?.(index)}>{hit.before}<b>{hit.match}</b>{hit.after}</button>)}{!result.document.length && <p className="tp-note">{tr(L, 'The text was not found in this document.')}</p>}{result.document.length >= 50 && <p className="tp-note">{tr(L, 'Showing the first 50 matches.')}</p>}</section>}
+    {result && (service === 'document' || service === 'all') && <section className="help-topic"><h4>{tr(L, 'In this document')}</h4>{result.document.map((hit, index) => <button className="search-hit" type="button" key={`${index}:${hit.before}:${hit.match}`} onClick={hit.open}>{hit.before}<b>{hit.match}</b>{hit.after}</button>)}{!result.document.length && <p className="tp-note">{tr(L, 'The text was not found in this document.')}</p>}{result.document.length >= 50 && <p className="tp-note">{tr(L, 'Showing the first 50 matches.')}</p>}</section>}
   </div>;
 }
 
@@ -631,6 +641,10 @@ function DocumentMap({ L, host }: { L: WordxRuntime; host: HTMLElement }) {
     return () => { offs.forEach((off) => off()); observer?.disconnect(); };
   }, [host, L]);
   const catalog = L.panes?.reactDocMapCatalog?.();
+  useEffect(() => {
+    if (!catalog?.thumbs) return;
+    return L.bus?.on('layout-done', () => refresh((value) => value + 1));
+  }, [L, catalog?.thumbs]);
   if (catalog?.thumbs) {
     const pages = catalog.pages || [];
     if (!pages.length) return <div className="tp-note">{tr(L, 'Thumbnails show pages in Print Layout and Reading Layout.')}</div>;
@@ -638,8 +652,18 @@ function DocumentMap({ L, host }: { L: WordxRuntime; host: HTMLElement }) {
   }
   const items = catalog?.items || [];
   if (!items.length) return <div className="dm-item" style={{ color: 'var(--ink-2)' }}>{tr(L, '(No headings)')}</div>;
-  return <>{items.map((item) => <div className={`dm-item${item.selected ? ' on' : ''}`} key={item.id} data-pid={item.id} title={item.title} translate="no" role="button" tabIndex={0} onClick={() => L.panes?.reactDocMapSelect?.(item.id)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); L.panes?.reactDocMapSelect?.(item.id); } }} style={{ paddingLeft: 4 + (item.level - 1) * 12 }}>
-    <button className="dm-tog" type="button" aria-label={tr(L, item.collapsed ? 'Expand heading' : 'Collapse heading')} onClick={(event) => { event.stopPropagation(); if (item.hasChildren) L.panes?.reactDocMapToggle?.(item.id); }}>{item.hasChildren ? (item.collapsed ? '+' : '−') : ''}</button><span>{item.text}</span>
+  return <>{items.map((item) => <div className={`dm-item${item.selected ? ' on' : ''}`} key={item.id} data-pid={item.id} title={item.title} translate="no" onClick={() => L.panes?.reactDocMapSelect?.(item.id)} style={{ paddingLeft: 4 + (item.level - 1) * 12 }}>
+    {item.hasChildren ? <button className="dm-tog" type="button" aria-expanded={!item.collapsed}
+      aria-label={`${tr(L, item.collapsed ? 'Expand heading' : 'Collapse heading')}: ${item.text}`}
+      onClick={(event) => { event.stopPropagation(); L.panes?.reactDocMapToggle?.(item.id); }}>
+      {item.collapsed ? '+' : '−'}
+    </button> : <span className="dm-tog" aria-hidden="true" />}
+    <span role="button" tabIndex={0} aria-current={item.selected || undefined} onKeyDown={(event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        L.panes?.reactDocMapSelect?.(item.id);
+      }
+    }}>{item.text}</span>
   </div>)}</>;
 }
 
@@ -647,12 +671,26 @@ function PageThumbnail({ L, page, active, onClick }: { L: WordxRuntime; page: { 
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (!target) return;
-    const clone = page.source.cloneNode(true) as HTMLElement;
-    clone.removeAttribute('data-pg');
-    clone.querySelectorAll('[contenteditable]').forEach((element) => element.removeAttribute('contenteditable'));
-    clone.style.cssText += `;transform:scale(${page.scale});transform-origin:0 0;margin:0;pointer-events:none;box-shadow:none`;
-    target.replaceChildren(clone);
-    return () => { target.replaceChildren(); };
+    const paint = () => {
+      const clone = page.source.cloneNode(true) as HTMLElement;
+      clone.inert = true;
+      clone.removeAttribute('data-pg');
+      clone.removeAttribute('id');
+      clone.removeAttribute('contenteditable');
+      clone.querySelectorAll('[contenteditable], [id]').forEach((element) => {
+        element.removeAttribute('contenteditable');
+        // Keep SVG paint servers and their local fragment references intact.
+        if (element.namespaceURI === clone.namespaceURI) element.removeAttribute('id');
+      });
+      clone.style.cssText += `;transform:scale(${page.scale});transform-origin:0 0;margin:0;pointer-events:none;box-shadow:none`;
+      target.replaceChildren(clone);
+    };
+    paint();
+    // Incremental pagination can update fields on reused pages. Only repaint changed copies.
+    const Observer = page.source.ownerDocument.defaultView?.MutationObserver;
+    const observer = Observer && new Observer(paint);
+    observer?.observe(page.source, { childList: true, characterData: true, subtree: true });
+    return () => { observer?.disconnect(); target.replaceChildren(); };
   }, [page.source, page.scale, target]);
   return <><div className={`thumb${active ? ' on' : ''}`} style={{ width: page.width, height: page.height }} role="button" tabIndex={0} aria-label={`${tr(L, 'Page')} ${page.index + 1}`} aria-current={active ? 'page' : undefined} onClick={onClick} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onClick(); } }}><div ref={setTarget} /></div><div className="thumb-n">{page.index + 1}</div></>;
 }
@@ -3176,7 +3214,7 @@ function WordxTaskContentBody({ host }: { host: HTMLElement }) {
       if (nextBordersDialog !== bordersDialogTarget) { bordersDialogTarget = nextBordersDialog; setBordersDialogMount(bordersDialogTarget); }
       const nextTablePropsDialog = host.querySelector<HTMLElement>('#react-wordx-table-properties-root');
       if (nextTablePropsDialog !== tablePropsDialogTarget) { tablePropsDialogTarget = nextTablePropsDialog; setTablePropsDialogMount(tablePropsDialogTarget); }
-      const nextRulerCorner = host.querySelector<HTMLElement>('#rcorner') || host.ownerDocument.querySelector<HTMLElement>('#rcorner');
+      const nextRulerCorner = host.querySelector<HTMLElement>('#rcorner');
       if (nextRulerCorner !== rulerCornerTarget) { rulerCornerTarget = nextRulerCorner; setRulerCornerMount(rulerCornerTarget); }
       const nextRulerCanvas = host.querySelector<HTMLElement>('#react-wordx-ruler-canvas-root');
       if (nextRulerCanvas !== rulerCanvasTarget) { rulerCanvasTarget = nextRulerCanvas; setRulerCanvasMount(rulerCanvasTarget); }
@@ -3333,13 +3371,7 @@ function WordxTaskContentBody({ host }: { host: HTMLElement }) {
     const observer = hostMutationObserver(host, attach);
     observer.observe(host, { childList: true, subtree: true });
     attach();
-    // Some legacy layout surfaces are created by the engine after the first
-    // mutation batch and do not themselves mutate the task host. Keep a short
-    // bounded retry so React portals (notably the ruler corner selector) do not
-    // miss that late mount.
-    let retries = 0;
-    const retry = view?.setInterval(() => { if (++retries > 40 || (rulerCornerTarget && target)) { view.clearInterval(retry); return; } attach(); }, 50);
-    return () => { if (retry) view?.clearInterval(retry); observer.disconnect(); off?.(); target?.classList.remove('vibeoffice-react-owned'); target?.style.removeProperty('display'); restoreMap(); restoreReview(); readingRoot?.remove(); readingRoot = null; taskHeadRoot?.remove(); if (taskHeadTarget) taskHeadTarget.style.display = taskHeadLegacyDisplay; statusRoot?.remove(); hiddenStatusChildren.forEach((display, child) => { child.style.display = display; }); hiddenStatusChildren.clear(); };
+    return () => { observer.disconnect(); off?.(); target?.classList.remove('vibeoffice-react-owned'); target?.style.removeProperty('display'); restoreMap(); restoreReview(); readingRoot?.remove(); readingRoot = null; taskHeadRoot?.remove(); if (taskHeadTarget) taskHeadTarget.style.display = taskHeadLegacyDisplay; statusRoot?.remove(); hiddenStatusChildren.forEach((display, child) => { child.style.display = display; }); hiddenStatusChildren.clear(); };
   }, [host, L]);
   useLayoutEffect(() => {
     const body = host.querySelector<HTMLElement>('#taskpane > .tp-body');

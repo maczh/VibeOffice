@@ -453,7 +453,7 @@ export function installPptxTextEdit(runtime: Window): void {
     const t = TE.target();
     if (!t) return;
     const design = E.design();
-    const ctx = { pres: L.pres, slide: E.slide(), design, mode: 'edit', num: E.idx + (L.pres.firstNum || 1) };
+    const ctx = { pres: L.pres, slide: E.slide(), design, mode: 'edit', num: E.idx + (L.pres.firstNum ?? 1) };
     L.clear(t.root);
     L.render.paragraphs(t.sh, t.tx, design, ctx, t.root, {});
     if (sel) TE.setSel(sel);
@@ -691,7 +691,7 @@ export function installPptxTextEdit(runtime: Window): void {
     const c = T.deleteRange(t.tx, s);
     const p = t.tx.ps[c.p];
     const props = T.propsAt(t.tx, c);
-    const text = fld === 'slidenum' ? String(E.idx + (L.pres.firstNum || 1)) : L.fmtDate(new Date(), fld);
+    const text = fld === 'slidenum' ? String(E.idx + (L.pres.firstNum ?? 1)) : L.fmtDate(new Date(), fld);
     const i = T.splitAt(p, c.o);
     p.rs.splice(i, 0, Object.assign({ t: text, fld }, props));
     TE.rerender({ p0: c.p, o0: c.o + text.length, p1: c.p, o1: c.o + text.length });

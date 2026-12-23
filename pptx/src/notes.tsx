@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 interface NotesAdapter {
@@ -11,9 +11,10 @@ interface NotesAdapter {
   reactFocus?(): void;
   attachReactEditor?(editor: HTMLDivElement): () => void;
 }
+interface NotesSlide { notes?: string; isMaster?: boolean }
 interface NotesRuntime {
-  pres?: { slides: Array<{ notes?: string; isMaster?: boolean }> };
-  ed?: { idx: number };
+  pres?: { slides: NotesSlide[] };
+  ed?: { idx: number; slide?(): NotesSlide | undefined };
   panes?: { notes?: NotesAdapter };
   te?: { active(): boolean; end(): void };
   bus?: { on(event: string, listener: () => void): () => void };
@@ -22,22 +23,45 @@ function runtime(host: HTMLElement): NotesRuntime | undefined {
   return (host.ownerDocument.defaultView as (Window & { L?: NotesRuntime }) | null)?.L;
 }
 
+function currentSlide(host: HTMLElement) {
+  const L = runtime(host);
+  if (!L?.pres) return undefined;
+  const slide = L.ed?.slide ? L.ed.slide() : L.pres.slides[L.ed?.idx ?? 0];
+  return slide?.isMaster ? undefined : slide;
+}
+
+/** Browser input owns the caret. Only replace the editable subtree for a new
+ * editor, a new slide (including history restore), or an external text edit. */
+export function useNotesEditor(slide: NotesSlide | undefined) {
+  const editorRef = useRef<HTMLDivElement>(null);
+  const applied = useRef<{ node: HTMLDivElement; slide: NotesSlide | undefined; text: string } | null>(null);
+  useLayoutEffect(() => {
+    const node = editorRef.current;
+    if (!node) { applied.current = null; return; }
+    const text = slide?.notes || '';
+    const previous = applied.current;
+    if (previous?.node === node && previous.slide === slide && previous.text === text) return;
+    node.textContent = text;
+    applied.current = { node, slide, text };
+  });
+  const recordInput = () => {
+    const previous = applied.current;
+    if (previous && previous.slide === slide) previous.text = slide?.notes || '';
+  };
+  return { editorRef, recordInput };
+}
+
 /** React-owned speaker-notes editor, synchronized through the existing Notes history adapter. */
 export function PptxNotesLayer({ host }: { host: HTMLElement }) {
   const [mount, setMount] = useState<HTMLElement | null>(null);
-  const [text, setText] = useState('');
-  const [editable, setEditable] = useState(false);
-  const editorRef = useRef<HTMLDivElement>(null);
+  const [, refresh] = useState(0);
+  const slide = currentSlide(host);
+  const { editorRef, recordInput } = useNotesEditor(slide);
   useEffect(() => {
     let adapter: HTMLDivElement | null = null;
     let slot: HTMLElement | null = null;
     let off: (() => void) | undefined;
-    const sync = () => {
-      const L = runtime(host);
-      const slide = L?.pres?.slides[L.ed?.idx ?? 0];
-      setText(slide && !slide.isMaster ? slide.notes || '' : '');
-      setEditable(!!slide && !slide.isMaster);
-    };
+    const sync = () => refresh(value => value + 1);
     const attach = () => {
       const target = host.querySelector<HTMLElement>('#react-notes-root');
       const input = host.querySelector<HTMLDivElement>('#notes .notes-in');
@@ -81,7 +105,9 @@ export function PptxNotesLayer({ host }: { host: HTMLElement }) {
   if (!mount) return null;
   const adapter = host.querySelector<HTMLDivElement>('#notes .notes-in');
   if (!adapter) return null;
-  return createPortal(<div ref={editorRef} className="notes-in" contentEditable={editable} suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label="Speaker notes" data-ph={adapter.dataset.ph || ''} spellCheck={adapter.spellcheck} onInput={(event) => runtime(host)?.panes?.notes?.reactInput?.(event.currentTarget)} onPaste={(event) => runtime(host)?.panes?.notes?.reactPaste?.(event.nativeEvent)} onFocus={() => runtime(host)?.panes?.notes?.reactFocus?.()}>
-    {text}
-  </div>, mount, 'pptx-notes');
+  return createPortal(<div ref={editorRef} className="notes-in" contentEditable={!!slide} role="textbox" aria-multiline="true" aria-label="Speaker notes" data-ph={adapter.dataset.ph || ''} spellCheck={adapter.spellcheck} onInput={(event) => {
+    if (!slide || currentSlide(host) !== slide) return;
+    runtime(host)?.panes?.notes?.reactInput?.(event.currentTarget);
+    recordInput();
+  }} onPaste={(event) => runtime(host)?.panes?.notes?.reactPaste?.(event.nativeEvent)} onFocus={() => runtime(host)?.panes?.notes?.reactFocus?.()} />, mount, 'pptx-notes');
 }

@@ -1,7 +1,8 @@
 # Wordx — Web Edition
 
-A Word 2003–style word processor written in plain HTML and vanilla JavaScript (no build step, no
-libraries). It reads and writes Office Open XML (`.docx`, `.docm`, `.dotx`, `.dotm`) files.
+Wordx is a Word 2003–style word processor built with Vite, React and TypeScript. The
+[editor package](react-packages.md) mounts the document engine directly in the page.
+It reads and writes Office Open XML (`.docx`, `.docm`, `.dotx`, `.dotm`) files.
 In the suite's Paper 2016 look (Themes on the Start Center, or Tools ▸ Options ▸ General ▸ Theme) a
 ribbon with Word 2016's tabs (Home, Insert, Design, Layout, References, Mailings, Review, View and
 the tool tabs) takes the place of the menus and toolbars.
@@ -17,13 +18,21 @@ The metric-compatible fonts (see *Rendering notes*) are served with the site fro
 A hyperlink is never opened from the document: Ctrl+click and Open Hyperlink show its address to copy
 (docs/suite.md, Hyperlinks); `#bookmark` links go to the bookmark.
 
+When menu Paste needs browser clipboard permission, Wordx checks the selection again
+before inserting text. If you change the selection, edit the document or request another
+paste while waiting, the old result is discarded rather than replacing unrelated text.
+Switching to another document also cancels the pending paste, even if you return to
+the original selection before the clipboard responds.
+
 ## Proofing tools (offline)
 
 | Feature | How it works |
 | --- | --- |
 | Spelling (as you type and Tools ▸ Spelling and Grammar) | Word lists for English (U.S.) and English (U.K.) in `common/dict/en_US.words` and `common/dict/en_GB.words`: SCOWL's own lists at size 60 (the ones its Hunspell en_US and en_GB-ise dictionaries are made from; `tools/dict.py` rebuilds the British one), ranked by word frequency so suggestions come out in a sensible order. Unknown words get red wavy underlines (CSS Custom Highlight API); right-click for suggestions, Ignore All and Add to Dictionary. Underlines are off when a document opens (and the dictionary is not loaded): click the spelling icon in the status bar to check that document as you type, click again to stop. |
 | Grammar | A rule checker for the mistakes Word 2003 flagged most often: repeated words, a/an, capitalisation at sentence start, spacing around punctuation, commonly confused words, simple subject–verb agreement. Green wavy underlines. |
-| Thesaurus and Research pane | `common/dict/en.thes`, built from the WordNet-based thesaurus LibreOffice ships (`th_en_US_v2`, MyThes format), with meanings grouped by part of speech, related words, antonyms and a Back history. "Search This Document" finds the word in the open document. |
+| Document Map | Enter or Space on a heading navigates to its paragraph. On a heading’s expand or collapse button, the same keys toggle its children without moving the document selection or leaving the button. Only headings with children have a toggle. |
+| Page thumbnails | The preview follows repagination and text changes on reused pages. Each thumbnail is a single keyboard target; links inside its preview cannot take focus. |
+| Thesaurus and Research pane | `common/dict/en.thes`, built from the WordNet-based thesaurus LibreOffice ships (`th_en_US_v2`, MyThes format), with meanings grouped by part of speech, related words, antonyms and a Back history. "Search This Document" finds the word in the open document. A newer search supersedes any pending lookup. Each result selects its own match, and stale results cannot move the selection after editing or switching documents. |
 | Custom dictionary | Tools ▸ Options ▸ Spelling & Grammar; words you add are stored in the browser. |
 | Readability statistics | Tools ▸ Options ▸ Spelling & Grammar ▸ Readability Statistics (counts, Flesch Reading Ease, Flesch–Kincaid Grade Level, passive sentences). |
 

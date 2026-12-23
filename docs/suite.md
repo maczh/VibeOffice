@@ -28,9 +28,21 @@ Over plain http (Plain http, below) a yellow bar above the view says the site is
 
  A file dropped anywhere on the classic page, picked with Open File… or passed by the operating system (installed app, `launchQueue`) goes to the app for its extension (`VO.appFor`); other files get a message in the bar.
 
-In the React Start Center, Themes shows live previews of Classic, Paper and Paper 2016. Settings also exposes browser local-font access when `queryLocalFonts()` is available: loading asks for permission only on demand, stores sorted family names locally, and provides Forget/Reload controls. Permission denial stays in the dialog and never blocks document opening. Selecting a card or using the Look list changes the appearance immediately. Pending file launches wait for the Themes or Settings dialog to close.
+Cancelling either WebDAV credential prompt stops the connection before any directory request is sent. The server address stays in the form for retry. Cancel does not request anonymous access.
 
-The React Start Center accepts a local file through Open File… or a drop on the sidebar or gallery. The picker filters by the editors’ supported extensions. As in the classic page, a drop opens the first file only. Unsupported formats show a dismissible error without leaving the Start Center.
+In the WebDAV browser, the displayed folder, file list and Save As destination change together after a successful listing. If navigation fails, the previous folder remains selected. Closing the browser cancels pending listings and file reads.
+
+Open URL reads one address at a time from an allowed origin. Cancel or Escape stops the request and lets you try another address immediately. A late response from the cancelled request cannot open a document or replace the new dialog’s error message.
+
+The React Start Center shows Install VibeOffice.work when the browser offers installation. Clicking it consumes that offer immediately. If the prompt expires or you dismiss it, the button can return when the browser sends a new offer.
+
+In the React Start Center, Themes shows live previews of Classic, Paper and Paper 2016. Selecting a card or using the Look list changes the appearance immediately. Pending file launches wait for the Themes or Settings dialog to close.
+
+Settings opens with the language selector focused. Choose Auto to follow the browser, or select a language for menus, dialogs and new documents across the suite. UI size follows browser zoom: Ctrl and + or − changes the size, and Ctrl and 0 resets it (⌘ on Mac).
+
+Settings can list installed fonts in browsers with `queryLocalFonts()`. Load and Reload request permission on demand. The three editors share the sorted list of family names stored locally. Closing Settings before the request finishes discards its result. Denying permission leaves the previous list intact. Forget removes the saved list, not the fonts or the browser permission.
+
+The React Start Center accepts a local file through Open File… or a drop on the sidebar or gallery. The picker uses the classic Start Center’s extension list. A `.prn` file opens Excelx’s Text Import Wizard. Older `.doc`, `.xls` and `.ppt` files go to the corresponding editor for import or format-specific conversion guidance; appearing in the picker does not imply binary editing support. As in the classic page, a drop opens the first file only. Unknown or missing extensions show a dismissible error without leaving the Start Center.
 
 The React Start Center registers its own `launchQueue` consumer. System file handles wait in memory in delivery order and are read only when the Start Center is available. An active editor keeps its document until the normal close flow succeeds. Each opened document retains its original handle for local saves. An inaccessible or unsupported launch shows a dismissible error before the next queued file opens. The queue does not create a Recent Files list.
 

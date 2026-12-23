@@ -38,8 +38,16 @@ export function installPptxRender(runtime: Window): void {
     if (/^b/.test(a)) y += bh - h; else if (!/^t/.test(a)) y += (bh - h) / 2;
     return { x, y, w, h, flip: o.flip || 'none' };
   };
+  function slideBackground(slide, design) {
+    const layout = slide.lkey && design.layoutBgs?.[slide.lkey];
+    return slide.bg || layout || (slide.layout === 'title' && design.titleBg) || design.bg;
+  }
+  // A single-shape repaint can follow any number of previews of other slides.
+  function shapeFill(fill, ctx) {
+    return fill?.t === 'bg' && ctx?.slide ? slideBackground(ctx.slide, ctx.design) || fill : fill;
+  }
   R.fillCSS = function (fill, design, box) {
-    if (fill && fill.t === 'bg') fill = R.curBg || { t: 'solid', c: 'bg1' };
+    if (fill && fill.t === 'bg') fill = { t: 'solid', c: 'bg1' };
     if (!fill || fill.t === 'none') return 'transparent';
     if (fill.t === 'solid') return L.color.rgba(R.col(fill.c, design), fill.a);
     if (fill.t === 'grad') {
@@ -61,7 +69,7 @@ export function installPptxRender(runtime: Window): void {
   };
   /** SVG paint for a Fill; adds defs to the given <defs>. Returns {paint, opacity} */
   R.svgPaint = function (fill, design, defs, box) {
-    if (fill && fill.t === 'bg') fill = R.curBg || { t: 'solid', c: 'bg1' };
+    if (fill && fill.t === 'bg') fill = { t: 'solid', c: 'bg1' };
     if (!fill || fill.t === 'none') return { paint: 'none', opacity: 1 };
     if (fill.t === 'solid') return { paint: R.col(fill.c, design), opacity: fill.a == null ? 1 : fill.a };
     if (fill.t === 'grad') {
@@ -353,7 +361,7 @@ export function installPptxRender(runtime: Window): void {
     const defs = s('defs');
     svg.appendChild(defs);
     const parts = L.geom.parts(sh, w, hh);
-    const paint = R.svgPaint(sh.fill, design, defs, { w, h: hh });
+    const paint = R.svgPaint(shapeFill(sh.fill, ctx), design, defs, { w, h: hh });
     const ln = sh.line && sh.line.t !== 'none' && sh.line.c ? sh.line : null;
     const lc = ln ? L.color.rgba(R.col(ln.c, design), ln.a) : 'none';
     const lw = ln ? Math.max(ln.w == null ? 0.75 : ln.w, 0.1) : 0;
@@ -485,7 +493,7 @@ export function installPptxRender(runtime: Window): void {
         const ins = (cell.tx && cell.tx.ins) || [7.2, 3.6, 7.2, 3.6];
         td.style.padding = `${L.round(ins[1], 2)}px ${L.round(ins[2], 2)}px ${L.round(ins[3], 2)}px ${L.round(ins[0], 2)}px`;
         td.style.verticalAlign = cell.tx && cell.tx.anchor === 'ctr' ? 'middle' : cell.tx && cell.tx.anchor === 'b' ? 'bottom' : 'top';
-        td.style.background = R.fillCSS(cell.fill, design);
+        td.style.background = R.fillCSS(shapeFill(cell.fill, ctx), design);
         const bd = cell.bd || {};
         td.style.borderLeft = bdCSS(bd.l); td.style.borderRight = bdCSS(bd.r); td.style.borderTop = bdCSS(bd.t); td.style.borderBottom = bdCSS(bd.b);
         const inner = h('div', { class: 'txi' });
@@ -531,7 +539,7 @@ export function installPptxRender(runtime: Window): void {
     const svg = s('svg', { class: 'wa', width: L.round(w, 2), height: L.round(hh, 2), viewBox: `0 0 ${L.round(w, 3)} ${L.round(hh, 3)}`, preserveAspectRatio: 'none', overflow: 'visible' });
     const defs = s('defs');
     svg.appendChild(defs);
-    const fill = R.svgPaint(wa.fill || { t: 'solid', c: 'accent1' }, design, defs, { w, h: hh });
+    const fill = R.svgPaint(shapeFill(wa.fill, ctx) || { t: 'solid', c: 'accent1' }, design, defs, { w, h: hh });
     const ln = wa.line && wa.line.t !== 'none' && wa.line.c ? wa.line : null;
     const lines = String(wa.text || '').split('\n');
     const family = L.fontStack(wa.font || 'Arial Black');
@@ -620,10 +628,11 @@ export function installPptxRender(runtime: Window): void {
       default: {
         const hasGeom = (sh.fill && sh.fill.t !== 'none') || (sh.line && sh.line.t !== 'none' && sh.line.c) || (sh.geom && sh.geom !== 'rect' && sh.type === 'shape');
         /* an empty placeholder is only an editing aid: thumbnails, the slide show and printouts leave it out */
-        const emptyPh = sh.ph && (!sh.tx || L.txt.isEmpty(sh.tx)) && ctx.mode !== 'edit' && !opts.deco;
+        // Dynamic fields can have an empty cached string even though they paint real text.
+        const empty = !sh.tx || (L.txt.isEmpty(sh.tx) && !sh.tx.ps.some(p => p.rs.some(r => r.fld && fieldText(r, ctx))));
+        const emptyPh = sh.ph && empty && ctx.mode !== 'edit' && !opts.deco;
         if (hasGeom && !emptyPh) el.appendChild(geomSVG(sh, design, ctx, { interactive }));
         if (sh.tx) {
-          const empty = L.txt.isEmpty(sh.tx);
           const rect = L.geom.textRect(sh);
           if (!(empty && sh.ph && ctx.mode !== 'edit')) {
             const tb = R.textBody(sh, sh.tx, design, ctx, rect, {});
@@ -656,23 +665,30 @@ export function installPptxRender(runtime: Window): void {
   };
 
   /* header / footer (from pres.hf, overridable per slide) */
-  function footers(ctx, root) {
+  function footers(ctx, root, renderFooters) {
     const { pres, slide, design } = ctx;
     const hf = Object.assign({}, pres.hf || {}, slide.hf || {});
     if (!hf.dt && !hf.num && !hf.ftr) return;
     if (hf.notOnTitle && slide.layout === 'title') return;
     const has = (t) => slide.shapes.some((x) => x.ph && x.ph.type === t);
+    const shapes = [];
     const mk = (type, run) => {
       const r = design.ph[type];
       if (!r) return;
       const sh = { id: 'hf-' + type, type: 'text', ph: { type }, x: r.x, y: r.y, w: r.w, h: r.h, tx: L.txt.body([{ lvl: 0, pp: {}, rs: [run] }], { anchor: 't' }) };
       const el = R.shape(sh, Object.assign({}, ctx, { mode: ctx.mode === 'edit' ? 'thumb' : ctx.mode }), { deco: true });
       el.classList.add('hf');
-      root.appendChild(el);
+      shapes.push(el);
     };
     if (hf.dt && !has('dt')) mk('dt', hf.dtAuto ? { t: '', fld: hf.dtFmt || 'datetime1' } : { t: hf.dtText || '' });
     if (hf.ftr && !has('ftr') && hf.ftrText) mk('ftr', { t: hf.ftrText });
     if (hf.num && !has('sldNum')) mk('sldNum', { t: '', fld: 'slidenum' });
+    if (!shapes.length) return;
+    if (renderFooters) {
+      const layer = h('div', { class: 'sl-footers', style: 'display:contents' });
+      root.appendChild(layer);
+      renderFooters(layer, shapes);
+    } else root.append(...shapes);
   }
 
   /** Render a complete slide. opts: {mode:'edit'|'thumb'|'show'|'print', index} */
@@ -686,21 +702,21 @@ export function installPptxRender(runtime: Window): void {
     root.style.height = H + 'px';
     root.dataset.slide = slide.id;
     const index = opts.index != null ? opts.index : pres.slides.indexOf(slide);
-    const ctx = { pres, slide, design, mode, num: index + (pres.firstNum || 1), prompts: opts.prompts };
+    const ctx = { pres, slide, design, mode, num: index + (pres.firstNum ?? 1), prompts: opts.prompts };
     const isTitle = slide.layout === 'title';
     const lkDeco = slide.lkey && design.layoutDecos ? design.layoutDecos[slide.lkey] : null;
-    const lkBg = slide.lkey && design.layoutBgs ? design.layoutBgs[slide.lkey] : null;
-    const bgFill = slide.bg || lkBg || (isTitle && design.titleBg) || design.bg;
-    /* shapes filled with "Background" take this slide's background */
-    R.curBg = bgFill && bgFill.t !== 'bg' ? bgFill : null;
-    root.appendChild(R.background(bgFill, design, W, H));
+    root.appendChild(R.background(slideBackground(slide, design), design, W, H));
     if (!slide.hideMaster) {
       const layer = h('div', { class: 'sl-master' });
       const deco = isTitle && design.titleDeco ? design.titleDeco : lkDeco ? (design.layoutShowMaster?.[slide.lkey] ? (design.deco || []).concat(lkDeco) : lkDeco) : design.deco || [];
-      for (const d of deco) layer.appendChild(R.shape(d, ctx, { deco: true }));
+      if (opts.renderMaster) {
+        opts.renderMaster(layer, deco.map(d => R.shape(d, ctx, { deco: true })));
+      } else {
+        for (const d of deco) layer.appendChild(R.shape(d, ctx, { deco: true }));
+      }
       root.appendChild(layer);
     }
-    footers(ctx, root);
+    footers(ctx, root, opts.renderFooters);
     for (const sh of slide.shapes) {
       const el = R.shape(sh, ctx, {});
       if (mode === 'show') {

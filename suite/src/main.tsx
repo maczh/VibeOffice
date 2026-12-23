@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { initializeSharedRuntime } from '@vibeoffice/core';
+import { FontSettings } from './font-settings';
 import { ThemeGallery } from './theme-gallery';
 import { AboutDialog, AppearanceFields, createUrlReadProvider, createWebDavProvider, OfficeDialog, saveLocalDocument, VibeOfficeProvider, useVibeOffice } from '@vibeoffice/core';
 import { createIndexedDbDraftStore } from '@vibeoffice/core';
@@ -21,9 +22,9 @@ type Entry = { id: AppId; label: string; description: string; folder: string; ex
 type Template = { id: string; name: string; img?: string | null };
 type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform?: string }> };
 const apps: Entry[] = [
-  { id: 'wordx', label: 'Wordx', description: 'Word processor', folder: 'wordx', extensions: ['docx', 'docm', 'dotx', 'dotm', 'rtf', 'txt', 'md', 'markdown', 'html', 'htm', 'zip'] },
-  { id: 'excelx', label: 'Excelx', description: 'Spreadsheet', folder: 'excelx', extensions: ['xlsx', 'xlsm', 'xltx', 'xltm', 'csv', 'tsv', 'txt', 'xml', 'html', 'htm'] },
-  { id: 'pptx', label: 'PPTX', description: 'Presentations', folder: 'pptx', extensions: ['pptx', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm'] },
+  { id: 'wordx', label: 'Wordx', description: 'Word processor', folder: 'wordx', extensions: ['docx', 'docm', 'dotx', 'dotm', 'doc', 'rtf', 'htm', 'html', 'txt', 'md', 'markdown', 'zip'] },
+  { id: 'excelx', label: 'Excelx', description: 'Spreadsheet', folder: 'excelx', extensions: ['xlsx', 'xlsm', 'xltx', 'xltm', 'xls', 'csv', 'tsv', 'prn', 'xml'] },
+  { id: 'pptx', label: 'PPTX', description: 'Presentations', folder: 'pptx', extensions: ['pptx', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'ppt'] },
 ];
 const UI_TEXT = {
   openUrl: mark('Open URL…'), webdav: mark('WebDAV…'), changed: mark('The remote file changed since it was opened. Replace it anyway?'),
@@ -36,35 +37,36 @@ const UI_TEXT = {
 const draftStore = createIndexedDbDraftStore<Blob>();
 const pickerAccept = [...new Set(apps.flatMap(app => app.extensions))].map(ext => `.${ext}`).join(',');
 function appForName(name: string): Entry | undefined {
-  const extension = name.split('.').pop()?.toLowerCase();
-  return apps.find((candidate) => candidate.extensions.includes(extension || ''));
+  // Match VO.ext before the first editor loads the shared suite runtime.
+  const extension = /\.([^./\\]+)$/.exec(name)?.[1]?.toLowerCase();
+  return extension ? apps.find(candidate => candidate.extensions.includes(extension)) : undefined;
 }
 
 function AppIcon({ app }: { app: AppId }) {
-  const color = 'var(--p-accent)';
+  const color = `var(--start-${app})`;
   return <svg className={`suite-app-icon ${app}`} viewBox="0 0 80 100" width="24" height="30" aria-hidden="true">
     <path d="M4 2h54l18 18v76H4z" fill="var(--surface)" stroke="var(--field-border)" />
-    <path d="M58 2v18h18" fill="var(--p-accent-soft)" stroke="var(--field-border)" />
+    <path d="M58 2v18h18" fill="var(--sel-pale)" stroke="var(--field-border)" />
     {app === 'excelx'
-      ? <><rect x="14" y="22" width="52" height="54" fill="var(--surface)" stroke={color} /><path d="M14 31h52M14 40h52M14 49h52M14 58h52M14 67h52M30 22v54M48 22v54" stroke={color} strokeOpacity=".55" /><rect x="14" y="22" width="52" height="9" fill="var(--p-accent-mid)" /></>
+      ? <><rect x="14" y="22" width="52" height="54" fill="var(--surface)" stroke={color} /><path d="M14 31h52M14 40h52M14 49h52M14 58h52M14 67h52M30 22v54M48 22v54" stroke={color} strokeOpacity=".55" /><rect x="14" y="22" width="52" height="9" fill={color} fillOpacity=".25" /></>
       : app === 'pptx'
-        ? <><rect x="12" y="28" width="56" height="40" rx="2" fill="var(--p-accent-soft)" stroke={color} /><rect x="18" y="34" width="44" height="8" fill={color} /><path d="M20 50h40M20 57h30" stroke={color} strokeWidth="3" strokeLinecap="round" strokeOpacity=".6" /></>
+        ? <><rect x="12" y="28" width="56" height="40" rx="2" fill={color} fillOpacity=".14" stroke={color} /><rect x="18" y="34" width="44" height="8" fill={color} /><path d="M20 50h40M20 57h30" stroke={color} strokeWidth="3" strokeLinecap="round" strokeOpacity=".6" /></>
         : <path d="M18 26h44M18 34h44M18 42h44M18 50h44M18 58h30" stroke={color} strokeWidth="3" strokeLinecap="round" />}
   </svg>;
 }
 
 function StartActionIcon({ action }: { action: 'open' | 'create' }) {
   return action === 'open'
-    ? <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M1.5 5.5v11h14l3-8h-14l-3 8" fill="var(--p-accent-mid)" stroke="var(--p-accent-ink)" /><path d="M1.5 16V3.5h5l1.5 2h6.5v3" fill="var(--p-accent-soft)" stroke="var(--p-accent-ink)" /></svg>
-    : <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 1.5h9l4 4v13h-13z" fill="var(--surface)" stroke="var(--field-border)" /><path d="M12.5 1.5v4h4" fill="var(--p-accent-soft)" stroke="var(--field-border)" /><circle cx="14" cy="14.5" r="4.5" fill="var(--p-accent)" /><path d="M14 12v5M11.5 14.5h5" stroke="var(--surface)" strokeWidth="1.8" /></svg>;
+    ? <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M1.5 5.5v11h14l3-8h-14l-3 8" fill="var(--sel-soft)" stroke="var(--sel-line)" /><path d="M1.5 16V3.5h5l1.5 2h6.5v3" fill="var(--sel-pale)" stroke="var(--sel-line)" /></svg>
+    : <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 1.5h9l4 4v13h-13z" fill="var(--surface)" stroke="var(--field-border)" /><path d="M12.5 1.5v4h4" fill="var(--sel-pale)" stroke="var(--field-border)" /><circle cx="14" cy="14.5" r="4.5" fill="var(--sel)" /><path d="M14 12v5M11.5 14.5h5" stroke="var(--surface)" strokeWidth="1.8" /></svg>;
 }
 
 function StartFooterIcon({ kind }: { kind: 'install' | 'feedback' | 'settings' | 'themes' | 'about' }) {
-  if (kind === 'install') return <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="12" rx="1.5" fill="var(--surface)" stroke="var(--field-border)" /><path d="M10 5.5v6M7 9l3 3 3-3" fill="none" stroke="var(--p-accent)" strokeWidth="1.8" /><path d="M6 17.5h8" stroke="var(--field-border)" /></svg>;
+  if (kind === 'install') return <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="12" rx="1.5" fill="var(--surface)" stroke="var(--field-border)" /><path d="M10 5.5v6M7 9l3 3 3-3" fill="none" stroke="var(--sel)" strokeWidth="1.8" /><path d="M6 17.5h8" stroke="var(--field-border)" /></svg>;
   if (kind === 'feedback') return <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true"><path fill="var(--pane-ink)" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" /></svg>;
-  if (kind === 'settings') return <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="var(--muted)" strokeWidth="2.6" strokeDasharray="2.2 2.2" /><circle cx="8" cy="8" r="4" fill="var(--p-accent-soft)" stroke="var(--field-border)" strokeWidth="1.2" /><circle cx="8" cy="8" r="1.6" fill="var(--surface)" stroke="var(--field-border)" /></svg>;
-  if (kind === 'themes') return <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13c1 0 1.4-.8 1-1.6-.5-1 .1-2 1.2-2h1.6a2.7 2.7 0 0 0 2.7-2.9C14.3 4.3 11.5 1.5 8 1.5z" fill="var(--surface)" stroke="var(--field-border)" /><circle cx="5" cy="6.5" r="1.3" fill="var(--p-accent)" /><circle cx="8.2" cy="4.6" r="1.3" fill="var(--p-accent-mid)" /><circle cx="11.3" cy="6.4" r="1.3" fill="var(--p-accent-soft)" /><circle cx="5.2" cy="10" r="1.3" fill="var(--p-accent-ink)" /></svg>;
-  return <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.8" fill="var(--p-accent)" /><path d="M8 7v4.6" stroke="var(--surface)" strokeWidth="1.9" /><circle cx="8" cy="4.7" r="1.15" fill="var(--surface)" /></svg>;
+  if (kind === 'settings') return <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="var(--muted)" strokeWidth="2.6" strokeDasharray="2.2 2.2" /><circle cx="8" cy="8" r="4" fill="var(--sel-pale)" stroke="var(--field-border)" strokeWidth="1.2" /><circle cx="8" cy="8" r="1.6" fill="var(--surface)" stroke="var(--field-border)" /></svg>;
+  if (kind === 'themes') return <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13c1 0 1.4-.8 1-1.6-.5-1 .1-2 1.2-2h1.6a2.7 2.7 0 0 0 2.7-2.9C14.3 4.3 11.5 1.5 8 1.5z" fill="var(--surface)" stroke="var(--field-border)" /><circle cx="5" cy="6.5" r="1.3" fill="var(--sel)" /><circle cx="8.2" cy="4.6" r="1.3" fill="var(--sel-soft)" /><circle cx="11.3" cy="6.4" r="1.3" fill="var(--sel-pale)" /><circle cx="5.2" cy="10" r="1.3" fill="var(--sel-line)" /></svg>;
+  return <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.8" fill="var(--sel)" /><path d="M8 7v4.6" stroke="var(--surface)" strokeWidth="1.9" /><circle cx="8" cy="4.7" r="1.15" fill="var(--surface)" /></svg>;
 }
 
 function requestEditorClose(): Promise<boolean> {
@@ -85,14 +87,6 @@ function ActiveEditor({ app, file, document, template, allowedRemoteOrigins, onS
 function Suite() {
   const office = useVibeOffice();
   const { translate } = office;
-  const [fontRevision, setFontRevision] = useState(0);
-  const [fontError, setFontError] = useState('');
-  useEffect(() => office.localFonts.subscribe(() => setFontRevision(value => value + 1)), [office.localFonts]);
-  const loadFonts = async () => {
-    setFontError('');
-    try { await office.localFonts.load(); }
-    catch (error) { setFontError(error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'SecurityError') ? translate('The fonts on this computer could not be listed: permission was not given.') : translate('The fonts on this computer could not be listed: {0}', error instanceof Error ? error.message : String(error))); }
-  };
   const [active, setActive] = useState<{ app: Entry; file?: File; document?: LocalDocument; template?: string } | null>(null);
   const initialTitle = useRef(document.title);
   const [recoverable, setRecoverable] = useState<LocalDraft<Blob>[]>([]);
@@ -118,6 +112,8 @@ function Suite() {
   const [urlValue, setUrlValue] = useState('');
   const [urlError, setUrlError] = useState('');
   const [urlBusy, setUrlBusy] = useState(false);
+  const urlRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => { urlRequest.current?.abort(); }, []);
   const [webDavOpen, setWebDavOpen] = useState(false);
   const [webDavMode, setWebDavMode] = useState<'open' | 'saveAs'>('open');
   const [webDavUrl, setWebDavUrl] = useState('');
@@ -218,9 +214,18 @@ function Suite() {
     setActive({ app, file });
   };
   const create = (app: Entry, template?: string) => setActive({ app, ...(template ? { template } : {}) });
-  const askCredential = (label: string, secret: boolean) => new Promise<string | null>((resolve) => {
+  const askCredential = (label: string, secret: boolean, signal?: AbortSignal) => new Promise<string>((resolve, reject) => {
+    const abort = () => finish(null);
+    const finish = (value: string | null) => {
+      signal?.removeEventListener('abort', abort);
+      // An undefined credential tells the provider to connect anonymously.
+      if (value === null) reject(new DOMException('WebDAV connection cancelled', 'AbortError'));
+      else resolve(value);
+    };
+    if (signal?.aborted) { abort(); return; }
+    signal?.addEventListener('abort', abort, { once: true });
     setCredentialInput('');
-    setCredentialAsk({ label, secret, finish: resolve });
+    setCredentialAsk({ label, secret, finish });
   });
   const finishCredential = (value: string | null) => {
     credentialAsk?.finish(value);
@@ -293,79 +298,113 @@ function Suite() {
   }, [requestSaveAsName, requestConflictChoice, translate]);
 
   const openUrl = () => { setUrlValue(''); setUrlError(''); setUrlOpen(true); };
+  const cancelUrl = () => {
+    urlRequest.current?.abort();
+    urlRequest.current = null;
+    setUrlBusy(false);
+    setUrlOpen(false);
+  };
   const submitUrl = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); setUrlBusy(true); setUrlError('');
+    event.preventDefault();
+    if (urlRequest.current) return;
+    const request = new AbortController();
+    urlRequest.current = request;
+    setUrlBusy(true); setUrlError('');
     try {
       const reader = createUrlReadProvider(allowedOrigins);
-      const { file, blob } = await reader.read(urlValue);
+      const { file, blob } = await reader.read(urlValue, request.signal);
+      if (request.signal.aborted) return;
       const app = appForName(file.name);
       if (!app) throw new Error(translate(UI_TEXT.unsupported));
       const opened = new File([blob], file.name, { type: file.mimeType || blob.type });
       setUrlOpen(false);
       setActive({ app, document: { file: opened, remote: { provider: reader, file } } });
-    } catch (error) { setUrlError(translate(UI_TEXT.openError, error instanceof Error ? error.message : String(error))); }
-    finally { setUrlBusy(false); }
+    } catch (error) {
+      if (!request.signal.aborted) setUrlError(translate(UI_TEXT.openError, error instanceof Error ? error.message : String(error)));
+    } finally {
+      if (urlRequest.current === request && !request.signal.aborted) {
+        urlRequest.current = null;
+        setUrlBusy(false);
+      }
+    }
   };
 
   const openWebDav = (mode: 'open' | 'saveAs' = 'open') => {
     setWebDavMode(mode); setWebDavError(''); setWebDavOpen(true);
     if (mode === 'saveAs' && webDavProvider) {
-      setWebDavTrail([{ name: webDavUrl || translate(UI_TEXT.davFiles) }]);
-      void listWebDav(webDavProvider);
+      void listWebDav(webDavProvider, [{ name: webDavTrail[0]?.name || webDavUrl }]);
     } else {
       setWebDavUrl(''); setWebDavProvider(null); setWebDavParent(undefined); setWebDavTrail([]); setWebDavEntries([]);
     }
   };
-  const listWebDav = async (provider: RemoteStorageProvider, parentId?: string) => {
-    setWebDavBusy(true); setWebDavError('');
-    try {
-      const entries = (await provider.list(parentId)).filter((entry) => entry.name);
-      setWebDavProvider(provider); setWebDavParent(parentId); setWebDavEntries(entries);
-      if (!entries.length) setWebDavError(translate(UI_TEXT.empty));
-    } catch (error) { setWebDavError(translate(UI_TEXT.openError, error instanceof Error ? error.message : String(error))); }
-    finally { setWebDavBusy(false); }
+  const davRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => { davRequest.current?.abort(); }, []);
+  const cancelWebDav = () => {
+    davRequest.current?.abort();
+    setCredentialAsk(null);
+    setCredentialInput('');
+    davRequest.current = null;
+    setWebDavBusy(false); setWebDavOpen(false);
   };
+  const runWebDav = async (operation: (signal: AbortSignal) => Promise<void>) => {
+    if (davRequest.current) return;
+    const request = new AbortController();
+    davRequest.current = request;
+    setWebDavBusy(true); setWebDavError('');
+    try { await operation(request.signal); }
+    catch (error) {
+      if (!request.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError')) setWebDavError(translate(UI_TEXT.openError, error instanceof Error ? error.message : String(error)));
+    } finally {
+      if (davRequest.current === request && !request.signal.aborted) {
+        davRequest.current = null;
+        setWebDavBusy(false);
+      }
+    }
+  };
+  const listWebDav = (provider: RemoteStorageProvider, trail: typeof webDavTrail) => runWebDav(async signal => {
+    const parentId = trail.at(-1)?.id;
+    const entries = (await provider.list(parentId, signal)).filter(entry => entry.name);
+    if (signal.aborted) return;
+    // Commit the visible path and the save destination only after a successful listing.
+    setWebDavTrail(trail); setWebDavProvider(provider); setWebDavParent(parentId); setWebDavEntries(entries);
+    if (!entries.length) setWebDavError(translate(UI_TEXT.empty));
+  });
   const connectWebDav = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     try {
       let credentials: { username: string; password: string } | undefined;
-      const provider = createWebDavProvider({ baseUrl: webDavUrl, allowedOrigins, credentials: async () => {
+      const provider = createWebDavProvider({ baseUrl: webDavUrl, allowedOrigins, credentials: async (signal) => {
         if (credentials) return credentials;
-        const username = await askCredential(translate(UI_TEXT.username), false);
-        if (username === null) return undefined;
-        const password = await askCredential(translate(UI_TEXT.password), true);
-        if (password === null) return undefined;
+        const username = await askCredential(translate(UI_TEXT.username), false, signal);
+        const password = await askCredential(translate(UI_TEXT.password), true, signal);
         credentials = { username, password };
         return credentials;
       } });
-      setWebDavTrail([{ name: webDavUrl }]);
-      await listWebDav(provider);
+      await listWebDav(provider, [{ name: webDavUrl }]);
     } catch (error) { setWebDavError(translate(UI_TEXT.openError, error instanceof Error ? error.message : String(error))); }
   };
   const chooseWebDavEntry = async (entry: RemoteFile) => {
     if (!webDavProvider) return;
     if (entry.isDirectory) {
-      setWebDavTrail((trail) => [...trail, { id: entry.id, name: entry.name }]);
-      await listWebDav(webDavProvider, entry.id);
+      await listWebDav(webDavProvider, [...webDavTrail, { id: entry.id, name: entry.name }]);
       return;
     }
-    setWebDavBusy(true); setWebDavError('');
-    try {
-      const { file, blob } = await webDavProvider.read(entry.id);
+    await runWebDav(async signal => {
+      const { file, blob } = await webDavProvider.read(entry.id, signal);
+      if (signal.aborted) return;
       const app = appForName(file.name);
       if (!app) throw new Error(translate(UI_TEXT.unsupported));
       const opened = new File([blob], file.name, { type: file.mimeType || blob.type });
       remoteTarget.current = { provider: webDavProvider, ...(webDavParent !== undefined ? { parentId: webDavParent } : {}) };
       setWebDavOpen(false);
       setActive({ app, document: { file: opened, remote: { provider: webDavProvider, file } } });
-    } catch (error) { setWebDavError(translate(UI_TEXT.openError, error instanceof Error ? error.message : String(error))); }
-    finally { setWebDavBusy(false); }
+    });
   };
 
-  const webDavDialog = webDavOpen && <OfficeDialog title={translate(UI_TEXT.davFiles)} className="credential" onRequestClose={() => setWebDavOpen(false)}>
+  const webDavDialog = webDavOpen && <OfficeDialog title={translate(UI_TEXT.davFiles)} className="credential" onRequestClose={cancelWebDav}>
     <form onSubmit={(event) => void connectWebDav(event)}><label>{translate(UI_TEXT.davUrl)}<input autoFocus required type="url" value={webDavUrl} onChange={(event) => setWebDavUrl(event.currentTarget.value)} /></label><button type="submit" disabled={webDavBusy}>{translate(UI_TEXT.continue)}</button></form>
-    {webDavProvider && <section aria-label={translate(UI_TEXT.davFiles)}><p>{webDavTrail.at(-1)?.name}</p>{webDavTrail.length > 1 && <button type="button" disabled={webDavBusy} onClick={() => { const trail = webDavTrail.slice(0, -1); setWebDavTrail(trail); void listWebDav(webDavProvider, trail.length > 1 ? trail.at(-1)?.id : undefined); }}>{translate('Back')}</button>}{webDavMode === 'saveAs' ? <button type="button" disabled={webDavBusy} onClick={() => { remoteSaveTarget.current = { provider: webDavProvider, ...(webDavParent !== undefined ? { parentId: webDavParent } : {}) }; setWebDavOpen(false); }}>{translate(UI_TEXT.saveAs)}</button> : <button type="button" disabled={webDavBusy} onClick={() => { remoteTarget.current = { provider: webDavProvider, ...(webDavParent !== undefined ? { parentId: webDavParent } : {}) }; setWebDavOpen(false); }}>{translate('Create File')}</button>}<ul>{webDavEntries.map((entry) => <li key={entry.id}><button type="button" disabled={webDavBusy || (webDavMode === 'saveAs' && !entry.isDirectory)} onClick={() => void chooseWebDavEntry(entry)}>{entry.name}{entry.isDirectory ? '/' : ''}</button></li>)}</ul></section>}
-    {webDavError && <p role="alert">{webDavError}</p>}<button type="button" onClick={() => setWebDavOpen(false)}>{translate(UI_TEXT.cancel)}</button>
+    {webDavProvider && <section aria-label={translate(UI_TEXT.davFiles)}><p>{webDavTrail.at(-1)?.name}</p>{webDavTrail.length > 1 && <button type="button" disabled={webDavBusy} onClick={() => void listWebDav(webDavProvider, webDavTrail.slice(0, -1))}>{translate('Back')}</button>}{webDavMode === 'saveAs' ? <button type="button" disabled={webDavBusy} onClick={() => { remoteSaveTarget.current = { provider: webDavProvider, ...(webDavParent !== undefined ? { parentId: webDavParent } : {}) }; setWebDavOpen(false); }}>{translate(UI_TEXT.saveAs)}</button> : <button type="button" disabled={webDavBusy} onClick={() => { remoteTarget.current = { provider: webDavProvider, ...(webDavParent !== undefined ? { parentId: webDavParent } : {}) }; setWebDavOpen(false); }}>{translate('Create File')}</button>}<ul>{webDavEntries.map((entry) => <li key={entry.id}><button type="button" disabled={webDavBusy || (webDavMode === 'saveAs' && !entry.isDirectory)} onClick={() => void chooseWebDavEntry(entry)}>{entry.name}{entry.isDirectory ? '/' : ''}</button></li>)}</ul></section>}
+    {webDavError && <p role="alert">{webDavError}</p>}<button type="button" onClick={cancelWebDav}>{translate(UI_TEXT.cancel)}</button>
   </OfficeDialog>;
 
   if (active) {
@@ -380,6 +419,17 @@ function Suite() {
     </main>;
   }
 
+  const appearanceFields = appearanceOpen && <AppearanceFields
+    look={office.look}
+    looks={appearanceOpen === 'themes' ? office.looks.map(({ id, name }) => ({ value: id, label: translate(name) })) : []}
+    language={office.language}
+    languages={appearanceOpen === 'settings' ? office.languages.map(({ id, name }) => ({ value: id, label: id === 'auto' ? translate('Auto (as the browser)') : name })) : []}
+    onLookChange={(look) => office.setLook(look as typeof office.look)}
+    onLanguageChange={(language) => { office.setLanguage(language as typeof office.language); location.reload(); }}
+    translate={translate}
+    lookLabel="Look"
+    languageLabel="Language of menus, dialogs and new documents:"
+  />;
   return <div className="suite-start"
     onDragEnter={event => {
       if (!dropBlocked && event.dataTransfer.types.includes('Files')) {
@@ -412,10 +462,16 @@ function Suite() {
       </section>
       <div className="suite-side-grow" />
       <div className="suite-side-links">
-        {canInstall && <button type="button" onClick={() => {
+        {canInstall && <button type="button" onClick={async () => {
           const prompt = installPrompt.current;
           if (!prompt) return;
-          void prompt.prompt().then(() => prompt.userChoice).finally(() => { installPrompt.current = null; setCanInstall(false); });
+          // Chromium allows one prompt per event. A later offer owns its own button.
+          installPrompt.current = null;
+          setCanInstall(false);
+          try {
+            await prompt.prompt();
+            await prompt.userChoice;
+          } catch { /* An expired offer cannot be retried. Wait for a new event. */ }
         }}><StartFooterIcon kind="install" />{translate('Install VibeOffice.work')}</button>}
         <a href="https://github.com/tcchen2026/VibeOffice" target="_blank" rel="noopener"><StartFooterIcon kind="feedback" />{translate('Feedback on our GitHub')}</a>
       </div>
@@ -439,29 +495,16 @@ function Suite() {
       </div></section>)}
       </section>
     </main>
-    {urlOpen && <OfficeDialog title={translate(UI_TEXT.openUrl)} className="credential" onRequestClose={() => setUrlOpen(false)}><form onSubmit={(event) => void submitUrl(event)}><label>{translate('URL')}<input autoFocus required type="url" aria-label={translate('URL')} value={urlValue} onChange={(event) => setUrlValue(event.currentTarget.value)} /></label><button type="button" onClick={() => setUrlOpen(false)}>{translate(UI_TEXT.cancel)}</button><button type="submit" disabled={urlBusy}>{translate('Open')}</button></form>{urlError && <p role="alert">{urlError}</p>}</OfficeDialog>}
+    {urlOpen && <OfficeDialog title={translate(UI_TEXT.openUrl)} className="credential" onRequestClose={cancelUrl}><form onSubmit={(event) => void submitUrl(event)}><label>{translate('URL')}<input autoFocus required type="url" aria-label={translate('URL')} readOnly={urlBusy} value={urlValue} onChange={(event) => setUrlValue(event.currentTarget.value)} /></label><button type="button" onClick={cancelUrl}>{translate(UI_TEXT.cancel)}</button><button type="submit" disabled={urlBusy}>{translate('Open')}</button></form>{urlError && <p role="alert">{urlError}</p>}</OfficeDialog>}
     {appearanceOpen && <OfficeDialog title={translate(appearanceOpen === 'settings' ? 'Settings' : 'Themes')} className="credential suite-preferences" onRequestClose={() => setAppearanceOpen(null)}>
-      {appearanceOpen === 'themes' && <ThemeGallery />}
-      {appearanceOpen === 'settings' && <div className="suite-fonts">
-        <p>{office.localFonts.list().length ? translate('The Font boxes also list the {0} fonts installed on this computer.', office.localFonts.list().length) : translate('The Font boxes list the frequently used Office fonts and the document\'s own. They can also list the fonts installed on this computer, once you allow it.')}</p>
-        {office.localFonts.supported() ? <div className="suite-font-actions">
-          <button className="suite-font-load" type="button" onClick={() => void loadFonts()}>{office.localFonts.list().length ? translate('Reload fonts on this computer') : translate('Load fonts on this computer')}</button>
-          {!!office.localFonts.list().length && <button className="suite-font-forget" type="button" onClick={() => office.localFonts.forget()}>{translate('Forget the list')}</button>}
-        </div> : null}
-        {fontError && <p role="alert">{fontError}</p>}
-        <span hidden>{fontRevision}</span>
-      </div>}
-      <AppearanceFields
-        look={office.look}
-        looks={appearanceOpen === 'themes' ? office.looks.map(({ id, name }) => ({ value: id, label: translate(name) })) : []}
-        language={office.language}
-        languages={appearanceOpen === 'settings' ? office.languages.map(({ id, name }) => ({ value: id, label: translate(name) })) : []}
-        onLookChange={(look) => office.setLook(look as typeof office.look)}
-        onLanguageChange={(language) => { office.setLanguage(language as typeof office.language); location.reload(); }}
-        translate={translate}
-        lookLabel="Look"
-        languageLabel="Language"
-      />
+      {appearanceOpen === 'themes' ? <><ThemeGallery />{appearanceFields}</> : <>
+        <p>{translate('These settings apply to every app of VibeOffice.work.')}</p>
+        <fieldset><legend>{translate('Language')}</legend>{appearanceFields}</fieldset>
+        <fieldset><legend>{translate('UI size')}</legend>
+          <p>{translate("Use your browser's zoom: Ctrl and + makes everything larger, Ctrl and − smaller, Ctrl and 0 the usual size (⌘ on a Mac).")}</p>
+        </fieldset>
+        <fieldset><legend>{translate('Fonts on this computer')}</legend><FontSettings /></fieldset>
+      </>}
       <button type="button" onClick={() => setAppearanceOpen(null)}>{translate('OK')}</button>
     </OfficeDialog>}
     {aboutOpen && <AboutDialog request={{ name: 'VibeOffice.work', version: translate('Web edition'), text: ['A browser office suite with Wordx, Excelx, and PPTX. Your documents stay on this computer.'], licensesUrl: '/oss-licenses.html' }} onClose={() => setAboutOpen(false)} />}

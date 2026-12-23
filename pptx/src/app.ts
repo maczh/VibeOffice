@@ -1,6 +1,6 @@
 // @ts-nocheck -- Presentation application orchestration uses the established dynamic runtime contracts.
 /* PPTX — application controller. */
-import { captureEngineMount, standardColorName } from '@vibeoffice/core';
+import { captureEngineMount, standardColorName, writeClipboardText } from '@vibeoffice/core';
 export function installPptxApp(runtime: Window): void {
   const window = runtime as Window & { L?: any; VO?: any };
   const VO = window.VO;
@@ -35,13 +35,13 @@ export function installPptxApp(runtime: Window): void {
   L.SIZE_LIST = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96];
   function onNextFrame(callback) {
     let removeCleanup = () => {};
-    const frame = requestAnimationFrame(() => { removeCleanup(); callback(); });
-    removeCleanup = L.addMountCleanup(() => cancelAnimationFrame(frame));
+    const frame = window.requestAnimationFrame(() => { removeCleanup(); callback(); });
+    removeCleanup = L.addMountCleanup(() => window.cancelAnimationFrame(frame));
   }
   function onMountTimeout(callback, delay) {
     let removeCleanup = () => {};
-    const timer = setTimeout(() => { removeCleanup(); callback(); }, delay);
-    removeCleanup = L.addMountCleanup(() => clearTimeout(timer));
+    const timer = window.setTimeout(() => { removeCleanup(); callback(); }, delay);
+    removeCleanup = L.addMountCleanup(() => window.clearTimeout(timer));
   }
 
   const DEFAULT_OPTS = {
@@ -168,7 +168,7 @@ export function installPptxApp(runtime: Window): void {
   function reactLineStyleMenu(kind, r, choices, choose, anchor) {
     const directHost = window.VO && window.VO.reactDirectHost;
     if (window.__VIBE_OFFICE_DIRECT_HOST__ && directHost && directHost.root && directHost.root.isConnected) {
-      directHost.root.dispatchEvent(new CustomEvent('vibeoffice-react-line-menu', { detail: { kind, left: r.left, bottom: r.bottom, anchor: anchor instanceof HTMLElement ? anchor : null, choices, choose }, bubbles: true }));
+      directHost.root.dispatchEvent(new window.CustomEvent('vibeoffice-react-line-menu', { detail: { kind, left: r.left, bottom: r.bottom, anchor: anchor instanceof window.HTMLElement ? anchor : null, choices, choose }, bubbles: true }));
       return;
     }
     ui.openMenu([{ custom: (close) => listPanel(choices.map((choice) => ({ html: choice.svg, label: kind === 'arrow' ? '' : choice.label, run: () => choose(choice.value) })), close) }], r);
@@ -199,7 +199,7 @@ export function installPptxApp(runtime: Window): void {
   function tableBordersMenu(r, anchor) {
     const choices = TABLE_BORDER_CHOICES.map(([kind, icon, label]) => ({ id: `table-${kind}`, value: kind, label: L.t(label), svg: L.icons.get(icon) }));
     const directHost = window.VO && window.VO.reactDirectHost;
-    if (window.__VIBE_OFFICE_DIRECT_HOST__ && directHost && directHost.root?.isConnected) { directHost.root.dispatchEvent(new CustomEvent('vibeoffice-react-line-menu', { detail: { kind: 'table-borders', left: r.left, bottom: r.bottom, anchor: anchor instanceof HTMLElement ? anchor : null, choices, choose: (value) => A.tableBorders(value) }, bubbles: true })); return; }
+    if (window.__VIBE_OFFICE_DIRECT_HOST__ && directHost && directHost.root?.isConnected) { directHost.root.dispatchEvent(new window.CustomEvent('vibeoffice-react-line-menu', { detail: { kind: 'table-borders', left: r.left, bottom: r.bottom, anchor: anchor instanceof window.HTMLElement ? anchor : null, choices, choose: (value) => A.tableBorders(value) }, bubbles: true })); return; }
     ui.openMenu([{ custom: (close) => { const g = h('div', { class: 'shape-grid', style: 'grid-template-columns:repeat(4,24px)' }); for (const [kind, icon, label] of TABLE_BORDER_CHOICES) { const button = h('button', { type: 'button', 'data-tip': label, 'aria-label': label, html: L.icons.get(icon) }); button.addEventListener('click', () => { close(); A.tableBorders(kind); }); g.appendChild(button); } return g; } }], r);
   }
   function tableDashMenu(r, anchor) {
@@ -217,8 +217,8 @@ export function installPptxApp(runtime: Window): void {
     const directHost = window.VO && window.VO.reactDirectHost;
     if (window.__VIBE_OFFICE_DIRECT_HOST__ && directHost && directHost.root && directHost.root.isConnected) {
       const choices = SHADOWS.map((shadow, index) => ({ id: `shadow-${index}`, label: L.t(shadow ? 'Shadow Style' : 'No Shadow'), value: shadow ? { dx: shadow[0], dy: shadow[1], blur: shadow[2] || 0 } : null }));
-      directHost.root.dispatchEvent(new CustomEvent('vibeoffice-react-shadow-menu', { detail: {
-        left: r.left, bottom: r.bottom, anchor: anchor instanceof HTMLElement ? anchor : null, choices,
+      directHost.root.dispatchEvent(new window.CustomEvent('vibeoffice-react-shadow-menu', { detail: {
+        left: r.left, bottom: r.bottom, anchor: anchor instanceof window.HTMLElement ? anchor : null, choices,
         choose: (value) => A.setShadow(value ? { c: '#000000', a: 0.5, dx: value.dx, dy: value.dy, blur: value.blur || 0 } : null),
       }, bubbles: true }));
       return;
@@ -358,7 +358,7 @@ export function installPptxApp(runtime: Window): void {
     return true;
   };
   A.reactTableFormatColorMenu = (kind, anchor) => {
-    if (!reactTableFormatOpen || !(anchor instanceof HTMLElement) || !['border', 'fill'].includes(kind)) return false;
+    if (!reactTableFormatOpen || !(anchor instanceof window.HTMLElement) || !['border', 'fill'].includes(kind)) return false;
     if (kind === 'border') {
       ui.colorMenu(anchor, { mode: 'plain', grid: true }, (value) => {
         if (typeof value === 'string') A.reactTableFormatSet('color', value);
@@ -374,7 +374,7 @@ export function installPptxApp(runtime: Window): void {
   };
   let tsCache = null, tsTick = 0;
   function textState() {
-    const now = performance.now();
+    const now = window.performance.now();
     if (now - tsTick > 30) { tsCache = (TE.active() || L.fmt.textShapes().length) ? L.fmt.state() : null; tsTick = now; }
     return tsCache;
   }
@@ -434,7 +434,7 @@ export function installPptxApp(runtime: Window): void {
     sb.append(A.sbSlide, A.sbDesign, A.sbMsg, A.sbLang, A.sbZoom);
     L.bus.on('zoom', () => { A.sbZoom.firstChild.textContent = E.zoomPct() + '%'; zr.value = E.zoomPct(); ui.refresh(); });
   }
-  A.status = (msg) => { const text = L.t(msg); if (ui.reactStatus(text, 3000)) return; if (!A.sbMsg) return; A.sbMsg.textContent = text; clearTimeout(statusTimer); statusTimer = setTimeout(() => { A.sbMsg.textContent = ''; }, 3000); };
+  A.status = (msg) => { const text = L.t(msg); if (ui.reactStatus(text, 3000)) return; if (!A.sbMsg) return; A.sbMsg.textContent = text; window.clearTimeout(statusTimer); statusTimer = window.setTimeout(() => { A.sbMsg.textContent = ''; }, 3000); };
   A.updateStatus = function () {
     if (window.__VIBE_OFFICE_DIRECT_HOST__) { L.bus.emit('pptx-status-refresh'); return; }
     if (!A.sbSlide) return;
@@ -447,6 +447,7 @@ export function installPptxApp(runtime: Window): void {
   A.updateTitle = () => { const title = `${L.file.titled(A.fileName)} - PPTX`; if (window.VO && VO.reactHost) { VO.reactDirectHost?.titleChanged?.(title); return; } document.title = title; };
 
   /* ================= views ================= */
+  let viewVersion = 0;
   A.setView = function (v) {
     if (v === A.view && v !== 'master') return;
     if (TE.active()) TE.end();
@@ -467,9 +468,20 @@ export function installPptxApp(runtime: Window): void {
     L.$('#split-notes').hidden = v === 'master';
     if (v === 'master') { E.view = 'master'; E.masterKind = 'slide'; E.buildMaster(); E.sel = []; }
     else E.view = 'normal';
-    if (v === 'sorter') { A.slideSel = new Set([E.idx]); onNextFrame(() => { L.panes.sorter.render(); L.panes.sorter.el.focus({ preventScroll: true }); }); }
-    if (v === 'notes') onNextFrame(() => L.panes.notesView.render());
-    if (v === 'preview') onNextFrame(() => L.panes.preview.render());
+    const version = ++viewVersion;
+    if (v === 'sorter' || v === 'notes' || v === 'preview') {
+      if (v === 'sorter') A.slideSel = new Set([E.idx]);
+      onNextFrame(() => {
+        if (version !== viewVersion || A.view !== v) return;
+        if (v === 'sorter') {
+          if (!L.panes.sorter.reactMounted) L.panes.sorter.render();
+          L.panes.sorter.el.focus({ preventScroll: true });
+        } else if (v === 'notes') {
+          if (!L.panes.notesView.reactMounted) L.panes.notesView.render();
+        } else L.panes.preview.render();
+      });
+    }
+    L.bus.emit('pptx-pane-visibility');
     if (v === 'normal' || v === 'master') { L.panes.left.render(); E.render(); L.panes.notes.render(); }
     A.updateToolbars();
     A.updateStatus();
@@ -489,7 +501,7 @@ export function installPptxApp(runtime: Window): void {
     ui.refresh();
   };
   A.taskOpen = () => !L.$('#taskpane').hidden;
-  A.toggleLeft = (on) => { const show = on == null ? !A.opts.leftOpen : on; A.opts.leftOpen = show; const v = A.view === 'normal' || A.view === 'master'; L.$('#leftpane').hidden = !(show && v); L.$('#split-left').hidden = !(show && v); if (show) L.panes.left.render(); E.layout(); ui.refresh(); };
+  A.toggleLeft = (on) => { const show = on == null ? !A.opts.leftOpen : on; A.opts.leftOpen = show; const v = A.view === 'normal' || A.view === 'master'; L.$('#leftpane').hidden = !(show && v); L.$('#split-left').hidden = !(show && v); if (show) L.panes.left.render(); L.bus.emit('pptx-pane-visibility'); E.layout(); ui.refresh(); };
   A.leftOpen = () => !!A.opts.leftOpen;
 
   /* ================= presentation lifecycle ================= */
@@ -513,7 +525,7 @@ export function installPptxApp(runtime: Window): void {
     const mounted = captureEngineMount(window, L);
     const pres = L.pres, before = window.VO?.changeCount(pres);
     const current = () => mounted() && L.pres === pres && window.VO?.changeCount(pres) === before;
-    const r = await ui.msg(L.t('Do you want to save the changes you made to {0}?', A.fileName), { icon: 'warn', buttons: ['&Yes', '&No', 'Cancel'] });
+    const r = await ui.msg(L.t('Do you want to save the changes you made to {0}?', A.fileName), { translated: true, icon: 'warn', buttons: ['&Yes', '&No', 'Cancel'] });
     if (!current()) return false;
     if (r === 0) return await A.save() === 'saved' && current() && !L.hist.dirty;
     if (r === 1 && window.VO) VO.discard(pres);
@@ -562,11 +574,11 @@ export function installPptxApp(runtime: Window): void {
     if (/\.txt$/i.test(file.name)) { if (!(await confirmDiscard()) || !current()) return; const text = await L.readAsText(file); if (!current()) return; const pres = M.newPresentation(Object.assign({ design: 'default', empty: true }, A.newSize())); A.loadPres(pres, file.name.replace(/\.txt$/i, '')); A.outlineToSlides(text, 0); return pres; }
     if (/\.ppt$/i.test(file.name)) { ui.msg(L.t('{0} is in the older binary PowerPoint 97–2003 format. Open it in PowerPoint, Keynote, Google Slides or LibreOffice and save it as .pptx, then open the .pptx here.', file.name), { icon: 'warn' }); return; }
     if (!(await confirmDiscard()) || !current()) return;
-    ui.busy(true, L.t('Opening {0}...', file.name));
+    ui.busy(true, L.t('Opening {0}...', file.name), { translated: true });
     try {
       const buf = await L.readAsArrayBuffer(file);
       if (!current()) return;
-      const progress = (i, n) => current() && ui.busy(true, L.t('Opening {0}... (slide {1} of {2})', file.name, i, n));
+      const progress = (i, n) => current() && ui.busy(true, L.t('Opening {0}... (slide {1} of {2})', file.name, i, n), { translated: true });
       let pres = null, password, wrong = false;
       for (;;) {
         try { pres = await L.pptx.read(buf, { progress, password }); break; } catch (e) {
@@ -577,7 +589,7 @@ export function installPptxApp(runtime: Window): void {
           wrong = e.code === 'badpassword';
           password = await ui.password(file.name, wrong);
           if (!current() || password == null) return;
-          ui.busy(true, L.t('Opening {0}...', file.name));
+          ui.busy(true, L.t('Opening {0}...', file.name), { translated: true });
         }
       }
       if (!current()) return;
@@ -634,6 +646,8 @@ export function installPptxApp(runtime: Window): void {
     if (TE.active()) TE.sync();
     if (L.panes.left.tab === 'outline') L.panes.left.commitOutline();
     const pres = L.pres, before = window.VO ? VO.changeCount(pres) : 0;
+    // Typing after serialization starts must be undoable back to the saved snapshot.
+    if (PRES_TYPE.test(type)) L.hist.breakCoalesce();
     ui.busy(true, 'Saving...');
     try {
       let blob, ext = type;
@@ -804,7 +818,7 @@ addEventListener('resize',fit);fit();show(0);`;
   L.bus.on('history', (entry) => {
     if (E.view === 'master') E.buildMaster();
     E.restoreSel(entry.sel);
-    A.slideSel = new Set([E.idx]);
+    if (!entry.sel) A.slideSel = new Set(L.pres.slides.length ? [E.idx] : []);
     L.bus.emit('slides-changed');
   });
 
@@ -842,8 +856,7 @@ addEventListener('resize',fit);fit();show(0);`;
     const copies = idxs.map((i) => M.dupSlide(L.pres.slides[i]));
     const at = Math.max(...idxs) + 1;
     M.insertSlides(L.pres, at, copies);
-    A.slideSel = new Set(copies.map((_, k) => at + k));
-    E.goto(at, { force: true });
+    E.goto(at, { force: true, slideSelection: copies.map((_, k) => at + k) });
     L.bus.emit('slides-changed');
   };
   A.deleteSlides = function () {
@@ -875,7 +888,8 @@ addEventListener('resize',fit);fit();show(0);`;
     L.preserve.joinSection(pres, rest, t, moving);
     pres.slides = next;
     A.slideSel = new Set(moving.map((s) => next.indexOf(s)));
-    E.idx = next.indexOf(moving[0]);
+    const current = before[E.idx];
+    E.idx = next.indexOf(moving.includes(current) ? current : moving[0]);
     E.render();
     L.bus.emit('slides-changed');
   };
@@ -1156,24 +1170,27 @@ addEventListener('resize',fit);fit();show(0);`;
     const s = E.slide();
     if (!s) return;
     if (window.__VIBE_OFFICE_DIRECT_HOST__ && window.VO?.reactDirectHost) {
-      A.reactSpeakerNotesState = { slide: E.idx + 1, target: s };
+      A.reactSpeakerNotesState = { slide: E.idx + 1, target: s, presentation: L.pres, original: s.notes || '' };
       L.bus.emit('pptx-speaker-notes-dialog');
       return;
     }
     const ta = h('textarea', { id: 'sn-text', rows: 10, style: 'width:100%' });
     ta.value = s.notes || '';
-    ui.dialog({ title: 'Speaker Notes', body: h('div', { class: 'col' }, h('label', { for: 'sn-text', text: L.t('Slide {0}:', E.idx + 1) }), ta), width: 420, buttons: [{ label: 'Close', primary: true, onClick: () => { if (ta.value !== (s.notes || '')) { L.hist.push(L.N('Notes')); s.notes = ta.value; L.panes.notes.render(); } } }] });
+    ui.dialog({ title: 'Speaker Notes', body: h('div', { class: 'col' }, h('label', { for: 'sn-text', text: L.t('Slide {0}:', E.idx + 1) }), ta), width: 420, buttons: [{ label: 'Close', primary: true, onClick: () => { if (L.panes.notes.commit(s, ta.value)) { L.panes.notes.render(); if (A.view === 'notes') L.panes.notesView.render(); } } }] });
   };
   A.reactSpeakerNotesCatalog = () => A.reactSpeakerNotesState ? { slide: A.reactSpeakerNotesState.slide, notes: A.reactSpeakerNotesState.target.notes || '' } : null;
   A.reactSpeakerNotesAction = (action, notes) => {
     const state = A.reactSpeakerNotesState;
     if (!state) return;
     A.reactSpeakerNotesState = null;
-    if (action === 'save' && typeof notes === 'string' && notes !== (state.target.notes || '')) {
-      L.hist.push(L.N('Notes'));
-      state.target.notes = notes;
-      L.panes.notes.render();
-    }
+    if (action !== 'save' || typeof notes !== 'string' || notes === state.original) return;
+    // Undo can replace a slide while retaining its id and position. Never add
+    // a history entry for a detached target or overwrite a newer notes edit.
+    if (L.pres !== state.presentation || E.slide() !== state.target ||
+        (state.target.notes || '') !== state.original) return;
+    if (!L.panes.notes.commit(state.target, notes)) return;
+    L.panes.notes.render();
+    if (A.view === 'notes') L.panes.notesView.render();
   };
   A.outlineToSlides = function (text, at) {
     const lines = String(text).replace(/\r/g, '').split('\n');
@@ -1926,7 +1943,7 @@ addEventListener('resize',fit);fit();show(0);`;
       pendingClip = c;
       let copied = false; try { copied = document.execCommand('copy'); } catch (e) { /* browser may disallow clipboard access */ }
       pendingClip = null;
-      if (!copied && c.text && navigator.clipboard?.writeText) navigator.clipboard.writeText(c.text).catch(() => {});
+      if (!copied && c.text) void writeClipboardText(window, c.text);
     }
   };
   A.paste = function () { if (A.clip) A.pasteItem(A.clip); };
@@ -1941,8 +1958,7 @@ addEventListener('resize',fit);fit();show(0);`;
       L.hist.push('Paste Slides');
       const added = c.slides.map((s) => { const d = M.dupSlide(s); if (!L.pres.designs[d.design]) L.pres.designs[d.design] = L.clone(c.designs[s.design]); return d; });
       M.insertSlides(L.pres, at, added);
-      A.slideSel = new Set(added.map((_, k) => at + k));
-      E.goto(at, { force: true });
+      E.goto(at, { force: true, slideSelection: added.map((_, k) => at + k) });
       L.bus.emit('slides-changed');
       return;
     }
@@ -2005,13 +2021,34 @@ addEventListener('resize',fit);fit();show(0);`;
   };
   let pendingClip = null, pendingClipTimer = 0, removePendingClipCleanup = () => {};
   function clearPendingClipTimer() {
-    clearTimeout(pendingClipTimer);
+    window.clearTimeout(pendingClipTimer);
     pendingClipTimer = 0;
     const remove = removePendingClipCleanup;
     removePendingClipCleanup = () => {};
     remove();
   }
+  function cancelDeferredClipboard() {
+    // A prepared native copy payload is not a pending keyboard shortcut.
+    if (typeof pendingClip !== 'string') return;
+    pendingClip = null;
+    clearPendingClipTimer();
+  }
   function inNativeText(t) { return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable); }
+  // The native clipboard event normally cancels the keyboard fallback. If it
+  // never arrives, a delayed cut must not act on a newly selected target.
+  function captureClipboardTarget() {
+    const pres = L.pres, slide = E.slide(), index = E.idx, view = A.view, area = A.focusArea;
+    const shapes = [...E.sel], slides = new Set(A.slideSel), clip = A.clip;
+    const focus = document.activeElement;
+    const changes = window.VO?.changeCount(pres);
+    return () => L.pres === pres && E.idx === index && E.slide() === slide &&
+      A.view === view && A.focusArea === area && A.clip === clip &&
+      window.VO?.changeCount(pres) === changes &&
+      shapes.length === E.sel.length && shapes.every((id, i) => E.sel[i] === id) &&
+      slides.size === A.slideSel.size && [...slides].every(i => A.slideSel.has(i)) &&
+      document.activeElement === focus && !inNativeText(focus) &&
+      !L.show.active && !TE.active() && !ui.dialogOpen();
+  }
   function onClipEvent(e, op) {
     const prepared = typeof pendingClip === 'object' ? pendingClip : null;
     clearPendingClipTimer();
@@ -2109,15 +2146,19 @@ addEventListener('resize',fit);fit();show(0);`;
     if (k === 'Ctrl+C' || k === 'Ctrl+X' || k === 'Ctrl+V' || k === 'Ctrl+Insert' || k === 'Shift+Delete' || k === 'Shift+Insert') {
       const op = /C$|Insert$/.test(k) && !/Shift\+Insert/.test(k) ? 'copy' : /X$|Shift\+Delete/.test(k) ? 'cut' : 'paste';
       clearPendingClipTimer();
+      const stillCurrent = captureClipboardTarget();
       pendingClip = op;
-      pendingClipTimer = setTimeout(() => {
+      pendingClipTimer = window.setTimeout(() => {
         pendingClipTimer = 0;
         const remove = removePendingClipCleanup;
         removePendingClipCleanup = () => {};
         remove();
-        if (pendingClip === op) { pendingClip = null; if (op === 'paste') A.paste(); else A.cmdClipboard(op); }
+        if (pendingClip !== op) return;
+        pendingClip = null;
+        if (!stillCurrent()) return;
+        if (op === 'paste') A.paste(); else A.cmdClipboard(op);
       }, 60);
-      removePendingClipCleanup = L.addMountCleanup(() => { clearTimeout(pendingClipTimer); pendingClipTimer = 0; pendingClip = null; removePendingClipCleanup = () => {}; });
+      removePendingClipCleanup = L.addMountCleanup(() => { window.clearTimeout(pendingClipTimer); pendingClipTimer = 0; pendingClip = null; removePendingClipCleanup = () => {}; });
       return;
     }
     if (cmd) { e.preventDefault(); ui.exec(cmd); return; }
@@ -2142,11 +2183,11 @@ addEventListener('resize',fit);fit();show(0);`;
         const d = A.view === 'sorter' && (e.key === 'ArrowUp' || e.key === 'ArrowDown') ? step * cols : step;
         const i = L.clamp(E.idx + d, 0, n - 1);
         if (e.shiftKey) A.slideSel.add(i); else A.slideSel = new Set([i]);
-        if (A.view === 'sorter') { E.idx = i; L.panes.sorter.mark(); const el = L.$(`.so-it[data-i="${i}"]`); if (el) el.scrollIntoView({ block: 'nearest' }); }
+        if (A.view === 'sorter') { if (i !== E.idx) cancelDeferredClipboard(); E.idx = i; L.panes.sorter.mark(); const el = L.$(`.so-it[data-i="${i}"]`); if (el) el.scrollIntoView({ block: 'nearest' }); }
         else E.goto(i);
         return;
       }
-      if (k === 'Home' || k === 'End') { e.preventDefault(); const i = k === 'Home' ? 0 : n - 1; A.slideSel = new Set([i]); if (A.view === 'sorter') { E.idx = i; L.panes.sorter.mark(); } else E.goto(i); return; }
+      if (k === 'Home' || k === 'End') { e.preventDefault(); const i = k === 'Home' ? 0 : n - 1; A.slideSel = new Set([i]); if (A.view === 'sorter') { if (i !== E.idx) cancelDeferredClipboard(); E.idx = i; L.panes.sorter.mark(); } else E.goto(i); return; }
       return;
     }
     if (A.view !== 'normal' && A.view !== 'master') return;
@@ -2454,8 +2495,15 @@ addEventListener('resize',fit);fit();show(0);`;
 
   /* ================= wiring ================= */
   function wire() {
-    L.bus.on('slide-changed', () => {
-      A.slideSel = A.view === 'sorter' ? A.slideSel : new Set([E.idx]);
+    // Sorter selection bypasses E.goto. Even a round trip to the same slide
+    // invalidates a shortcut waiting for its native clipboard event.
+    L.bus.on('pptx-sorter-mark', cancelDeferredClipboard);
+    L.bus.on('slide-changed-silent', cancelDeferredClipboard);
+    L.bus.on('slide-changed', (change) => {
+      cancelDeferredClipboard();
+      if (change?.slideSelection) {
+        A.slideSel = new Set(change.slideSelection.filter(i => i >= 0 && i < L.pres.slides.length));
+      } else if (A.view !== 'sorter') A.slideSel = new Set([E.idx]);
       L.panes.left.markCurrent();
       L.panes.notes.render();
       if (A.view === 'notes') L.panes.notesView.render();
@@ -2465,14 +2513,29 @@ addEventListener('resize',fit);fit();show(0);`;
       ui.refresh();
     });
     L.bus.on('slide-changed-silent', () => { L.panes.notes.render(); A.updateStatus(); L.panes.task.refresh('slide'); });
-    let thumbTimer = 0, thumbIndex = 0;
+    let thumbTimer = 0;
+    const pendingThumbs = new Set();
     const thumbSoon = (i) => {
-      thumbIndex = i;
-      clearTimeout(thumbTimer);
-      thumbTimer = setTimeout(() => { thumbTimer = 0; L.panes.left.refreshThumb(thumbIndex); if (A.view === 'sorter') L.panes.sorter.render(); }, 350);
+      pendingThumbs.add(L.pres.slides[i]);
+      window.clearTimeout(thumbTimer);
+      thumbTimer = window.setTimeout(() => {
+        thumbTimer = 0;
+        const pending = [...pendingThumbs];
+        pendingThumbs.clear();
+        for (const slide of pending) {
+          const index = L.pres.slides.indexOf(slide);
+          if (index >= 0) L.panes.left.refreshThumb(index);
+        }
+        if (A.view === 'sorter') L.panes.sorter.render();
+      }, 350);
     };
-    L.addMountCleanup(() => { clearTimeout(thumbTimer); thumbTimer = 0; });
-    L.bus.on('slide-modified', (i) => { if (E.view === 'master') { L.panes.left.render(); return; } thumbSoon(i); if (window.VO) VO.changed(L.pres); if (L.panes.left.tab === 'outline' && !TE.active()) L.panes.left.render(); });
+    L.addMountCleanup(() => { window.clearTimeout(thumbTimer); thumbTimer = 0; pendingThumbs.clear(); });
+    L.bus.on('slide-modified', (i, options) => {
+      if (!options?.previewOnly) window.VO?.changed?.(L.pres);
+      if (E.view === 'master') { L.panes.left.render(); return; }
+      thumbSoon(i);
+      if (L.panes.left.tab === 'outline' && !TE.active()) L.panes.left.render();
+    });
     L.bus.on('slides-changed', (o) => {
       if (E.idx >= L.pres.slides.length) E.idx = Math.max(0, L.pres.slides.length - 1);
       if (!(o && o.keepOutline)) L.panes.left.render();
@@ -2491,10 +2554,10 @@ addEventListener('resize',fit);fit();show(0);`;
     if (!(window.VO && VO.reactDirectHost)) L.addMountListener(window, 'beforeunload', A.reactBeforeUnload);
     let resizeTimer = 0;
     A.reactResize = () => {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => { resizeTimer = 0; if (A.view === 'sorter') L.panes.sorter.render(); if (A.view === 'notes') L.panes.notesView.render(); if (A.view === 'preview') L.panes.preview.render(); L.panes.left.render(); }, 250);
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => { resizeTimer = 0; if (A.view === 'sorter') L.panes.sorter.render(); if (A.view === 'notes') L.panes.notesView.render(); if (A.view === 'preview') L.panes.preview.render(); L.panes.left.render(); }, 250);
     };
-    L.addMountCleanup(() => { clearTimeout(resizeTimer); resizeTimer = 0; });
+    L.addMountCleanup(() => { window.clearTimeout(resizeTimer); resizeTimer = 0; });
     if (!(window.VO && VO.reactDirectHost)) L.addMountListener(window, 'resize', A.reactResize);
     A.outlineDirty = () => {};
   }
@@ -2502,7 +2565,7 @@ addEventListener('resize',fit);fit();show(0);`;
   /* ================= init ================= */
   A.init = async function () {
     L.addMountCleanup(() => {
-      clearTimeout(statusTimer);
+      window.clearTimeout(statusTimer);
       statusTimer = 0;
       A.clip = null;
       A.clipHistory.length = 0;
@@ -2553,7 +2616,7 @@ addEventListener('resize',fit);fit();show(0);`;
     if (narrow) { A.opts.taskOpen = false; if (window.innerWidth < 640) A.opts.leftOpen = false; }
     L.$('#taskpane').hidden = !A.opts.taskOpen;
     A.reactSplitterEvents = setupSplitters();
-    if (reactHost && reactHost.root) reactHost.root.dispatchEvent(new CustomEvent('vibeoffice-pptx-splitters-ready', { bubbles: true }));
+    if (reactHost && reactHost.root) reactHost.root.dispatchEvent(new window.CustomEvent('vibeoffice-pptx-splitters-ready', { bubbles: true }));
     setupDrop();
     wire();
     if (launch && launch.n) A.untitled = launch.n;   // the desktop app's number for it

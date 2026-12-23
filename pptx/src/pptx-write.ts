@@ -1031,7 +1031,7 @@ export function installPptxWriter(runtime: Window): void {
         };
         if (hf.dt && !has('dt')) tree += foot('dt', hf.dtAuto !== false ? { t: L.fmtDate(new Date(), hf.dtFmt || 'datetime1'), fld: hf.dtFmt || 'datetime1' } : { t: hf.dtText || '' }, 'Date Placeholder');
         if (hf.ftr && hf.ftrText && !has('ftr')) tree += foot('ftr', { t: hf.ftrText }, 'Footer Placeholder');
-        if (hf.num && !has('sldNum')) tree += foot('sldNum', { t: String(i + (pres.firstNum || 1)), fld: 'slidenum' }, 'Slide Number Placeholder');
+        if (hf.num && !has('sldNum')) tree += foot('sldNum', { t: String(i + (pres.firstNum ?? 1)), fld: 'slidenum' }, 'Slide Number Placeholder');
       }
       const timing = L.preserve.timing(s, ctx, () => timingXML(s, ctx));
       const transition = L.properties.transition(s, ctx, transitionXML(s.trans));

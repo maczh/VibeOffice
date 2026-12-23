@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import './find-dialog.css';
 import { useExcelxRuntime } from './editor-host';
 
@@ -6,7 +6,7 @@ type SearchState = { what: string; with: string; within: 'sheet' | 'workbook'; b
 type Result = { index: number; book: string; sheet: string; name: string; cell: string; value: string; formula: string };
 type Catalog = { mode: number; state: SearchState; results: Result[]; status: string };
 type Action = (action: string, key?: string, value?: string | number | boolean) => boolean;
-type Runtime = { dlg?: { reactFindCatalog?(): Catalog | null; reactFindAction?: Action }; bus?: { on(event: string, listener: () => void): () => void }; t?(message: string, ...args: unknown[]): string };
+type Runtime = { grid?: { focus(): void }; dlg?: { reactFindCatalog?(): Catalog | null; reactFindAction?: Action }; bus?: { on(event: string, listener: () => void): () => void }; t?(message: string, ...args: unknown[]): string };
 /** Modeless React Find/Replace window; workbook matching and replacement remain in Excelx operations. */
 export function ExcelxFindDialog() {
   const runtime = useExcelxRuntime<Runtime>();
@@ -21,8 +21,19 @@ export function ExcelxFindDialog() {
       setCatalog(next);
     };
     const off = runtime?.bus?.on('excelx-find-dialog', refresh);
-    return () => { off?.(); if (runtime?.dlg?.reactFindCatalog?.()) runtime?.dlg?.reactFindAction?.('close'); };
-  }, []);
+    const offBook = runtime?.bus?.on('book', () => runtime.dlg?.reactFindAction?.('book'));
+    return () => { offBook?.(); off?.(); if (runtime?.dlg?.reactFindCatalog?.()) runtime.dlg.reactFindAction?.('close'); };
+  }, [runtime]);
+  const query = useRef<HTMLInputElement>(null);
+  const returnToGrid = useRef(false);
+  const open = !!catalog;
+  useLayoutEffect(() => {
+    if (open) query.current?.select();
+    else if (returnToGrid.current) {
+      returnToGrid.current = false;
+      runtime?.grid?.focus();
+    }
+  }, [open, runtime]);
   if (!catalog) return null;
   const t = (message: string, ...args: unknown[]) => runtime?.t?.(message, ...args) || message;
   const action = runtime?.dlg?.reactFindAction;
@@ -31,7 +42,22 @@ export function ExcelxFindDialog() {
   const labels = [t('Fi&nd').replace('&', ''), t('Re&place').replace('&', '')];
   const tabId = (index: number) => `${id}-find-tab-${index}`;
   const panelId = `${id}-find-panel`;
-  return <section className="dlg excelx-find-dialog" role="dialog" aria-label={t('Find and Replace')}>
+  const findOnEnter = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.defaultPrevented) return;
+    if (event.shiftKey && event.currentTarget !== query.current) return;
+    event.preventDefault(); event.stopPropagation();
+    action?.(event.shiftKey ? 'previous' : 'next');
+  };
+  const close = () => {
+    returnToGrid.current = true;
+    if (!action?.('close')) returnToGrid.current = false;
+  };
+  return <section className="dlg excelx-find-dialog" role="dialog" aria-label={t('Find and Replace')} onKeyDown={(event) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault(); event.stopPropagation(); close();
+    }
+  }}>
     <div className="dlg-ttl">{t('Find and Replace')}</div>
     <div className="dlg-body">
       <div className="excelx-find-dialog__tabs" role="tablist" aria-label={t('Find and Replace')}>
@@ -47,8 +73,8 @@ export function ExcelxFindDialog() {
         }}>{label}</button>)}
       </div>
       <div id={panelId} aria-labelledby={tabId(catalog.mode)} role="tabpanel" className="excelx-find-dialog__form">
-        <label>{mnemonic('Fi&nd what:')}<input autoFocus value={catalog.state.what} onChange={(event) => set('what', event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); action?.(event.shiftKey ? 'previous' : 'next'); } }} /></label>
-        {catalog.mode === 1 && <label>{mnemonic('R&eplace with:')}<input value={catalog.state.with} onChange={(event) => set('with', event.currentTarget.value)} /></label>}
+        <label>{mnemonic('Fi&nd what:')}<input ref={query} value={catalog.state.what} onChange={(event) => set('what', event.currentTarget.value)} onKeyDown={findOnEnter} /></label>
+        {catalog.mode === 1 && <label>{mnemonic('R&eplace with:')}<input onKeyDown={findOnEnter} value={catalog.state.with} onChange={(event) => set('with', event.currentTarget.value)} /></label>}
         <button type="button" aria-expanded={catalog.state.more} onClick={() => set('more', !catalog.state.more)}>{t(catalog.state.more ? 'Options <<' : 'Op&tions >>').replace('&', '')}</button>
         {catalog.state.more && <div className="excelx-find-dialog__options">
           <label>{mnemonic('Wit&hin:')}<select value={catalog.state.within} onChange={(event) => set('within', event.currentTarget.value)}><option value="sheet">{t('Sheet')}</option><option value="workbook">{t('Workbook')}</option></select></label>
@@ -65,7 +91,7 @@ export function ExcelxFindDialog() {
       {catalog.mode === 1 && <><button type="button" onClick={() => action?.('replaceAll')}>{mnemonic('Replace &All')}</button><button type="button" onClick={() => action?.('replace')}>{mnemonic('&Replace')}</button></>}
       <button type="button" onClick={() => action?.('all')}>{mnemonic('F&ind All')}</button>
       <button type="button" className="primary" onClick={() => action?.('next')}>{mnemonic('&Find Next')}</button>
-      <button type="button" onClick={() => action?.('close')}>{t('Close')}</button>
+      <button type="button" onClick={close}>{t('Close')}</button>
     </div>
   </section>;
 }

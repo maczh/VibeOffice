@@ -76,6 +76,30 @@ test('an external React host wires its remote provider into direct editor Open a
       L.ui.busy(true)`);
     await page.evaluate(`(() => {
       const engine = window.L;
+      const fonts = VO.localFonts, key = 'vibeoffice.localFonts';
+      const descriptor = Object.getOwnPropertyDescriptor(window, 'queryLocalFonts');
+      let resolveFonts, notices = 0, calls = 0;
+      Object.defineProperty(window, 'queryLocalFonts', {configurable:true, value:() => {
+        calls++;
+        return calls === 1 ? new Promise(resolve => { resolveFonts = resolve; }) : [];
+      }});
+      fonts.subscribe(() => notices++);
+      const pendingFonts = fonts.load();
+      window.finishLateFonts = async () => {
+        try {
+          localStorage.setItem(key, '["New owner"]');
+          resolveFonts([{family:'Late family'}]);
+          await pendingFonts;
+          const afterLoad = localStorage.getItem(key);
+          fonts.forget();
+          await fonts.load();
+          return [afterLoad, localStorage.getItem(key), notices, calls];
+        } finally {
+          localStorage.removeItem(key);
+          if (descriptor) Object.defineProperty(window,'queryLocalFonts',descriptor); else delete window.queryLocalFonts;
+          delete window.finishLateFonts;
+        }
+      };
       const original = {pick: engine.pickFiles, add: engine.media.add, read: engine.readAsArrayBuffer};
       let release, writes = 0;
       engine.pickFiles = async () => [new File(['late'], 'late.png', {type:'image/png'})];
@@ -97,6 +121,7 @@ test('an external React host wires its remote provider into direct editor Open a
     })()`);
     const serviceTeardown = await page.evaluate(`new Promise((resolve)=>{const engine=window.L,active={toolbar:engine.ui.toolbar,button:engine.ui.button,combo:engine.ui.combo,openMenu:engine.ui.openMenu},selector=document.querySelector('select[aria-label="VibeOffice editors"]');selector.value='none';selector.dispatchEvent(new Event('change',{bubbles:true}));const end=Date.now()+2500;const poll=()=>{if(!document.querySelector('.vibe-editor'))resolve({toolbar:engine.ui.toolbar!==active.toolbar,button:engine.ui.button!==active.button,combo:engine.ui.combo!==active.combo,openMenu:engine.ui.openMenu!==active.openMenu});else if(Date.now()>end)resolve(false);else setTimeout(poll,10)};poll()})`);
     assert.deepEqual(serviceTeardown, { toolbar: true, button: true, combo: true, openMenu: true }, 'unmount restores the engine namespace shared UI methods before another editor package mounts');
+    assert.deepEqual(await page.evaluate('finishLateFonts()'), ['["New owner"]','["New owner"]',0,1], 'disposed font requests and retained methods cannot affect the new owner');
     assert.deepEqual(await page.evaluate('finishLatePicture()'), {result:null, writes:0, released:true}, 'a picture read completed after unmount cannot add media or retain Fill Effects');
     assert.equal(await page.evaluate(`oldEngine.ribbonUI?.select !== oldRibbon && oldEngine.ui.colorMenu !== oldColor`), true, 'the cached namespace releases Ribbon and color methods');
     assert.deepEqual(await page.evaluate(`(() => {

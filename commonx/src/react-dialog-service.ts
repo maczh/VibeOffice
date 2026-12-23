@@ -40,7 +40,8 @@ export function installReactDialogService(runtime: Window): void | (() => void) 
     const escapeIndex = plain.some((label) => /cancel/i.test(label)) ? plain.findIndex((label) => /cancel/i.test(label)) : plain.findIndex((label) => /^no$/i.test(label));
     runtime.dispatchEvent(new CustomEventConstructor('vo-message', { detail: { icon } }));
     return request<number | null>('vibeoffice-react-message', {
-      title: o.title || L.APP, text: String(L.t ? L.t(text) : text), icon,
+      // A formatted message can contain user data that must not be branded again.
+      title: o.title || L.APP, text: String(o.translated || !L.t ? text : L.t(text)), icon,
       iconSvg: icons[icon] || icons.info, buttons, defaultButton: o.def || 0, escapeIndex, width: o.width || 380,
     }, null);
   };

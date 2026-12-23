@@ -6,6 +6,7 @@
 :root, [data-look="classic"] {
   color-scheme: light;
   --theme-color: #2a64c8;   /* the browser's own bar (meta theme-color) */
+  --start-wordx: #2a64c8; --start-excelx: #1f8a4c; --start-pptx: #e0682d;
   --tray-radius: 3px; --ctl-radius: 2px;   /* toolbars and panels; buttons and fields */
   --ui-font: Tahoma, "Segoe UI", Verdana, Geneva, "DejaVu Sans", var(--ui-cjk, sans-serif);
   --ui-size: 11px;
@@ -80,6 +81,7 @@
    Values first; then the few shape rules a colour cannot express, all scoped to Paper. */
 [data-look="paper"], [data-look="paper2016"] {
   --theme-color: #FAF8F4;
+  --start-wordx: #2a64c8; --start-excelx: #1f8a4c; --start-pptx: #e0682d;
   --tray-radius: 10px; --ctl-radius: 6px;
   --ui-font: system-ui, "Segoe UI", "Helvetica Neue", Ubuntu, Cantarell, "DejaVu Sans", var(--ui-cjk, sans-serif);
   --ui-size: 12px;

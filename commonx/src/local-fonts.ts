@@ -14,7 +14,8 @@ export function createLocalFonts(view: FontWindow, settings: FontSettings) {
   let revision = 0;
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach(listener => listener());
-  settings.on(changed => {
+  let disposed = false;
+  const unsubscribe = settings.on(changed => {
     if (changed !== key && changed !== null) return;
     revision++;
     families = undefined;
@@ -31,15 +32,26 @@ export function createLocalFonts(view: FontWindow, settings: FontSettings) {
   }
   return {
     list,
-    supported: () => typeof view.queryLocalFonts === 'function',
+    supported: () => !disposed && typeof view.queryLocalFonts === 'function',
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      revision++;
+      unsubscribe();
+      listeners.clear();
+      families = [];
+    },
     subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+      if (!disposed) listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
     async load(signal?: AbortSignal) {
+      if (disposed || !view.queryLocalFonts || signal?.aborted) return list().length;
       const request = ++revision;
-      if (!view.queryLocalFonts || signal?.aborted) return list().length;
-      const fonts = await view.queryLocalFonts();
+      const fonts = await view.queryLocalFonts().catch(error => {
+        if (signal?.aborted || request !== revision) return [];
+        throw error;
+      });
       if (signal?.aborted || request !== revision) return list().length;
       families = [...new Set(fonts.map(font => font.family))].sort((a,b) => a.localeCompare(b));
       settings.set(key, JSON.stringify(families));
@@ -47,6 +59,7 @@ export function createLocalFonts(view: FontWindow, settings: FontSettings) {
       return families.length;
     },
     forget() {
+      if (disposed) return;
       revision++;
       families = [];
       settings.remove(key);

@@ -1,5 +1,9 @@
 # 20: Web-wide legacy brand name cleanup
 
+- File progress: the bridge and overlay both translated a previously formatted filename. The overlay now translates raw messages once and accepts preformatted text for editor open, Excelx save and PPTX slide progress/import. Chromium's shared busy API probe previously displayed “Opening Quarterly Excelx - Wordx and PPTX.docx...” and now preserves the supplied name in all three editors. Suite passed after replacing a fixed-frame modal test race with a bounded wait for a fresh input. Host, Excelx 92/92, typecheck and production builds passed.
+
+- Save prompts: `commonx/src/react-dialog-service.ts` no longer translates an explicitly preformatted body twice. Before the change, Wordx displayed “Quarterly Excelx - Wordx and PPTX.docx” for the literal user filename “Quarterly Ledger - Quire and Lectern.docx”. `tests/ui/react-suite.test.mjs` retains these words intentionally as user input; all three editor prompts now show the exact filename and Cancel retains dirty state. Production Suite/host 2/2, Excelx 92/92, workspace 52/52, typecheck, builds and diff check passed.
+
 **What to build:** Remove product-brand uses of Quire, Ledger, and Lectern from the web source, package metadata, routes, storage namespaces, clipboard protocols, user-facing strings, documentation, tests, and generated assets; use Wordx, Excelx, and PPTX consistently.
 
 **Blocked by:** 17: Wordx full module migration and naming; 18: Excelx full module migration and naming; 19: PPTX full module migration and naming.

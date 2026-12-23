@@ -11,8 +11,8 @@ export function installPptxDialogs(runtime: Window): void {
   const E = () => L.ed;
   function onMountTimeout(callback, delay = 0) {
     let removeCleanup = () => {};
-    const timer = setTimeout(() => { removeCleanup(); callback(); }, delay);
-    removeCleanup = typeof L.addMountCleanup === 'function' ? L.addMountCleanup(() => clearTimeout(timer)) : () => {};
+    const timer = window.setTimeout(() => { removeCleanup(); callback(); }, delay);
+    removeCleanup = typeof L.addMountCleanup === 'function' ? L.addMountCleanup(() => window.clearTimeout(timer)) : () => {};
   }
   let reactSaveAs = null;
   let reactSaveAsCallback = null;
@@ -184,10 +184,11 @@ export function installPptxDialogs(runtime: Window): void {
   D.reactSetupShowCatalog = () => reactSetupShow;
   D.reactSetupShowResolveColor = (color) => L.model.resolveColor(color, design());
   D.reactSetupShowOpenPenColor = (anchor) => {
-    if (!reactSetupShow || !(anchor instanceof HTMLElement)) return false;
+    if (!reactSetupShow || !(anchor instanceof window.HTMLElement)) return false;
+    const target = reactSetupShow;
     ui.colorMenu(anchor, { mode: 'plain', grid: true }, (value) => {
-      if (typeof value !== 'string') return;
-      reactSetupShow.penColor = value;
+      if (reactSetupShow !== target || typeof value !== 'string') return;
+      target.penColor = value;
       L.bus.emit('pptx-setup-show-dialog');
     });
     return true;
@@ -223,10 +224,12 @@ export function installPptxDialogs(runtime: Window): void {
   };
   D.reactFontCatalog = () => reactFont;
   D.reactFontOpenColor = (anchor) => {
-    if (!reactFont || !(anchor instanceof HTMLElement)) return false;
+    if (!reactFont || !(anchor instanceof window.HTMLElement)) return false;
+    const target = reactFont;
     ui.colorMenu(anchor, { mode: 'plain', grid: true, automatic: true }, (value) => {
-      if (value && value.auto) reactFont.color = null;
-      else if (typeof value === 'string') reactFont.color = value;
+      if (reactFont !== target) return;
+      if (value && value.auto) target.color = null;
+      else if (typeof value === 'string') target.color = value;
       else return;
       L.bus.emit('pptx-font-dialog');
     });
@@ -244,10 +247,12 @@ export function installPptxDialogs(runtime: Window): void {
   };
   D.reactBulletsCatalog = () => reactBullets;
   D.reactBulletsOpenColor = (anchor) => {
-    if (!reactBullets || !(anchor instanceof HTMLElement)) return false;
+    if (!reactBullets || !(anchor instanceof window.HTMLElement)) return false;
+    const target = reactBullets;
     ui.colorMenu(anchor, { mode: 'plain', grid: true, automatic: true }, (value) => {
-      if (value && value.auto) reactBullets.color = null;
-      else if (typeof value === 'string') reactBullets.color = value;
+      if (reactBullets !== target) return;
+      if (value && value.auto) target.color = null;
+      else if (typeof value === 'string') target.color = value;
       else return;
       L.bus.emit('pptx-bullets-dialog');
     });
@@ -960,13 +965,13 @@ export function installPptxDialogs(runtime: Window): void {
     let cur = M.SLIDE_SIZES.find((s) => Math.abs(s.w - p.W) < 0.6 && Math.abs(s.h - p.H) < 0.6 && s.key !== 'letter' && s.key !== 'overhead') || M.SLIDE_SIZES[M.SLIDE_SIZES.length - 1];
     if (window.__VIBE_OFFICE_DIRECT_HOST__) {
       const defaultSize = L.app.opts.slideSize || M.DEFAULT_SIZE;
-      reactPageSetup = { sizes: M.SLIDE_SIZES.map((size) => ({ key: size.key, name: size.name, width: IN(size.w), height: IN(size.h) })), preset: cur.key, width: IN(p.W), height: IN(p.H), firstNum: p.firstNum || 1, portrait: p.H > p.W, asDefault: !!(defaultSize && Math.abs(defaultSize.w - p.W) < 0.6 && Math.abs(defaultSize.h - p.H) < 0.6) };
+      reactPageSetup = { sizes: M.SLIDE_SIZES.map((size) => ({ key: size.key, name: size.name, width: IN(size.w), height: IN(size.h) })), preset: cur.key, width: IN(p.W), height: IN(p.H), firstNum: p.firstNum ?? 1, portrait: p.H > p.W, asDefault: !!(defaultSize && Math.abs(defaultSize.w - p.W) < 0.6 && Math.abs(defaultSize.h - p.H) < 0.6) };
       L.bus.emit('pptx-page-setup-dialog');
       return;
     }
     const w = ui.spin({ value: IN(p.W), min: 1, max: 56, step: 0.1, unit: '"' }), hh = ui.spin({ value: IN(p.H), min: 1, max: 56, step: 0.1, unit: '"' });
     const sel = ui.select(M.SLIDE_SIZES.map((s) => [s.key, s.name]), cur.key, (k) => { const s = M.SLIDE_SIZES.find((x) => x.key === k); if (k !== 'custom') { w.set(IN(s.w)); hh.set(IN(s.h)); } });
-    const first = ui.spin({ value: p.firstNum || 1, min: 0, max: 9999, step: 1, dec: 0 });
+    const first = ui.spin({ value: p.firstNum ?? 1, min: 0, max: 9999, step: 1, dec: 0 });
     let portrait = p.H > p.W;
     const dflt = L.app.opts.slideSize || M.DEFAULT_SIZE;
     const asDefault = ui.check('&Use for new presentations', !!(dflt && Math.abs(dflt.w - p.W) < 0.6 && Math.abs(dflt.h - p.H) < 0.6));
@@ -1821,7 +1826,7 @@ export function installPptxDialogs(runtime: Window): void {
   D.slideFinder = async function () {
     const files = await L.pickFiles('.pptx,.ppsx,.potx,.pptm');
     if (!files[0]) return;
-    ui.busy(true, L.t('Opening {0}...', files[0].name));
+    ui.busy(true, L.t('Opening {0}...', files[0].name), { translated: true });
     let src;
     try { src = await L.pptx.read(await L.readAsArrayBuffer(files[0])); } catch (e) { ui.busy(false); ui.msg(L.t('{0} could not be opened: {1}', files[0].name, e.message), { icon: 'error' }); return; }
     ui.busy(false);

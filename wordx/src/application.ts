@@ -896,17 +896,17 @@ export function installWordxApplication(runtime: Window): void {
     ui.refresh();
     E.refocus();
   };
-  function closeTarget() {
+  A.captureDocumentTarget = function () {
     const mounted = captureEngineMount(window, L);
     const target = doc(), version = windowVersion, seq = D.hist.seq;
-    // A decision belongs to this activation, even if the user switches away and back.
+    // Async commands belong to one activation, even if switching back restores the same selection.
     return () => mounted() && windowVersion === version && doc() === target && D.hist.seq === seq;
-  }
+  };
   async function confirmDiscard() {
     const target = doc();
     if (!target?.dirty) return true;
-    const current = closeTarget();
-    const r = await ui.msg(L.t('Do you want to save the changes to {0}?', A.fileName), { icon: 'warn', buttons: ['&Yes', '&No', 'Cancel'] });
+    const current = A.captureDocumentTarget();
+    const r = await ui.msg(L.t('Do you want to save the changes to {0}?', A.fileName), { translated: true, icon: 'warn', buttons: ['&Yes', '&No', 'Cancel'] });
     if (!current()) return false;
     if (r === 0) return await A.save() === 'saved' && current() && !target.dirty;
     if (r === 1 && window.VO) VO.discard(target);
@@ -944,7 +944,7 @@ export function installWordxApplication(runtime: Window): void {
   };
   /** close the current document (asking to save); false when the user cancels */
   A.closeDocument = async function () {
-    const current = closeTarget();
+    const current = A.captureDocumentTarget();
     if (!(await confirmDiscard()) || !current()) return false;
     if (window.VO && VO.oneDocument) { VO.exit(); return true; }   // its window closes
     if (A.docs.length <= 1) { A.docs = []; A.cur = -1; A.untitled++; A.loadDoc(blank(), 'Document' + A.untitled); return true; }
@@ -967,7 +967,7 @@ export function installWordxApplication(runtime: Window): void {
     const original = doc();
     const reuse = pristine();
     const name = file.name.replace(/\.(docx|docm|dotx|dotm|doc|txt|html?|rtf|xml|md|markdown|mdown|mkd|zip)$/i, '');
-    ui.busy(true, L.t('Opening {0}...', file.name));
+    ui.busy(true, L.t('Opening {0}...', file.name), { translated: true });
     try {
       let d, warnings = [], type = 'docx';
       if (/\.txt$/i.test(file.name)) d = A.docFromText(await L.readAsText(file));

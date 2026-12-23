@@ -21,6 +21,7 @@ export { EditorFocusBehavior } from './focus-behavior.js';
 export { EditorBrushLayer, installReactBrushService } from './brush.js';
 export type { EditorBrush } from './brush.js';
 export { EditorStatusMessage } from './status-message.js';
+export { readClipboardText, writeClipboardText } from './clipboard-text.js';
 export { createLocalFonts } from './local-fonts.js';
 export { commandSwatchStyle } from './command-swatch.js';
 export { EditorComboLayer } from './combo.js';

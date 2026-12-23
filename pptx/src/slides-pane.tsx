@@ -1,4 +1,4 @@
-import { createElement, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 interface SlideLike { id?: string; hidden?: boolean; trans?: { type?: string; after?: number }; anims?: unknown[] }
@@ -6,7 +6,7 @@ interface PptxPaneRuntime {
   pres?: { slides: SlideLike[]; firstNum?: number };
   ed?: { idx: number; view: string; masterKind?: string; editing?(): boolean; goto?(index: number): void };
   te?: { end?(): void };
-  app?: { slideSel: Set<number>; focusArea?: string | null; reactMounted?: boolean; opts?: { outlinePlain?: boolean; spell?: boolean }; contextThumb(event: MouseEvent): void; moveSlides?(indices: number[], target: number): void; setView(view: string): void; toggleLeft(show: boolean): void; toggleTask(show: boolean): void };
+  app?: { slideSel: Set<number>; view?: string; focusArea?: string | null; reactMounted?: boolean; opts?: { leftOpen?: boolean; outlinePlain?: boolean; spell?: boolean }; contextThumb(event: MouseEvent): void; moveSlides?(indices: number[], target: number): void; setView(view: string): void; toggleLeft(show: boolean): void; toggleTask(show: boolean): void };
   render?: { thumb(presentation: NonNullable<PptxPaneRuntime['pres']>, slide: SlideLike, width: number, options: { index: number }): HTMLElement };
   panes?: {
     left?: { tab: string; body?: HTMLElement; tabs?: HTMLElement; list?: HTMLElement | null; outline?: HTMLElement | null; setTab(tab: string): void; render?(): void; reactOutlineRows?(): Array<{ kind: string; slideId?: string; level: number; text: string }>; reactMasterCatalog?(): Array<{ kind: string; label: string; preview: HTMLElement; selected: boolean }> | null; reactSelectMaster?(kind: string): void; reactSelectThumb?(event: PointerEvent, index: number): boolean | undefined; onOutlineInput?(): void; onOutlinePaste?(event: ClipboardEvent): void; onOutlineKey?(event: KeyboardEvent): void; syncOutlineSlide?(): void; styleOutline?(): void; commitOutline?(keepFocus?: boolean): void; onThumbDown?(event: PointerEvent, index: number): void; onThumbContext?(event: MouseEvent, index: number): void; onThumbDoubleClick?(): void };
@@ -18,7 +18,7 @@ interface PptxPaneRuntime {
   mimeToExt?(mime: string): string;
   show?: { previewTransition(frame: Element | null, presentation: NonNullable<PptxPaneRuntime['pres']>, slide: SlideLike, previous?: SlideLike): void };
   anim?: { transName(transition: NonNullable<SlideLike['trans']>): string };
-  bus?: { on(event: string, listener: () => void): () => void; emit(event: string): void };
+  bus?: { on(event: 'pptx-slides-render', listener: (slide?: SlideLike) => void): () => void; on(event: string, listener: () => void): () => void; emit(event: string): void };
   icons?: { get(name: string, size?: number): string };
   t?(message: string, ...args: unknown[]): string;
 }
@@ -58,34 +58,38 @@ function reactStyle(element: HTMLElement | SVGElement): CSSProperties {
 }
 
 function thumbnailNodeToReact(node: Node, key: string, failures: FailedThumbnailImages, onImageError: (image: HTMLImageElement) => void, root = false, owner = 'pptx-slide-artwork'): ReactNode {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent;
-  if (!(node instanceof Element)) return null;
-  if (node instanceof HTMLImageElement && failures.has(node)) return null;
+  if (node.nodeType === node.TEXT_NODE) return node.textContent;
+  if (node.nodeType !== node.ELEMENT_NODE) return null;
+  // Imported artwork and DOMParser documents need not share the React window's constructors.
+  const element = node as Element;
+  const html = element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element as HTMLElement : null;
+  const image = html?.localName === 'img' ? html as HTMLImageElement : null;
+  if (image && failures.has(image)) return null;
   const props: Record<string, unknown> = { key };
-  for (const attribute of Array.from(node.attributes)) {
+  for (const attribute of Array.from(element.attributes)) {
     if (/^on/i.test(attribute.name)) continue;
     if (attribute.name === 'style') {
       props.style = reactStyle(node as HTMLElement | SVGElement);
       continue;
     }
     const name = reactAttributeName(attribute.name);
-    if (name === 'draggable' && node instanceof HTMLImageElement) props[name] = node.draggable;
-    else if (name === 'hidden' && node instanceof HTMLElement) props[name] = node.hidden;
-    else if (name === 'tabIndex' && node instanceof HTMLElement) props[name] = node.tabIndex;
+    if (name === 'draggable' && image) props[name] = image.draggable;
+    else if (name === 'hidden' && html) props[name] = html.hidden;
+    else if (name === 'tabIndex' && html) props[name] = html.tabIndex;
     else props[name] = attribute.value;
   }
   if (root) props['data-react-owned'] = owner;
-  if (node instanceof HTMLImageElement && node.dataset.mediaId) props.onError = () => onImageError(node);
-  const failedPicture = node instanceof HTMLElement && node.classList.contains('pic')
-    ? [...failures].find(([image]) => node.contains(image))
+  if (image?.dataset.mediaId) props.onError = () => onImageError(image);
+  const failedPicture = html?.classList.contains('pic')
+    ? [...failures].find(([failed]) => html.contains(failed))
     : undefined;
-  if (failedPicture) props.className = `${node.getAttribute('class') || ''} missing`.trim();
+  if (failedPicture) props.className = `${element.getAttribute('class') || ''} missing`.trim();
   const children = Array.from(node.childNodes, (child, index) => thumbnailNodeToReact(child, `${key}.${index}`, failures, onImageError));
   if (failedPicture) children.push(createElement('div', { className: 'pic-missing', key: `${key}.missing` }, failedPicture[1]));
-  return createElement(node.localName, props, ...children);
+  return createElement(element.localName, props, ...children);
 }
 
-export function PptxThumbnailArtwork({ element }: { element: HTMLElement }) {
+export function PptxThumbnailArtwork({ element, owner = 'pptx-slide-artwork' }: { element: HTMLElement; owner?: string }) {
   const [state, setState] = useState<{ element: HTMLElement; failures: FailedThumbnailImages }>(() => ({ element, failures: new Map() }));
   const failures = state.element === element ? state.failures : new Map<HTMLImageElement, string>();
   const onImageError = (image: HTMLImageElement) => {
@@ -100,7 +104,7 @@ export function PptxThumbnailArtwork({ element }: { element: HTMLElement }) {
       return { element, failures: next };
     });
   };
-  return thumbnailNodeToReact(element, 'artwork', failures, onImageError, true);
+  return thumbnailNodeToReact(element, 'artwork', failures, onImageError, true, owner);
 }
 
 /** Reconcile engine-generated preview markup as a React element tree. */
@@ -117,15 +121,28 @@ export function PptxPreviewArtwork({ markup }: { markup: string }) {
   return thumbnailNodeToReact(element, 'svg', new Map(), () => {}, true, 'pptx-svg-preview');
 }
 
+// The engine edits slides in place. A content revision invalidates artwork without
+// coupling the expensive renderer to focus, task headers or selection markers.
+const SlideArtwork = memo(function SlideArtwork({ renderSlide, presentation, slide, width, index }: {
+  renderSlide: NonNullable<PptxPaneRuntime['render']>['thumb'];
+  presentation: NonNullable<PptxPaneRuntime['pres']>;
+  slide: SlideLike; width: number; index: number; revision: symbol;
+}) {
+  return <PptxThumbnailArtwork element={renderSlide(presentation, slide, width, { index })} />;
+});
+
 /** React-owned slide thumbnails and selection/reorder gestures; the document engine supplies artwork and mutation commands. */
 export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
   const [mount, setMount] = useState<HTMLElement | null>(null);
   const [tabsMount, setTabsMount] = useState<HTMLElement | null>(null);
   const [taskMount, setTaskMount] = useState<HTMLElement | null>(null);
   const [sorterMount, setSorterMount] = useState<HTMLElement | null>(null);
-  const [revision, setRevision] = useState(0);
+  const [, setRevision] = useState(0);
+  const [artwork, setArtwork] = useState(() => ({ all: Symbol(), changed: new Map<SlideLike, symbol>() }));
   const [sorterFocusIndex, setSorterFocusIndex] = useState(0);
   const outlineMutated = useRef(false);
+  const [outlineHistory, setOutlineHistory] = useState(0);
+  const outlineCaret = useRef<{ row: number; offset: number } | null>(null);
   const keyboardSelection = useRef<((index: number, event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }, inSorter: boolean) => void) | null>(null);
   const slideDrag = useRef<{ pointerId: number; startX: number; startY: number; dragging: boolean; target: number | null; line: HTMLElement | null; body: HTMLElement; list: HTMLElement; indices: number[] } | null>(null);
   const sorterDrag = useRef<{ pointerId: number; startX: number; startY: number; dragging: boolean; target: number | null; marker: HTMLElement | null; root: HTMLElement; indices: number[] } | null>(null);
@@ -138,6 +155,9 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
     let leftBody: HTMLElement | null = null;
     let sorterSlot: HTMLElement | null = null;
     let sorterSurfaceCleanup: (() => void) | undefined;
+    let offVisibility: (() => void) | undefined;
+    let offSlidesChanged: (() => void) | undefined;
+    let offHistory: (() => void) | undefined;
     let offRender: (() => void) | undefined;
     let offMark: (() => void) | undefined;
     let offTask: (() => void) | undefined;
@@ -160,6 +180,9 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
       drag.marker?.remove();
       if (commit && drag.dragging && drag.target != null) runtime(host)?.app?.moveSlides?.(drag.indices, drag.target);
     };
+    const insidePane = (event: PointerEvent, bounds: DOMRect) =>
+      event.clientX >= bounds.left && event.clientX < bounds.right &&
+      event.clientY >= bounds.top && event.clientY < bounds.bottom;
     const updateSlideDrag = (event: PointerEvent) => {
       const drag = slideDrag.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
@@ -171,7 +194,7 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
         drag.body.appendChild(drag.line);
       }
       const bounds = drag.body.getBoundingClientRect();
-      if (event.clientX < bounds.left || event.clientX > bounds.right) {
+      if (!insidePane(event, bounds) || !drag.list.isConnected) {
         drag.line.style.display = 'none';
         drag.target = null;
         return;
@@ -203,8 +226,14 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
         Object.assign(drag.marker.style, { position: 'absolute', width: '3px', background: '#000', pointerEvents: 'none', zIndex: '5' });
         drag.root.appendChild(drag.marker);
       }
+      // Empty space below the rows is not an implicit drop at the end.
+      const bounds = drag.root.getBoundingClientRect();
+      drag.target = null;
+      if (!insidePane(event, bounds)) {
+        drag.marker.style.display = 'none';
+        return;
+      }
       const items = [...drag.root.querySelectorAll<HTMLElement>('.so-it')];
-      drag.target = items.length;
       let reference: HTMLElement | undefined;
       let before = true;
       for (let index = 0; index < items.length; index++) {
@@ -214,15 +243,24 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
         if (event.clientY >= rect.top - 12 && event.clientY <= rect.bottom + 12 && event.clientX < rect.left + rect.width / 2) { drag.target = index; reference = item; before = true; break; }
         if (event.clientY >= rect.top - 12 && event.clientY <= rect.bottom + 12) { reference = item; before = false; drag.target = index + 1; }
       }
+      drag.marker.style.display = reference ? '' : 'none';
       if (!reference) return;
-      const bounds = drag.root.getBoundingClientRect();
       const rect = reference.getBoundingClientRect();
       drag.marker.style.left = `${(before ? rect.left - 12 : rect.right + 10) - bounds.left + drag.root.scrollLeft}px`;
       drag.marker.style.top = `${rect.top - bounds.top + drag.root.scrollTop}px`;
       drag.marker.style.height = `${rect.height}px`;
     };
-    const onPointerMove = (event: PointerEvent) => { updateSlideDrag(event); updateSorterDrag(event); };
+    const cancelDrags = () => { clearSlideDrag(false); clearSorterDrag(false); };
+    const onVisibilityChange = () => { if (host.ownerDocument.hidden) cancelDrags(); };
+    const onPointerMove = (event: PointerEvent) => {
+      // Chorded mouse buttons generate pointermove, not another pointerdown.
+      // A move with no primary button means the release was lost outside the page.
+      if (event.buttons !== 1) return onPointerCancel(event);
+      updateSlideDrag(event);
+      updateSorterDrag(event);
+    };
     const onPointerUp = (event: PointerEvent) => {
+      if (event.button !== 0 || event.buttons !== 0) return onPointerCancel(event);
       if (slideDrag.current?.pointerId === event.pointerId) { updateSlideDrag(event); clearSlideDrag(true); }
       if (sorterDrag.current?.pointerId === event.pointerId) { updateSorterDrag(event); clearSorterDrag(true); }
     };
@@ -230,9 +268,14 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
       if (slideDrag.current?.pointerId === event.pointerId) clearSlideDrag(false);
       if (sorterDrag.current?.pointerId === event.pointerId) clearSorterDrag(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') { clearSlideDrag(false); clearSorterDrag(false); } };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') cancelDrags(); };
+    let rangeAnchor: { selection: Set<number>; index: number } | undefined;
     const onThumbnailKeyDownCapture = (event: KeyboardEvent) => {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
+      if (event.defaultPrevented || event.isComposing) return;
+      const activate = event.key === 'Enter' || event.key === ' ';
+      const step = ['ArrowUp', 'ArrowLeft', 'PageUp'].includes(event.key) ? -1
+        : ['ArrowDown', 'ArrowRight', 'PageDown'].includes(event.key) ? 1 : 0;
+      if (!activate && (!step && event.key !== 'Home' && event.key !== 'End' || event.ctrlKey || event.metaKey || event.altKey)) return;
       const ElementConstructor = host.ownerDocument.defaultView?.Element;
       if (!ElementConstructor || !(event.target instanceof ElementConstructor)) return;
       const button = event.target.closest<HTMLButtonElement>('.sorter .so-frame, #react-slides-root .th-frame');
@@ -240,19 +283,44 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
       const item = button.closest<HTMLElement>('.so-it[data-i], .th[data-i]');
       const index = Number(item?.dataset.i);
       if (!Number.isInteger(index) || index < 0) return;
+      const inSorter = button.classList.contains('so-frame');
+      if (activate) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        rangeAnchor = undefined;
+        keyboardSelection.current?.(index, event, inSorter);
+        return;
+      }
+      // The sorter has its own two-dimensional focus navigation.
+      const engine = runtime(host);
+      const app = engine?.app, editor = engine?.ed, count = engine?.pres?.slides.length;
+      if (inSorter || !app || !editor || !count || editor.view !== 'normal') return;
+      const destination = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1
+        : Math.max(0, Math.min(count - 1, index + step));
+      const next = host.querySelector<HTMLButtonElement>(`#react-slides-root .th[data-i="${destination}"] .th-frame`);
+      if (!next) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      keyboardSelection.current?.(index, event, button.classList.contains('so-frame'));
+      const anchor = rangeAnchor?.selection === app.slideSel ? rangeAnchor.index : index;
+      app.focusArea = 'slides';
+      if (editor.idx !== destination) editor.goto?.(destination);
+      // slide-changed resets selection, so apply the range after navigation.
+      const start = event.shiftKey ? Math.min(anchor, destination) : destination;
+      const end = event.shiftKey ? Math.max(anchor, destination) : destination;
+      app.slideSel = new Set(Array.from({ length: end - start + 1 }, (_, offset) => start + offset));
+      rangeAnchor = event.shiftKey ? { selection: app.slideSel, index: anchor } : undefined;
+      engine.bus?.emit('pptx-slides-mark');
+      next.focus();
     };
-    const onOtherPointerDown = (event: PointerEvent) => {
-      if (slideDrag.current && event.pointerId !== slideDrag.current.pointerId) clearSlideDrag(false);
-      if (sorterDrag.current && event.pointerId !== sorterDrag.current.pointerId) clearSorterDrag(false);
-    };
+    // Capture before React starts a replacement gesture, even if the browser
+    // reused the same mouse pointer ID after a missed release.
+    ownerWindow.addEventListener('pointerdown', cancelDrags, true);
+    ownerWindow.addEventListener('blur', cancelDrags);
+    host.ownerDocument.addEventListener('visibilitychange', onVisibilityChange);
     ownerWindow.addEventListener('pointermove', onPointerMove);
     ownerWindow.addEventListener('pointerup', onPointerUp);
     ownerWindow.addEventListener('pointercancel', onPointerCancel);
     ownerWindow.addEventListener('keydown', onKeyDown, true);
-    ownerWindow.addEventListener('pointerdown', onOtherPointerDown);
     host.addEventListener('keydown', onThumbnailKeyDownCapture, true);
     const attach = () => {
       const target = host.querySelector<HTMLElement>('#react-slides-root');
@@ -271,10 +339,38 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
       }
       if (!subscribed && engine.bus) {
         const refresh = () => { if (!outlineMutated.current) setRevision((value) => value + 1); };
-        offRender = engine.bus.on('pptx-slides-render', refresh);
+        const repaint = (slide?: SlideLike) => {
+          if (outlineMutated.current) return;
+          const token = Symbol();
+          if (!slide) setArtwork({ all: token, changed: new Map() });
+          else setArtwork(previous => ({ all: previous.all, changed: new Map(previous.changed).set(slide, token) }));
+        };
+        // Drag indices belong to the order at pointerdown. A history restore or
+        // pane switch can invalidate them even before React replaces the DOM.
+        offSlidesChanged = engine.bus.on('slides-changed', cancelDrags);
+        offHistory = engine.bus.on('history', () => {
+          if (engine.panes?.left?.tab !== 'outline') return;
+          const editor = engine.panes.left.outline;
+          if (editor && host.ownerDocument.activeElement === editor) {
+            const selection = ownerWindow.getSelection();
+            const row = Array.from(editor.children).findIndex(child => child.contains(selection?.focusNode ?? null));
+            outlineCaret.current = { row: Math.max(0, row), offset: selection?.focusOffset ?? 0 };
+          }
+          // Browser-edited rows no longer match React's previous child tree.
+          outlineMutated.current = false;
+          setOutlineHistory(value => value + 1);
+        });
+        offVisibility = engine.bus.on('pptx-pane-visibility', () => {
+          cancelDrags();
+          setRevision(value => value + 1);
+        });
+        offRender = engine.bus.on('pptx-slides-render', slide => {
+          if (engine.panes?.left?.tab !== 'slides') clearSlideDrag(false);
+          repaint(slide);
+        });
         offMark = engine.bus.on('pptx-slides-mark', refresh);
         offTask = engine.bus.on('pptx-task-render', refresh);
-        offSorterRender = engine.bus.on('pptx-sorter-render', refresh);
+        offSorterRender = engine.bus.on('pptx-sorter-render', () => repaint());
         offSorterMark = engine.bus.on('pptx-sorter-mark', refresh);
         subscribed = true;
       }
@@ -316,14 +412,15 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
     observer.observe(host, { childList: true, subtree: true });
     attach();
     return () => {
-      observer.disconnect(); offRender?.(); offMark?.(); offTask?.(); offSorterRender?.(); offSorterMark?.();
-      clearSlideDrag(false);
-      clearSorterDrag(false);
+      observer.disconnect(); offHistory?.(); offSlidesChanged?.(); offVisibility?.(); offRender?.(); offMark?.(); offTask?.(); offSorterRender?.(); offSorterMark?.();
+      cancelDrags();
       ownerWindow.removeEventListener('pointermove', onPointerMove);
       ownerWindow.removeEventListener('pointerup', onPointerUp);
       ownerWindow.removeEventListener('pointercancel', onPointerCancel);
       ownerWindow.removeEventListener('keydown', onKeyDown, true);
-      ownerWindow.removeEventListener('pointerdown', onOtherPointerDown);
+      ownerWindow.removeEventListener('pointerdown', cancelDrags, true);
+      ownerWindow.removeEventListener('blur', cancelDrags);
+      host.ownerDocument.removeEventListener('visibilitychange', onVisibilityChange);
       host.removeEventListener('keydown', onThumbnailKeyDownCapture, true);
       sorterSurfaceCleanup?.();
       sorterSurfaceCleanup = undefined;
@@ -350,10 +447,28 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
   const sorter = L?.panes?.sorter;
   const presentation = L?.pres;
   const slides = presentation?.slides;
-  void revision;
   useEffect(() => {
     if (L && !sorterMount?.contains(sorterMount.ownerDocument.activeElement)) setSorterFocusIndex(L.ed?.idx || 0);
   }, [sorterMount, L?.ed?.idx, slides?.length]);
+  useLayoutEffect(() => {
+    // Scroll after React commits the new current marker, not the previous selection.
+    if (pane?.tab === 'slides' && L?.ed?.view !== 'master') {
+      mount?.querySelector('.th.cur')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [mount, pane?.tab, L?.app?.view, L?.app?.opts?.leftOpen, L?.ed?.view, L?.ed?.idx, slides?.length]);
+  useLayoutEffect(() => {
+    const caret = outlineCaret.current;
+    outlineCaret.current = null;
+    const editor = pane?.outline;
+    if (!caret || !editor?.isConnected || pane?.tab !== 'outline') return;
+    editor.focus({ preventScroll: true });
+    const row = editor.children[caret.row] ?? editor.lastElementChild;
+    if (!row) return;
+    const text = row.firstChild;
+    const selection = editor.ownerDocument.getSelection();
+    if (text?.nodeType === 3) selection?.collapse(text, Math.min(caret.offset, text.textContent?.length ?? 0));
+    else selection?.collapse(row, 0);
+  }, [outlineHistory, pane]);
   if (!L || !pane) return null;
   const selectFromKeyboard = (index: number, event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }, inSorter: boolean) => {
     if (!L.app || !L.ed) return;
@@ -370,7 +485,8 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
       if (inSorter) L.ed.idx = index;
       else if (L.ed.idx !== index || L.ed.view !== 'normal') L.ed.goto?.(index);
     }
-    L.bus?.emit(inSorter ? 'pptx-sorter-mark' : 'pptx-slides-mark');
+    if (inSorter) sorter?.mark();
+    else L.bus?.emit('pptx-slides-mark');
   };
   keyboardSelection.current = selectFromKeyboard;
   const selectPaneTab = (tab: 'outline' | 'slides') => {
@@ -404,33 +520,47 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
     <button className="lp-close" type="button" aria-label={L.t?.('Close pane') || 'Close pane'} onClick={() => L.app?.toggleLeft(false)}><PptxPreviewArtwork markup={L.icons?.get('close', 12) || ''} /></button>
   </div>, tabsMount);
   const renderSlide = L.render?.thumb;
-  const sorterView = sorterMount && sorter && presentation && slides && renderSlide && createPortal(<div className="sorter-grid" role="listbox" aria-label={L.t?.('Slide Sorter') || 'Slide Sorter'}>
+  const sorterView = L.app?.view === 'sorter' && sorterMount && sorter && presentation && slides && renderSlide && createPortal(<div className="sorter-grid" role="listbox" aria-multiselectable="true" aria-label={L.t?.('Slide Sorter') || 'Slide Sorter'}>
     {slides.map((slide, index) => {
       const width = Math.max(90, Math.round(sorterMount.clientWidth ? Math.min(260, (sorterMount.clientWidth - 60) / 4) : 180));
-      const artwork = renderSlide(presentation, slide, width, { index });
+      const preview = <SlideArtwork renderSlide={renderSlide} presentation={presentation} slide={slide} width={width} index={index} revision={artwork.changed.get(slide) ?? artwork.all} />;
       return <div className={`so-it${L.app?.slideSel?.has(index) ? ' sel' : ''}${slide.hidden ? ' hiddenslide' : ''}`} data-i={index} key={slide.id || index} role="option" aria-selected={L.app?.slideSel?.has(index) || false} onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
         const handled = sorter.reactSelectThumb?.(event.nativeEvent, index);
         if (!handled || !sorterMount || !L.app) return;
         sorterDrag.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, dragging: false, target: null, marker: null, root: sorterMount, indices: [...L.app.slideSel].sort((a, b) => a - b) };
       }} onDoubleClick={() => { if (L.ed) L.ed.idx = index; L.app?.setView('normal'); }} onContextMenu={(event: ReactMouseEvent<HTMLDivElement>) => { event.preventDefault(); if (!L.app?.slideSel.has(index)) { if (L.app) L.app.slideSel = new Set([index]); if (L.ed) L.ed.idx = index; sorter.mark(); } L.app?.contextThumb(event.nativeEvent); }}>
-        <button className="so-frame" type="button" tabIndex={sorterFocusIndex === index ? 0 : -1} aria-label={L.t?.('Slide {0}', index + 1) || `Slide ${index + 1}`} onKeyDown={(event) => {
+        <button className="so-frame" type="button" onFocus={() => setSorterFocusIndex(index)} tabIndex={sorterFocusIndex === index ? 0 : -1} aria-label={L.t?.('Slide {0}', index + 1) || `Slide ${index + 1}`} onKeyDown={(event) => {
           if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-            const columns = Math.max(1, getComputedStyle(event.currentTarget.parentElement?.parentElement || event.currentTarget).gridTemplateColumns.split(' ').length);
-            const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowDown' ? columns : event.key === 'ArrowUp' ? -columns : 0;
-            const destination = event.key === 'Home' ? 0 : event.key === 'End' ? slides.length - 1 : Math.max(0, Math.min(slides.length - 1, index + delta));
-            event.preventDefault(); event.stopPropagation(); setSorterFocusIndex(destination);
-            sorterMount?.querySelectorAll<HTMLButtonElement>('.so-frame')[destination]?.focus();
+            const frames = sorterMount.querySelectorAll<HTMLButtonElement>('.so-frame');
+            let destination = index;
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              // The sorter wraps flex items. Measure the current row width after resizing or zooming.
+              const firstTop = frames[0]?.parentElement?.offsetTop;
+              let columns = 1;
+              while (columns < frames.length && frames[columns]?.parentElement?.offsetTop === firstTop) columns++;
+              const rowStart = index - index % columns;
+              if (event.key === 'ArrowUp' && rowStart > 0) destination = index - columns;
+              if (event.key === 'ArrowDown' && rowStart + columns < frames.length) destination = Math.min(index + columns, frames.length - 1);
+            } else if (event.key === 'Home') destination = 0;
+            else if (event.key === 'End') destination = frames.length - 1;
+            else destination = Math.max(0, Math.min(frames.length - 1, index + (event.key === 'ArrowRight' ? 1 : -1)));
+            event.preventDefault(); event.stopPropagation();
+            frames[destination]?.focus();
           } else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); selectFromKeyboard(index, event, true); }
-        }} onClick={(event) => { if (event.detail === 0) selectFromKeyboard(index, event, true); }}><PptxThumbnailArtwork element={artwork} /></button>
-        <div className="so-foot">{slide.trans?.type && slide.trans.type !== 'none' && <button type="button" className="th-star" title={L.anim?.transName(slide.trans)} aria-label={L.t?.('Preview transition') || 'Preview transition'} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); const frame = event.currentTarget.closest('.so-it')?.querySelector('.so-frame') || null; L.show?.previewTransition(frame, presentation, slide, slides[index - 1]); }}><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 .8l1.5 3.2 3.4.4-2.5 2.3.7 3.4L6 8.4 2.9 10.1l.7-3.4L1.1 4.4l3.4-.4z" fill="none" stroke="#333" /></svg></button>}{slide.trans?.after != null && <span>{formatTransitionDelay(slide.trans.after)}</span>}<span className={`so-num${slide.hidden ? ' hid' : ''}`}>{String(index + (presentation.firstNum || 1))}</span></div>
+        }} onClick={(event) => { if (event.detail === 0) selectFromKeyboard(index, event, true); }}>{preview}</button>
+        <div className="so-foot">{slide.trans?.type && slide.trans.type !== 'none' && <button type="button" className="th-star" title={L.anim?.transName(slide.trans)} aria-label={L.t?.('Preview transition') || 'Preview transition'} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); const frame = event.currentTarget.closest('.so-it')?.querySelector('.so-frame') || null; L.show?.previewTransition(frame, presentation, slide, slides[index - 1]); }}><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 .8l1.5 3.2 3.4.4-2.5 2.3.7 3.4L6 8.4 2.9 10.1l.7-3.4L1.1 4.4l3.4-.4z" fill="none" stroke="#333" /></svg></button>}{slide.trans?.after != null && <span>{formatTransitionDelay(slide.trans.after)}</span>}<span className={`so-num${slide.hidden ? ' hid' : ''}`}>{String(index + (presentation.firstNum ?? 1))}</span></div>
       </div>;
     })}
   </div>, sorterMount);
   const outlineRows = pane.tab === 'outline' ? pane.reactOutlineRows?.() : undefined;
-  const outlineView = mount && outlineRows && presentation && createPortal(<div className={`outline${L.app?.opts?.outlinePlain ? ' plain' : ''}`} contentEditable suppressContentEditableWarning spellCheck={!!L.app?.opts?.spell} role="textbox" aria-multiline="true" aria-label={L.t?.('Outline|pane') || 'Outline'} ref={(element) => { if (element) { pane.outline = element; pane.styleOutline?.(); } else if (pane.outline?.id === 'react-outline-editor') pane.outline = null; }} id="react-outline-editor" onInput={() => { outlineMutated.current = true; pane.onOutlineInput?.(); }} onPaste={(event) => pane.onOutlinePaste?.(event.nativeEvent)} onBlur={() => pane.commitOutline?.()} onKeyUp={() => pane.syncOutlineSlide?.()} onClick={() => pane.syncOutlineSlide?.()} onKeyDown={(event) => pane.onOutlineKey?.(event.nativeEvent)}>
+  const outlineView = mount && outlineRows && presentation && createPortal(<div key={outlineHistory} className={`outline${L.app?.opts?.outlinePlain ? ' plain' : ''}`} contentEditable suppressContentEditableWarning spellCheck={!!L.app?.opts?.spell} role="textbox" aria-multiline="true" aria-label={L.t?.('Outline|pane') || 'Outline'} ref={(element) => { if (element) { pane.outline = element; pane.styleOutline?.(); } else if (pane.outline?.id === 'react-outline-editor') pane.outline = null; }} id="react-outline-editor" onInput={() => { outlineMutated.current = true; pane.onOutlineInput?.(); }} onPaste={(event) => pane.onOutlinePaste?.(event.nativeEvent)} onBlur={() => pane.commitOutline?.()} onKeyUp={() => pane.syncOutlineSlide?.()} onClick={() => pane.syncOutlineSlide?.()} onKeyDown={(event) => {
+      pane.onOutlineKey?.(event.nativeEvent);
+      // Enter and Tab restructure rows directly and do not emit native input.
+      if (event.nativeEvent.defaultPrevented) outlineMutated.current = true;
+    }}>
     {outlineRows.map((row, index) => {
       const title = row.kind === 'title';
-      const titleNumber = (presentation.firstNum || 1) + outlineRows.slice(0, index).filter((item) => item.kind === 'title').length;
+      const titleNumber = (presentation.firstNum ?? 1) + outlineRows.slice(0, index).filter((item) => item.kind === 'title').length;
       const style = title ? { fontWeight: 'bold' as const, marginTop: 6, paddingLeft: 36, position: 'relative' as const, minHeight: '1.35em' } : { paddingLeft: 48 + row.level * 18, position: 'relative' as const, minHeight: '1.35em', fontWeight: 'normal' as const };
       return <div className={`ol-row ${title ? 'title' : 'body'}`} data-slide={title ? row.slideId : undefined} data-lvl={title ? undefined : row.level} data-num={title ? titleNumber : undefined} style={style} key={`${row.slideId || 'slide'}-${row.kind}-${index}`}>{row.text || <br />}</div>;
     })}
@@ -445,22 +575,23 @@ export function PptxSlidesLayer({ host }: { host: HTMLElement }) {
   if (mount && L.ed?.view === 'master') return <>{taskHeader}{tabs}{masterView}{sorterView}</>;
   if (pane.tab === 'outline' && L.ed?.view !== 'master') return <>{taskHeader}{tabs}{outlineView}{sorterView}</>;
   if (!mount || !presentation || !slides || pane.tab !== 'slides' || L.ed?.view === 'master') return <>{taskHeader}{tabs}{sorterView}</>;
+  if (L.app?.view !== 'normal' || L.app.opts?.leftOpen === false) return <>{taskHeader}{tabs}{sorterView}</>;
   const body = pane.body;
   const width = Math.max(60, (body?.clientWidth || 190) - 48);
   if (!renderSlide) return <>{taskHeader}{tabs}{sorterView}</>;
-  return <>{taskHeader}{tabs}{sorterView}{createPortal(<div className="thumbs" role="listbox" aria-label="Slides" ref={(element) => { pane.list = element; }}>
+  return <>{taskHeader}{tabs}{sorterView}{createPortal(<div className="thumbs" role="listbox" aria-multiselectable="true" aria-label={L.t?.('Slides') || 'Slides'} ref={(element) => { pane.list = element; }}>
     {slides.map((slide, index) => {
-      const artwork = renderSlide(presentation, slide, width, { index });
+      const preview = <SlideArtwork renderSlide={renderSlide} presentation={presentation} slide={slide} width={width} index={index} revision={artwork.changed.get(slide) ?? artwork.all} />;
       const selected = L.app?.slideSel?.has(index) || false;
       const current = L.ed?.idx === index;
       const hasAnimation = (slide.trans?.type && slide.trans.type !== 'none') || !!slide.anims?.length;
-      return <div className={`th${current ? ' cur' : ''}${selected ? ' sel' : ''}${slide.hidden ? ' hiddenslide' : ''}`} data-i={index} key={slide.id || index} role="option" aria-selected={current} onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
+      return <div className={`th${current ? ' cur' : ''}${selected ? ' sel' : ''}${slide.hidden ? ' hiddenslide' : ''}`} data-i={index} key={slide.id || index} role="option" aria-selected={selected} aria-current={current || undefined} onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
         const handled = pane.reactSelectThumb?.(event.nativeEvent, index);
         if (!handled || !pane.body || !pane.list || !L.app) return;
         slideDrag.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, dragging: false, target: null, line: null, body: pane.body, list: pane.list, indices: [...L.app.slideSel].sort((a, b) => a - b) };
       }} onContextMenu={(event: ReactMouseEvent<HTMLDivElement>) => pane.onThumbContext?.(event.nativeEvent, index)} onDoubleClick={() => pane.onThumbDoubleClick?.()}>
-        <div className="th-meta"><span className="th-num">{String(index + (presentation.firstNum || 1))}</span>{hasAnimation && <button type="button" className="th-star" data-tip="Play animations" aria-label="Play animations" onClick={(event) => { event.stopPropagation(); const frame = event.currentTarget.closest('.th')?.querySelector('.th-frame') || null; L.show?.previewTransition(frame, presentation, slide, slides[index - 1]); }}><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 .8l1.5 3.2 3.4.4-2.5 2.3.7 3.4L6 8.4 2.9 10.1l.7-3.4L1.1 4.4l3.4-.4z" fill="none" stroke="#333" /></svg></button>}</div>
-        <button className="th-frame" type="button" aria-label={L.t?.('Slide {0}', index + 1) || `Slide ${index + 1}`} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); selectFromKeyboard(index, event, false); } }} onClick={(event) => { if (event.detail === 0) selectFromKeyboard(index, event, false); }}><PptxThumbnailArtwork element={artwork} /></button>
+        <div className="th-meta"><span className="th-num">{String(index + (presentation.firstNum ?? 1))}</span>{hasAnimation && <button type="button" className="th-star" data-tip="Play animations" aria-label="Play animations" onClick={(event) => { event.stopPropagation(); const frame = event.currentTarget.closest('.th')?.querySelector('.th-frame') || null; L.show?.previewTransition(frame, presentation, slide, slides[index - 1]); }}><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 .8l1.5 3.2 3.4.4-2.5 2.3.7 3.4L6 8.4 2.9 10.1l.7-3.4L1.1 4.4l3.4-.4z" fill="none" stroke="#333" /></svg></button>}</div>
+        <button className="th-frame" type="button" aria-label={L.t?.('Slide {0}', index + 1) || `Slide ${index + 1}`} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); selectFromKeyboard(index, event, false); } }} onClick={(event) => { if (event.detail === 0) selectFromKeyboard(index, event, false); }}>{preview}</button>
       </div>;
     })}
   </div>, mount)}</>;

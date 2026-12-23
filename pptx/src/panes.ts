@@ -109,7 +109,7 @@ export function installPptxPanes(runtime: Window): void {
   function thumbItem(s, i, w) {
     const sel = L.app.slideSel;
     const it = h('div', { class: 'th' + (i === E().idx ? ' cur' : '') + (sel.has(i) ? ' sel' : '') + (s.hidden ? ' hiddenslide' : ''), 'data-i': i, role: 'option', 'aria-selected': String(i === E().idx) });
-    const meta = h('div', { class: 'th-meta' }, h('span', { class: 'th-num', text: String(i + (L.pres.firstNum || 1)) }));
+    const meta = h('div', { class: 'th-meta' }, h('span', { class: 'th-num', text: String(i + (L.pres.firstNum ?? 1)) }));
     if ((s.trans && s.trans.type && s.trans.type !== 'none') || (s.anims && s.anims.length)) {
       const star = h('span', { class: 'th-star', 'data-tip': 'Play animations', html: '<svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 .8l1.5 3.2 3.4.4-2.5 2.3.7 3.4L6 8.4 2.9 10.1l.7-3.4L1.1 4.4l3.4-.4z" fill="none" stroke="#333"/></svg>' });
       star.addEventListener('click', (e) => { e.stopPropagation(); const fr = (e.currentTarget.closest('.th') || it).querySelector('.th-frame');   /* the thumbnail shown: refreshThumb moves the star into it */ L.show.previewTransition(fr, L.pres, s, L.pres.slides[i - 1]); });
@@ -136,7 +136,7 @@ export function installPptxPanes(runtime: Window): void {
   }
   LP.refreshThumb = function (i) {
     if (LP.tab !== 'slides' || !LP.list || E().view === 'master') return;
-    if (LP.reactRoot && LP.reactRoot.isConnected && L.app.reactMounted) { L.bus.emit('pptx-slides-render'); return; }
+    if (LP.reactRoot && LP.reactRoot.isConnected && L.app.reactMounted) { L.bus.emit('pptx-slides-render', L.pres.slides[i]); return; }
     const s = L.pres.slides[i];
     const old = LP.list.querySelector(`.th[data-i="${i}"]`);
     if (!s || !old) { renderThumbs(); return; }
@@ -147,10 +147,13 @@ export function installPptxPanes(runtime: Window): void {
     old.querySelector('.th-frame').replaceChildren(...fresh.querySelector('.th-frame').childNodes);
   };
   LP.markCurrent = function () {
+    if (LP.reactRoot?.isConnected && L.app.reactMounted) {
+      L.bus.emit('pptx-slides-mark');
+      return;
+    }
     if (!LP.list) return;
     L.$$('.th', LP.list).forEach((el) => { const i = +el.dataset.i; el.classList.toggle('cur', i === E().idx); el.classList.toggle('sel', L.app.slideSel.has(i)); el.setAttribute('aria-selected', String(i === E().idx)); });
     scrollCur();
-    if (LP.reactRoot && LP.reactRoot.isConnected && L.app.reactMounted) L.bus.emit('pptx-slides-mark');
   };
   function selectThumb(e, i) {
     if (e.button !== 0) return;
@@ -162,7 +165,9 @@ export function installPptxPanes(runtime: Window): void {
     if (e.shiftKey) { const a = Math.min(E().idx, i), b = Math.max(E().idx, i); L.app.slideSel = new Set(Array.from({ length: b - a + 1 }, (_, k) => a + k)); LP.markCurrent(); return false; }
     if (e.ctrlKey || e.metaKey) { if (sel.has(i) && sel.size > 1) sel.delete(i); else sel.add(i); LP.markCurrent(); return false; }
     if (!sel.has(i)) L.app.slideSel = new Set([i]);
-    if (E().idx !== i || L.app.view !== 'normal') E().goto(i);
+    // Moving the editing target within a selected group must not shrink the
+    // selection before the pointer gesture captures the slides to move.
+    if (E().idx !== i || L.app.view !== 'normal') E().goto(i, { slideSelection: [...L.app.slideSel] });
     LP.markCurrent();
     return true;
   }
@@ -246,7 +251,11 @@ export function installPptxPanes(runtime: Window): void {
   let olDirty = false, olHistPushed = false;
   function renderOutline() {
     if (LP.reactRoot && LP.reactRoot.isConnected && L.app.reactMounted) {
-      L.clear(LP.body).appendChild(LP.reactRoot);
+      // Detaching the live portal triggers blur and can commit obsolete rows
+      // into a presentation just restored by history.
+      if (LP.reactRoot.parentNode !== LP.body || LP.body.childNodes.length !== 1) {
+        L.clear(LP.body).appendChild(LP.reactRoot);
+      }
       return;
     }
     const ol = h('div', { class: 'outline' + (L.app.opts.outlinePlain ? ' plain' : ''), contenteditable: 'true', spellcheck: String(!!L.app.opts.spell), role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Outline|pane' });
@@ -293,7 +302,7 @@ export function installPptxPanes(runtime: Window): void {
   LP.styleOutline = styleOutline;
   function styleOutline() {
     if (!LP.outline) return;
-    let n = L.pres.firstNum || 1;
+    let n = L.pres.firstNum ?? 1;
     for (const r of LP.outline.children) {
       if (!r.classList) continue;
       if (r.classList.contains('title')) { r.dataset.num = n++; r.style.cssText = 'font-weight:bold;margin-top:6px;padding-left:36px;position:relative;min-height:1.35em'; }
@@ -305,7 +314,16 @@ export function installPptxPanes(runtime: Window): void {
     const scope = host.classList.contains('vibeoffice-legacy-root') && host.hasAttribute('data-vibeoffice-engine-root') ? '.vibeoffice-legacy-root[data-vibeoffice-engine-root] ' : '';
     style.textContent = `${scope}.outline .ol-row.title::before{content:attr(data-num);position:absolute;left:0;width:16px;text-align:right;font-weight:normal}${scope}.outline .ol-row.title::after{content:"";position:absolute;left:20px;top:3px;width:12px;height:9px;border:1px solid #555;background:linear-gradient(#cfdcf3 0 35%,#fff 35%)}${scope}.outline .ol-row.body::before{content:"•";position:absolute;margin-left:-12px}`;
   }
-  const commitSoon = L.debounce(() => LP.commitOutline(true), 700);
+  let outlineTimer = 0;
+  function cancelOutlineTimer() {
+    window.clearTimeout(outlineTimer);
+    outlineTimer = 0;
+  }
+  L.addMountCleanup(cancelOutlineTimer);
+  function commitSoon() {
+    cancelOutlineTimer();
+    outlineTimer = window.setTimeout(() => LP.commitOutline(true), 700);
+  }
   function rowCaret() {
     const s = window.getSelection();
     if (!s.rangeCount) return null;
@@ -355,18 +373,37 @@ export function installPptxPanes(runtime: Window): void {
   }
   function bodyShape(s) { return s.shapes.find((x) => x.ph && x.type === 'text' && ['body', 'obj', 'subTitle'].includes(x.ph.type)); }
   LP.commitOutline = function (keepFocus) {
+    cancelOutlineTimer();
     if (!olDirty || !LP.outline) return;
     olDirty = false;
-    const rows = Array.from(LP.outline.children).map((r) => ({ title: r.classList.contains('title'), lvl: +r.dataset.lvl || 0, text: r.textContent.replace(/ /g, ' ') }));
+    const rows = Array.from(LP.outline.children).map((r) => ({ node: r, title: r.classList.contains('title'), lvl: +r.dataset.lvl || 0, text: r.textContent.replace(/ /g, ' ') }));
     const groups = [];
     for (const r of rows) {
-      if (r.title || !groups.length) groups.push({ title: r.title ? r.text : '', body: r.title ? [] : [r] });
+      if (r.title || !groups.length) groups.push({ heading: r.title ? r.node : null, title: r.title ? r.text : '', body: r.title ? [] : [r] });
       else groups[groups.length - 1].body.push(r);
     }
     const pres = L.pres;
+    // Match surviving titles before editing any text. A demoted title can be
+    // anywhere in the deck; its successor still owns its shapes and notes.
+    const original = pres.slides.slice();
+    const positions = new Map(original.map((slide, index) => [slide.id, index]));
+    const retained = new Set();
+    const hasBindings = groups.some(g => positions.has(g.heading?.dataset.slide));
+    let at = 0, inserted = 0;
     groups.forEach((g, i) => {
-      let s = pres.slides[i];
-      if (!s) { s = M.newSlide(pres, 'text', (pres.slides[i - 1] || pres.slides[0] || {}).design); M.insertSlides(pres, pres.slides.length, [s]); }
+      // An outline replaced with plain text has no heading IDs to match.
+      const index = hasBindings ? positions.get(g.heading?.dataset.slide) : i;
+      let s = original[index];
+      if (s && !retained.has(s)) {
+        at = index + inserted;
+      } else {
+        s = M.newSlide(pres, 'text', (pres.slides[at - 1] || pres.slides[0])?.design);
+        M.insertSlides(pres, at, [s]);
+        inserted++;
+      }
+      retained.add(s);
+      at++;
+      if (g.heading) g.heading.dataset.slide = s.id;
       let t = s.shapes.find((x) => x.ph && (x.ph.type === 'title' || x.ph.type === 'ctrTitle'));
       if (!t && g.title) { M.applyLayout(pres, s, s.layout === 'blank' || s.layout === 'contentOnly' ? 'titleOnly' : s.layout); t = s.shapes.find((x) => x.ph && (x.ph.type === 'title' || x.ph.type === 'ctrTitle')); }
       if (t && L.txt.plain(t.tx).replace(/\n/g, ' ') !== g.title) L.txt.setPlain(t.tx, g.title);
@@ -382,9 +419,10 @@ export function installPptxPanes(runtime: Window): void {
         });
       }
     });
-    /* titles removed: drop slides that only held text */
-    for (let i = pres.slides.length - 1; i >= groups.length; i--) {
+    // Keep unrepresented slides with artwork, as in the classic editor.
+    for (let i = pres.slides.length - 1; i >= 0; i--) {
       const s = pres.slides[i];
+      if (retained.has(s)) continue;
       const onlyText = s.shapes.every((x) => x.ph && x.type === 'text');
       if (onlyText && pres.slides.length > 1) pres.slides.splice(i, 1);
     }
@@ -401,11 +439,16 @@ export function installPptxPanes(runtime: Window): void {
   const NP = (P.notes = {});
   let removeNotesEditorListeners = () => {};
   NP.reactOwned = false;
+  NP.commit = function (slide, text, typing = false) {
+    if (!slide || slide.isMaster || E().slide() !== slide || (slide.notes || '') === text) return false;
+    L.hist.push(L.N('Notes'), typing ? 'notes:' + slide.id : undefined);
+    slide.notes = text;
+    // Notes do not repaint slide artwork, but still invalidate saved revisions and drafts.
+    window.VO?.changed?.(L.pres);
+    return true;
+  };
   NP.reactInput = function (editor) {
-    const s = E().slide();
-    if (!s || s.isMaster) return;
-    L.hist.push(L.N('Notes'), 'notes:' + s.id);
-    s.notes = editor.innerText.replace(/\n$/, '');
+    NP.commit(E().slide(), editor.innerText.replace(/\n$/, ''), true);
     if (!editor.textContent) editor.innerHTML = '';
   };
   NP.reactPaste = function (event) {
@@ -440,7 +483,7 @@ export function installPptxPanes(runtime: Window): void {
     NP.attachReactEditor = function (editor) {
       if (!NP.initialized || !editor?.isConnected) return () => {};
       const previous = NP.editor;
-      if (previous !== editor) editor.textContent = previous?.textContent || '';
+      // The React editor initializes from the active slide, not the hidden adapter.
       bindNotesEditor(editor, true);
       let attached = true;
       return () => {
@@ -526,7 +569,7 @@ export function installPptxPanes(runtime: Window): void {
         foot.appendChild(star);
       }
       if (s.trans && s.trans.after != null) foot.appendChild(h('span', { text: fmtSecs(s.trans.after) }));
-      foot.appendChild(h('span', { class: 'so-num' + (s.hidden ? ' hid' : ''), text: String(i + (L.pres.firstNum || 1)) }));
+      foot.appendChild(h('span', { class: 'so-num' + (s.hidden ? ' hid' : ''), text: String(i + (L.pres.firstNum ?? 1)) }));
       it.append(fr, foot);
       it.addEventListener('pointerdown', (e) => onSorterDown(e, i, it));
       it.addEventListener('dblclick', () => { E().goto(i); L.app.setView('normal'); });
@@ -536,7 +579,12 @@ export function installPptxPanes(runtime: Window): void {
     L.clear(SO.el).appendChild(grid);
   };
   const fmtSecs = (ms) => { const s = Math.round(ms / 1000); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
-  SO.mark = function () { L.$$('.so-it', SO.el).forEach((el) => el.classList.toggle('sel', L.app.slideSel.has(+el.dataset.i))); L.app.updateStatus(); L.ui.refresh(); if (SO.reactMounted) L.bus.emit('pptx-sorter-mark'); };
+  SO.mark = function () {
+    if (SO.reactMounted) L.bus.emit('pptx-sorter-mark');
+    else L.$$('.so-it', SO.el).forEach((el) => el.classList.toggle('sel', L.app.slideSel.has(+el.dataset.i)));
+    L.app.updateStatus();
+    L.ui.refresh();
+  };
   SO.reactSelectThumb = selectSorterThumb;
   function onSorterDown(e, i, it) {
     if (!selectSorterThumb(e, i)) return;
@@ -598,10 +646,10 @@ export function installPptxPanes(runtime: Window): void {
     notes.textContent = s.notes || '';
     notes.addEventListener('input', () => NV.updateNotes(s, notes.innerText.replace(/\n$/, '')));
     notes.addEventListener('paste', (e) => { e.preventDefault(); document.execCommand('insertText', false, (e.clipboardData && e.clipboardData.getData('text/plain')) || ''); });
-    page.append(sb, notes, h('div', { class: 'pv-hdr', style: `right:${pw * 0.05}px;bottom:${ph * 0.03}px`, text: String(E().idx + (L.pres.firstNum || 1)) }));
+    page.append(sb, notes, h('div', { class: 'pv-hdr', style: `right:${pw * 0.05}px;bottom:${ph * 0.03}px`, text: String(E().idx + (L.pres.firstNum ?? 1)) }));
     NV.el.appendChild(page);
   };
-  NV.updateNotes = function (slide, text) { L.hist.push(L.N('Notes'), 'notes:' + slide.id); slide.notes = text; };
+  NV.updateNotes = (slide, text) => NP.commit(slide, text, true);
 
   /* ================= Print Preview ================= */
   const PV = (P.preview = {});
@@ -1201,7 +1249,7 @@ export function installPptxPanes(runtime: Window): void {
       });
       list.appendChild(li);
     }
-    (L.app.onMountFrame || ((callback) => setTimeout(callback, 0)))(() => { const on = list.querySelector('.li.on'); if (on?.isConnected) on.scrollIntoView({ block: 'nearest' }); });
+    (L.app.onMountFrame || ((callback) => window.setTimeout(callback, 0)))(() => { const on = list.querySelector('.li.on'); if (on?.isConnected) on.scrollIntoView({ block: 'nearest' }); });
     const spd = ui.select([['slow', 'Slow'], ['med', 'Medium'], ['fast', 'Fast']], tr.spd || 'fast', (v) => L.app.setTransition((s) => { s.trans.spd = v; delete s.trans.dur; }));
     const snd = ui.select([['', '[No Sound]']], '', null, { disabled: true });
     const onClick = ui.check('On mouse click', tr.click !== false, (v) => L.app.setTransition((s) => { s.trans.click = v; }));
@@ -1225,8 +1273,8 @@ export function installPptxPanes(runtime: Window): void {
     ed.canvas.appendChild(ov);
     L.show.previewTransition(ov, L.pres, ed.slide(), L.pres.slides[ed.idx - 1]);
     let removeCleanup = () => {};
-    const timer = setTimeout(() => { removeCleanup(); ov.remove(); }, L.anim.transDur(ed.slide().trans) + 400);
-    removeCleanup = L.addMountCleanup(() => { clearTimeout(timer); ov.remove(); });
+    const timer = window.setTimeout(() => { removeCleanup(); ov.remove(); }, L.anim.transDur(ed.slide().trans) + 400);
+    removeCleanup = L.addMountCleanup(() => { window.clearTimeout(timer); ov.remove(); });
   };
   P.reactTransitionCatalog = function () {
     const slide = E().slide(), trans = slide?.trans || {};

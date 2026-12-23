@@ -97,7 +97,63 @@ test('React suite starts at Create File and mounts each full editor package', { 
         setTimeout(() => resolve({ shown, prompted, hidden: ![...document.querySelectorAll('.suite-side-links button')].some((item) => item.textContent.trim() === 'Install VibeOffice.work') }), 30);
       }, 0);
     })`), { shown: true, prompted: 1, hidden: true }, 'the Start Center offers the browser install prompt only when Chromium supplies an install event');
-    assert.deepEqual(await page.evaluate(`(async() => { const buttons=[...document.querySelectorAll('.suite-footer-links button')]; buttons.find((item)=>item.textContent.trim()==='Settings')?.click(); await new Promise((resolve)=>setTimeout(resolve,50)); const settings=document.querySelector('dialog[open]'); const settingsResult={title:settings?.querySelector('h2')?.textContent,language:!!settings?.querySelector('select[aria-label="Language"]'),look:!!settings?.querySelector('select[aria-label="Look"]')}; settings?.dispatchEvent(new Event('cancel',{cancelable:true})); buttons.find((item)=>item.textContent.trim()==='Themes')?.click(); await new Promise((resolve)=>setTimeout(resolve,50)); const themes=document.querySelector('dialog[open]'); const themesResult={title:themes?.querySelector('h2')?.textContent,language:!!themes?.querySelector('select[aria-label="Language"]'),look:!!themes?.querySelector('select[aria-label="Look"]')}; themes?.dispatchEvent(new Event('cancel',{cancelable:true})); buttons.find((item)=>item.textContent.trim()==='About')?.click(); await new Promise((resolve)=>setTimeout(resolve,50)); const dialog=document.querySelector('dialog[open]'); const link=dialog?.querySelector('a[href="/oss-licenses.html"]'); const about={about:dialog?.innerText.includes('About VibeOffice.work'),licenses:!!link}; dialog?.dispatchEvent(new Event('cancel',{cancelable:true})); return {settings:settingsResult,themes:themesResult,about}; })()`), { settings: { title: 'Settings', language: true, look: false }, themes: { title: 'Themes', language: false, look: true }, about: { about: true, licenses: true } }, 'Start Center keeps separate Settings and Themes dialogs alongside the shared About dialog');
+    assert.deepEqual(await page.evaluate(`(async()=>{
+      const paint=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const button=()=>document.querySelector('.suite-side-links:not(.suite-footer-links) button');
+      const calls=[];
+      const offer=async(name,userChoice,prompt=async()=>{})=>{
+        const event=new Event('beforeinstallprompt',{cancelable:true});
+        Object.assign(event,{prompt:()=>{calls.push(name);return prompt()},userChoice});
+        window.dispatchEvent(event); await paint();
+        return event.defaultPrevented;
+      };
+      let release;
+      const prevented=await offer('first',new Promise(r=>release=r));
+      const first=button(); first.click(); first.click(); await paint();
+      const consumed=!button();
+      await offer('second',Promise.resolve({outcome:'dismissed'}));
+      release({outcome:'dismissed'}); await paint();
+      const preserved=!!button(); button()?.click(); await paint();
+      await offer('expired',Promise.resolve({outcome:'dismissed'}),async()=>{throw new DOMException('expired','InvalidStateError')});
+      button()?.click(); await paint();
+      const expiredHidden=!button();
+      await offer('installed',Promise.resolve({outcome:'accepted'}));
+      window.dispatchEvent(new Event('appinstalled')); await paint();
+      return {prevented,consumed,preserved,calls,expiredHidden,hidden:!button()};
+    })()`),{prevented:true,consumed:true,preserved:true,calls:['first','second','expired'],expiredHidden:true,hidden:true},'a pending browser install prompt is single-use and cannot dismiss its successor');
+    const paintTheme = () => page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+    const previousLook = await page.evaluate(`(() => {
+      [...document.querySelectorAll('.suite-footer-links button')].find(button=>button.textContent.trim()==='Themes').click();
+      return VO.look.get();
+    })()`);
+    await paintTheme();
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.suite-look-card [data-look]')].map(el=>[el.dataset.look,!!el.querySelector('.suite-look-ribbon'),el.offsetHeight])`),
+      [['classic',false,132],['paper',false,132],['paper2016',true,132]],'Themes shows previews for both toolbar looks and the Ribbon');
+    if (process.env.THEME_SHOT) {
+      const {writeFile} = await import('node:fs/promises');
+      const {data} = await page.send('Page.captureScreenshot',{format:'png'});
+      await writeFile(process.env.THEME_SHOT,Buffer.from(data,'base64'));
+    }
+    for (const look of ['paper2016','paper','classic',previousLook]) {
+      const point = await page.evaluate(`(() => {
+        const card=document.querySelector('.suite-look-card [data-look="${look}"]').closest('button');
+        card.scrollIntoView({block:'nearest'});
+        const rect=card.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+        return card.contains(document.elementFromPoint(x,y))?{x,y}:null;
+      })()`);
+      assert.ok(point,`${look} card is clickable`);
+      for (const type of ['mousePressed','mouseReleased']) await page.send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
+      await paintTheme();
+      assert.deepEqual(await page.evaluate(`['wordx','excelx','pptx'].map(id=>{
+        const icon=document.querySelector('.suite-app-icon.'+id);
+        const strokes=[...icon.querySelectorAll('[stroke]')].map(el=>getComputedStyle(el).stroke);
+        return strokes.length>=3 && strokes.every(color=>color!=='none');
+      })`),[true,true,true],`${look}: document lines, grid and slide artwork are painted`);
+      assert.deepEqual(await page.evaluate(`[VO.look.get(),document.querySelector('.suite-preferences select').value,...[...document.querySelectorAll('.suite-look-card[aria-pressed=true] [data-look]')].map(el=>el.dataset.look)]`),[look,look,look]);
+    }
+    await page.evaluate(`document.querySelector('dialog[open]').dispatchEvent(new Event('cancel',{cancelable:true}))`);
+    await paintTheme();
+    assert.deepEqual(await page.evaluate(`(async() => { const buttons=[...document.querySelectorAll('.suite-footer-links button')]; buttons.find((item)=>item.textContent.trim()==='Settings')?.click(); await new Promise((resolve)=>setTimeout(resolve,50)); const settings=document.querySelector('dialog[open]'); const settingsResult={title:settings?.querySelector('h2')?.textContent,language:!!settings?.querySelector('select[aria-label="Language of menus, dialogs and new documents"]'),look:!!settings?.querySelector('select[aria-label="Look"]')}; settings?.dispatchEvent(new Event('cancel',{cancelable:true})); buttons.find((item)=>item.textContent.trim()==='Themes')?.click(); await new Promise((resolve)=>setTimeout(resolve,50)); const themes=document.querySelector('dialog[open]'); const themesResult={title:themes?.querySelector('h2')?.textContent,language:!!themes?.querySelector('select[aria-label^="Language"]'),look:!!themes?.querySelector('select[aria-label="Look"]')}; themes?.dispatchEvent(new Event('cancel',{cancelable:true})); buttons.find((item)=>item.textContent.trim()==='About')?.click(); await new Promise((resolve)=>setTimeout(resolve,50)); const dialog=document.querySelector('dialog[open]'); const link=dialog?.querySelector('a[href="/oss-licenses.html"]'); const about={about:dialog?.innerText.includes('About VibeOffice.work'),licenses:!!link}; dialog?.dispatchEvent(new Event('cancel',{cancelable:true})); return {settings:settingsResult,themes:themesResult,about}; })()`), { settings: { title: 'Settings', language: true, look: false }, themes: { title: 'Themes', language: false, look: true }, about: { about: true, licenses: true } }, 'Start Center keeps separate Settings and Themes dialogs alongside the shared About dialog');
     assert.deepEqual(await page.evaluate("fetch('/manifest.webmanifest').then((response)=>response.json()).then((manifest)=>({shortcuts:manifest.shortcuts.map(({url,description})=>[url,description]),screenshots:manifest.screenshots.map(({src,label})=>[src,label])}))"), {
       shortcuts: [['./?new=wordx', 'A blank document in Wordx'], ['./?new=excelx', 'A blank workbook in Excelx'], ['./?new=pptx', 'A blank presentation in PPTX']],
       screenshots: [['wordx/preview.jpg', 'Wordx, the word processor'], ['excelx/preview.jpg', 'Excelx, the spreadsheet'], ['pptx/preview.jpg', 'PPTX, the presentation editor']],
@@ -125,6 +181,8 @@ test('React suite starts at Create File and mounts each full editor package', { 
           window.__davRequests.push({ method: init.method, authorization: init.headers?.Authorization });
           return new Response('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/archive/</d:href><d:propstat><d:prop><d:displayname>Archive</d:displayname><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response><d:response><d:href>/dav/react-suite-sample.txt</d:href><d:propstat><d:prop><d:displayname>react-suite-sample.txt</d:displayname><d:getetag>"dav-v1"</d:getetag><d:getcontenttype>text/plain</d:getcontenttype></d:prop></d:propstat></d:response></d:multistatus>', { status: 207 });
         }
+        if (requestUrl.pathname === '/dav/archive/' && window.__holdDavFolder) return new Promise(resolve=>{window.__heldFolder={resolve,signal:init.signal}});
+        if (requestUrl.pathname === '/dav/archive/' && window.__failDavFolder) return new Response('',{status:403});
         if (requestUrl.pathname === '/dav/archive/' && init.method === 'PROPFIND') return new Response('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/archive/</d:href><d:propstat><d:prop><d:displayname>Archive</d:displayname><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>', { status: 207 });
         if (requestUrl.pathname === '/dav/react-suite-sample.txt' && init.method === 'GET') {
           window.__davRequests.push({ method: init.method, authorization: init.headers?.Authorization });
@@ -145,6 +203,25 @@ test('React suite starts at Create File and mounts each full editor package', { 
     await page.evaluate("window.__runtimeErrors=[];window.addEventListener('error',(event)=>window.__runtimeErrors.push(String(event.error||event.message)))");
     await page.evaluate("[...document.querySelectorAll('.suite-start button')].find((button)=>button.textContent.includes('URL'))?.click()");
     assert.equal(await page.evaluate("!!document.querySelector('dialog:modal input[type=url]')"), true, 'Start Center URL opening uses the shared React modal');
+    const cancelledUrl = await page.evaluate(`(async()=>{
+      const original=window.fetch, paint=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const input=document.querySelector('dialog:modal input[type=url]');
+      const reads=[];
+      try {
+        window.fetch=(url,options)=>String(url).endsWith('/delayed.txt')
+          ? new Promise(resolve=>reads.push({resolve,signal:options.signal})) : original(url,options);
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,location.origin+'/delayed.txt');
+        input.dispatchEvent(new Event('input',{bubbles:true})); await paint();
+        input.form.requestSubmit(); input.form.requestSubmit(); await paint();
+        input.form.querySelector('button[type=button]').click(); await paint();
+        [...document.querySelectorAll('.suite-start button')].find(b=>b.textContent.includes('URL')).click(); await paint();
+        const ready=document.querySelector('dialog:modal button[type=submit]')?.disabled===false;
+        for(const read of reads) read.resolve(new Response('Late text'));
+        await paint();
+        return [reads.length,reads.every(read=>read.signal?.aborted),ready,document.querySelector('dialog:modal input[type=url]')?.value,!!document.querySelector('.vibe-editor')];
+      } finally { window.fetch=original; }
+    })()`);
+    assert.deepEqual(cancelledUrl,[1,true,true,'',false],'cancel aborts a single URL request and late success leaves the new form ready');
     await page.evaluate("document.querySelector('dialog:modal input[type=url]').focus()");
     await page.send('Input.insertText', { text: `${process.env.BASE}/url-sample.txt` });
     await page.evaluate("document.querySelector('dialog:modal form').requestSubmit()");
@@ -163,6 +240,22 @@ test('React suite starts at Create File and mounts each full editor package', { 
     await page.evaluate("document.querySelector('dialog:modal form').requestSubmit()");
     const usernameReady = await page.evaluate("new Promise((resolve) => { const end=Date.now()+5000; const poll=()=>{ const dialog=[...document.querySelectorAll('dialog:modal')].at(-1); dialog?.querySelector('input') && dialog.querySelector('h2')?.textContent==='Username' ? resolve({title:dialog.querySelector('h2')?.textContent,modal:dialog.matches(':modal')}) : Date.now()>end ? resolve(false) : setTimeout(poll,50); }; poll(); })");
     assert.deepEqual(usernameReady, { title: 'Username', modal: true }, 'WebDAV credentials use the shared native modal dialog');
+    for (const step of ['Username','Password']) {
+      if (step==='Password') {
+        await page.evaluate("[...document.querySelectorAll('dialog:modal')].at(-1).querySelector('form').requestSubmit()");
+        await paintTheme();
+      }
+      assert.equal(await page.evaluate("[...document.querySelectorAll('dialog:modal')].at(-1).querySelector('h2').textContent"),step);
+      await page.evaluate("[...document.querySelectorAll('dialog:modal')].at(-1).querySelector('button[type=button]').click()");
+      await paintTheme();
+      assert.deepEqual(await page.evaluate(`(()=>{
+        const dialog=document.querySelector('dialog:modal');
+        return [window.__davRequests.length,dialog.querySelector('button[type=submit]').disabled,
+          !!dialog.querySelector('section,[role=alert]'),dialog.querySelector('input').value];
+      })()`),[0,false,false,`${process.env.BASE}/dav/`],`cancelling ${step} must not start anonymous WebDAV access`);
+      await page.evaluate("document.querySelector('dialog:modal form').requestSubmit()");
+      await paintTheme();
+    }
     await page.evaluate("document.querySelectorAll('dialog:modal input')?.item(document.querySelectorAll('dialog:modal input').length-1)?.focus()");
     await page.send('Input.insertText', { text: 'user' });
     await page.evaluate("[...document.querySelectorAll('dialog:modal')].at(-1)?.querySelector('button[type=submit]').click()");
@@ -173,6 +266,18 @@ test('React suite starts at Create File and mounts each full editor package', { 
     await page.evaluate("[...document.querySelectorAll('dialog:modal')].at(-1)?.querySelector('button[type=submit]').click()");
     const davFileReady = await page.evaluate("new Promise((resolve) => { const end=Date.now()+5000; const poll=()=>{ const button=[...document.querySelectorAll('dialog:modal button')].find((item)=>item.textContent.includes('react-suite-sample.txt')); button?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,50); }; poll(); })");
     assert.equal(davFileReady, true, 'the WebDAV React browser lists the available document');
+    assert.deepEqual(await page.evaluate(`(async()=>{
+      const dialog=document.querySelector('dialog:modal'), folder=dialog.querySelector('section p');
+      const root=folder.textContent;
+      window.__failDavFolder=true;
+      try {
+        [...dialog.querySelectorAll('button')].find(item=>item.textContent==='Archive/').click();
+        const end=Date.now()+2000;
+        while(!dialog.querySelector('[role=alert]') && Date.now()<end) await new Promise(r=>requestAnimationFrame(r));
+        return [dialog.querySelector('[role=alert]')?.textContent.includes('403'),folder.textContent===root,
+          [...dialog.querySelectorAll('button')].some(item=>item.textContent==='Back'),dialog.innerText.includes('react-suite-sample.txt')];
+      } finally { delete window.__failDavFolder; }
+    })()`),[true,true,false,true],'failed WebDAV navigation retains the actual parent, listing and Back state');
     await page.evaluate("[...document.querySelectorAll('dialog:modal button')].find((item)=>item.textContent.includes('react-suite-sample.txt'))?.click()");
     const davOpened = await page.evaluate("new Promise((resolve) => { const end=Date.now()+8000; const poll=()=>{ const name=window.L?.app?.fileName||''; name.includes('react-suite-sample') ? resolve(name) : Date.now()>end ? resolve(false) : setTimeout(poll,50); }; poll(); })");
     assert.match(davOpened, /react-suite-sample/);
@@ -186,6 +291,18 @@ test('React suite starts at Create File and mounts each full editor package', { 
     await page.evaluate("[...document.querySelectorAll('dialog:modal')].at(-1)?.querySelectorAll('button').length && [...document.querySelectorAll('dialog:modal button')].find((button)=>button.textContent.includes('WebDAV'))?.click()");
     const saveAsBrowserReady = await page.evaluate("new Promise((resolve) => { const end=Date.now()+5000; const poll=()=>{ const dialog=[...document.querySelectorAll('dialog:modal')].at(-1); dialog?.querySelector('button') && [...dialog.querySelectorAll('button')].some((button)=>button.textContent.includes('Archive')) ? resolve(true) : Date.now()>end ? resolve(false) : setTimeout(poll,50); }; poll(); })");
     assert.equal(saveAsBrowserReady, true, 'Save As can browse to another WebDAV folder');
+    assert.deepEqual(await page.evaluate(`(async()=>{
+      const paint=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const browser=()=>document.querySelector('dialog:modal section[aria-label="WebDAV files"]');
+      window.__holdDavFolder=true;
+      [...browser().querySelectorAll('button')].find(b=>b.textContent==='Archive/').click(); await paint();
+      browser().closest('dialog').querySelector(':scope > button').click(); await paint();
+      delete window.__holdDavFolder;
+      [...document.querySelectorAll('dialog:modal button')].find(b=>b.textContent.includes('WebDAV')).click(); await paint();
+      const held=window.__heldFolder; delete window.__heldFolder;
+      held.resolve(new Response('<d:multistatus xmlns:d="DAV:"/>',{status:207})); await paint();
+      return [held.signal?.aborted,browser()?.innerText.includes('react-suite-sample.txt'),browser()?.querySelector('p')?.textContent];
+    })()`),[true,true,`${process.env.BASE}/dav/`],'cancelled WebDAV listing cannot replace the reopened save destination');
     await page.evaluate("[...document.querySelectorAll('dialog:modal button')].find((button)=>button.textContent.includes('Archive'))?.click()");
     const saveAsFolderReady = await page.evaluate(`new Promise((resolve) => { const end=Date.now()+5000; const poll=()=>{ const dialog=[...document.querySelectorAll('dialog:modal')].at(-1); const section=dialog?.querySelector('section[aria-label="WebDAV files"]'); const save=[...(section?.querySelectorAll('button') || [])].find((button)=>button.textContent.trim()==='Save As'); section?.querySelector('p')?.textContent==='Archive' && save && !save.disabled ? resolve(true) : Date.now()>end ? resolve(false) : setTimeout(poll,25); }; poll(); })`);
     assert.equal(saveAsFolderReady, true, 'Save As waits for the destination folder listing before selecting it');
@@ -257,8 +374,8 @@ test('React suite starts at Create File and mounts each full editor package', { 
     assert.ok(!layoutService.classicLayout && layoutService.mount === 'function' && layoutService.paginate === 'function' && layoutService.pageCount > 0 && layoutService.root === 'pages', `the Wordx package installs its pagination and layout engine without loading the classic module: ${JSON.stringify(layoutService)}`);
     assert.deepEqual(await page.evaluate("(() => { const root=document.querySelector('.vibe-editor__engine #pages'),sizer=root?.parentElement; return {reactOwned:root?.dataset.reactOwned,editable:root?.contentEditable,role:root?.getAttribute('role'),sizer:sizer?.className,sizerOwned:sizer?.dataset.reactOwned,scroller:sizer?.parentElement?.id}; })()"), { reactOwned: 'wordx-pages', editable: 'true', role: 'textbox', sizer: 'sizer', sizerOwned: 'wordx-page-sizer', scroller: 'scroller' }, 'Wordx React owns the editable page host and its layout sizer while the document engine fills them');
     assert.equal(await page.evaluate("new Promise((resolve)=>{const root=document.querySelector('.vibe-editor__engine #pages'),original=VO.t,oldLang=document.documentElement.lang;VO.t=(message,...values)=>message==='Document'?'Localized document editor':original(message,...values);document.documentElement.lang='ja';window.dispatchEvent(new Event('vo-language'));const end=Date.now()+1200,restore=()=>{VO.t=original;document.documentElement.lang=oldLang;window.dispatchEvent(new Event('vo-language'))},poll=()=>{if(root?.getAttribute('aria-label')==='Localized document editor'){restore();resolve(true)}else if(Date.now()>end){restore();resolve(false)}else setTimeout(poll,20)};poll()})"), true, 'the React-owned Wordx editing surface refreshes its accessible name from the active translator');
-    const renderService = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1800;const poll=()=>{const value={classicRenderer:window.__VIBE_OFFICE_DIRECT_HOST__.loadedLegacyScripts.some((path)=>path.endsWith('/wordx/js/render.js')),apis:['para','fillRuns','tblMap','cellStyle','image','lineFactor'].every((key)=>typeof L.R[key]==='function'),paragraphs:document.querySelectorAll('.vibe-editor__engine #pages .pg').length}; if(value.paragraphs>0 || Date.now()>end) resolve(value); else setTimeout(poll,25)};poll()})");
-    assert.ok(!renderService.classicRenderer && renderService.apis, `the Wordx package installs document rendering without loading the classic module: ${JSON.stringify(renderService)}`);
+    const renderService = await page.evaluate(`({classicRenderer:window.__VIBE_OFFICE_DIRECT_HOST__.loadedLegacyScripts.some(path=>path.endsWith('/wordx/js/render.js')),apis:['para','fillRuns','tblMap','cellStyle','image','lineFactor'].every(key=>typeof L.R[key]==='function'),paragraphs:document.querySelectorAll('.vibe-editor__engine #pages .pg .p').length,fonts:typeof VO.localFonts?.subscribe,root:document.querySelector('#root')?.childElementCount})`);
+    assert.ok(!renderService.classicRenderer && renderService.apis && renderService.paragraphs > 0, `Wordx renders paragraphs after language changes: ${JSON.stringify({renderService,errors:page.errors})}`);
     assert.deepEqual(await page.evaluate("({classicDrawTool:window.__VIBE_OFFICE_DIRECT_HOST__.loadedLegacyScripts.some((path)=>path.endsWith('/wordx/js/drawtool.js')),start:typeof L.drawtool.start,begin:typeof L.drawtool.reactBegin,commit:typeof L.drawtool.reactCommit,abort:typeof L.drawtool.reactAbort})"), { classicDrawTool: false, start: 'function', begin: 'function', commit: 'function', abort: 'function' }, 'the Wordx package installs the drawing adapter used by React interactions without loading its classic gesture module');
     assert.deepEqual(await page.evaluate("({classicOutlineModule:window.__VIBE_OFFICE_DIRECT_HOST__.loadedLegacyScripts.some((path)=>path.endsWith('/wordx/js/outline.js')),render:typeof L.outline.render,level:typeof L.outline.levelOf,edit:typeof L.outline.setLevel,reactPointer:typeof L.outline.reactPointerDown})"), { classicOutlineModule: false, render: 'function', level: 'function', edit: 'function', reactPointer: 'function' }, 'the Wordx package installs its outline engine adapter without loading the classic module');
     assert.deepEqual(await page.evaluate("({classicAutoCorrect:window.__VIBE_OFFICE_DIRECT_HOST__.loadedLegacyScripts.some((path)=>path.endsWith('/wordx/js/autocorrect.js')),type:typeof L.autocorrect.afterType,entries:typeof L.autocorrect.list,accept:typeof L.autocorrect.reactAcceptTip})"), { classicAutoCorrect: false, type: 'function', entries: 'function', accept: 'function' }, 'the Wordx package installs AutoCorrect and React suggestion services without loading the classic module');
@@ -269,7 +386,7 @@ test('React suite starts at Create File and mounts each full editor package', { 
     assert.ok(!findAdapter.classicFind && findAdapter.search === 'function' && findAdapter.replace === 'function' && findAdapter.layout === 'function' && findAdapter.highlight === 'function', `the Wordx package installs matching/highlight services behind the React Find/Replace UI without loading the classic module: ${JSON.stringify(findAdapter)}`);
     assert.deepEqual(await page.evaluate("(() => { const previous=L.D.doc, memo=L.templates.build('memo'); return {title:memo.props.template,blocks:memo.main.blocks.length,restored:L.D.doc===previous,categories:L.templates.categories()}; })()"), { title: 'Professional Memo', blocks: 10, restored: true, categories: ['General', 'Letters & Faxes', 'Memos', 'Reports', 'Other Documents'] }, 'the package-owned Wordx template service builds documents and restores the active model context');
     assert.deepEqual(await page.evaluate("(() => { const previous=L.D.doc; const blocks=L.templates.list().map(({id})=>[id,L.templates.build(id).main.blocks.length]); return {blocks,restored:L.D.doc===previous}; })()"), { blocks: [['letter', 10], ['memo', 10], ['fax', 5], ['resume', 17], ['report', 15], ['agenda', 5], ['minutes', 22], ['todo', 17], ['flyer', 10], ['recipe', 16]], restored: true }, 'every package-owned Wordx template builds its document structure without replacing the active editor model');
-    const rulerTabReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+5000;const poll=()=>{const button=document.querySelector('#rcorner .tabsel');button?resolve({label:button.getAttribute('aria-label'),kind:L.rulers?.tabKind?.()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll()})");
+    const rulerTabReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1500;const poll=()=>{const button=document.querySelector('#rcorner .tabsel');button?resolve({label:button.getAttribute('aria-label'),kind:L.rulers?.tabKind?.()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll()})");
     assert.deepEqual(rulerTabReady, { label: 'Left Tab', kind: 'left' }, 'the Wordx React layer owns the ruler tab selector and reads its engine-backed state');
     await page.evaluate("document.querySelector('#rcorner .tabsel').click()");
     assert.deepEqual(await page.evaluate("({label:document.querySelector('#rcorner .tabsel').getAttribute('aria-label'),kind:L.rulers.tabKind()})"), { label: 'Center Tab', kind: 'center' }, 'the React ruler tab selector cycles through the engine tab-stop types');
@@ -520,6 +637,38 @@ test('React suite starts at Create File and mounts each full editor package', { 
       assert.equal(recentIsolation.opens, 0, `${label} never opens the legacy Recent Files database`);
       assert.equal(recentIsolation.recoveryRegistered, true, `${label} retains local draft recovery without consulting the legacy Recent Files database`);
       if (index === 0) {
+        assert.deepEqual(await page.evaluate(`(async()=>{
+          const descriptor=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+          const {D,ed,app}=L, reads=[];
+          const paragraph=()=>D.firstPara(D.doc.main.blocks);
+          const select=(a,b)=>ed.setSel(D.pos(paragraph(),a),D.pos(paragraph(),b));
+          const text=()=>D.ptext(paragraph());
+          try {
+            Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:()=>new Promise(resolve=>reads.push(resolve))}});
+            select(0,0); ed.pasteText('abcd');
+            select(1,3);
+            const moved=app.paste();
+            select(2,3);
+            reads.shift()('stale'); await moved;
+            const afterMove=text();
+            const original=D.doc, sequence=D.hist.seq, pending=app.paste();
+            app.loadDoc(D.newDoc(),'Temporary',{newWindow:true});
+            const other=text();
+            await app.closeDocument();
+            const restored=[D.doc===original,D.hist.seq===sequence,ed.sel.a.o,ed.sel.f.o];
+            reads.shift()('old-window'); await pending;
+            const afterReturn=[other,restored,text(),D.hist.seq===sequence];
+            const earlier=app.paste(), latest=app.paste();
+            reads.shift()('older'); await earlier;
+            const afterEarlier=text();
+            reads.shift()('新'); await latest;
+            const afterLatest=text();
+            D.undo(); const afterUndo=text(); D.undo();
+            return [afterMove,afterReturn,afterEarlier,afterLatest,afterUndo,text()];
+          } finally {
+            if (descriptor) Object.defineProperty(navigator,'clipboard',descriptor); else delete navigator.clipboard;
+          }
+        })()`),['abcd',['',[true,true,2,3],'abcd',true],'abcd','ab新d','abcd',''],'Wordx paste respects document activation, both selection endpoints and the latest request; stale reads add no undo steps');
         assert.equal(await page.evaluate('L.ribbonSpec().owner'), 'wordx-package', 'Wordx direct-host installs its app-specific Ribbon definition from the Wordx package before engine startup');
         assert.equal(await page.evaluate("VO.reactDirectHost.loadedLegacyScripts.some((path)=>path.endsWith('/wordx/js/ribbon.js'))"), false, 'the Wordx React package replaces the legacy Ribbon definition without loading its classic source module');
         const scoutShellReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+3000;const poll=()=>{document.querySelector('.vibeoffice-legacy-root [data-react-owned=scout-assistant]')?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20)};poll()})");
@@ -797,6 +946,11 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("new Promise((resolve)=>setTimeout(resolve,20))");
         await page.evaluate("document.querySelector('.pptx-wordart-gallery-dialog button.primary').click()");
         assert.equal(await page.evaluate('window.__pptxWordArtSelection'),7,'React LettersArt Gallery forwards the selected style index through the existing callback');
+        assert.equal(await page.evaluate(`(async()=>{
+          const end=Date.now()+1200;
+          while(document.querySelector('.pptx-wordart-gallery-dialog') && Date.now()<end) await new Promise(r=>setTimeout(r,10));
+          return !document.querySelector('.pptx-wordart-gallery-dialog');
+        })()`),true,'the first LettersArt gallery unmounts before a new keyboard session');
         const wordArtKeyboardApply = await page.evaluate("(async()=>{window.__pptxWordArtKeyboardApply=null;L.dlg.wordartGallery((index)=>{window.__pptxWordArtKeyboardApply=index},1);const end=Date.now()+1000;while(!document.querySelector('.pptx-wordart-gallery-dialog [role=option]')&&Date.now()<end)await new Promise((resolve)=>setTimeout(resolve,10));let list=document.querySelector('.pptx-wordart-gallery-dialog .wa-grid'),options=[...list.querySelectorAll('[role=option]')],selected=options.find((item)=>item.getAttribute('aria-selected')==='true');selected.focus();selected.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}));await new Promise((resolve)=>setTimeout(resolve,0));selected=options.find((item)=>item.getAttribute('aria-selected')==='true');const last=options.indexOf(selected);selected.dispatchEvent(new KeyboardEvent('keydown',{key:' ',bubbles:true,cancelable:true}));await new Promise((resolve)=>setTimeout(resolve,0));return {last,applied:window.__pptxWordArtKeyboardApply};})()");
         assert.deepEqual(wordArtKeyboardApply, { last: wordArtGalleryReady.count - 1, applied: wordArtGalleryReady.count - 1 }, 'React LettersArt gallery End and Space apply the focused style through its existing callback');
         const photoAlbumReady = await page.evaluate("(()=>{window.__pptxPhotoAlbumResult=null;window.__pptxCreatePhotoAlbum=L.app.createPhotoAlbum;L.app.createPhotoAlbum=async(photos,layout,frame,captions)=>{window.__pptxPhotoAlbumResult={names:photos.map((photo)=>photo.name),layout,frame,captions};return true};L.dlg.photoAlbum();return new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const dialog=document.querySelector('.pptx-photo-album-dialog'),selects=dialog?.querySelectorAll('select');dialog?resolve({title:dialog.querySelector('h2')?.textContent,layouts:selects[1]?.options.length,frames:selects[2]?.options.length,createDisabled:dialog.querySelector('button.primary')?.disabled}):Date.now()>end?resolve(false):setTimeout(poll,20)};poll()})})()");
@@ -2395,6 +2549,28 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.deepEqual(researchResult, { owned: true, legacyHidden: true, match: 'Research Needle' }, 'Wordx Research document lookup renders results in React');
         await page.evaluate("document.querySelector('#react-wordx-task-body .search-hit').click()");
         assert.equal(await page.evaluate("L.O.textRange(...L.ed.range(),' ')"), 'Research Needle', 'a React Research hit selects the matching document text');
+        const researchRace = await page.evaluate(`(async()=>{
+          const root=document.querySelector('#react-wordx-task-body'), input=root.querySelector('input'), source=root.querySelector('select');
+          const th=L.thesaurus, {load,lookup}=th;
+          let release;
+          const paint=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const submit=async(value,service)=>{
+            source.value=service; source.dispatchEvent(new Event('change',{bubbles:true}));
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);
+            input.dispatchEvent(new Event('input',{bubbles:true})); await paint();
+            root.querySelector('button.btn.small').click(); await paint();
+          };
+          try {
+            th.load=()=>new Promise(r=>{release=r}); th.lookup=()=>({senses:[],ants:[]});
+            await submit('Needle','all');
+            if(!release) throw new Error('Research did not start the delayed lookup');
+            await submit('Wordx','document');
+            release(); await paint();
+            const hit=root.querySelector('.search-hit'); hit.click();
+            return [hit.querySelector('b').textContent,L.O.textRange(...L.ed.range(),' ')];
+          } finally { th.load=load; th.lookup=lookup; }
+        })()`);
+        assert.deepEqual(researchRace,['Wordx','Wordx'],'a delayed All Reference Books lookup cannot replace newer results or their selection targets');
         await page.evaluate("L.app.newDocument({build:(doc)=>{const one=L.D.para([L.D.text('Map Heading One')]);one.pPr.style='Heading1';const two=L.D.para([L.D.text('Map Heading Two')]);two.pPr.style='Heading2';const three=L.D.para([L.D.text('Map Heading Three')]);three.pPr.style='Heading1';doc.main.blocks=[one,two,three]}}).then(()=>L.app.toggleDocMap(true))");
         const docMap = await page.evaluate("new Promise((resolve) => { const end=Date.now()+1500; const poll=()=>{ const root=document.querySelector('#react-wordx-docmap'), items=root?.querySelectorAll('.dm-item'); items?.length===3?resolve({items:[...items].map((item)=>item.textContent.trim()),legacyChildrenHidden:[...document.querySelector('#docmap').children].filter((child)=>child.id!=='react-wordx-docmap').every((child)=>getComputedStyle(child).display==='none')}):Date.now()>end?resolve(false):setTimeout(poll,20); }; poll(); })");
         assert.deepEqual(docMap, { items: ['−Map Heading One','Map Heading Two','Map Heading Three'], legacyChildrenHidden: true }, 'Wordx Document Map headings and hierarchy are React-rendered');
@@ -2409,7 +2585,21 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#react-wordx-docmap .dm-item')].map((item)=>item.textContent.trim())"), ['+Map Heading One','Map Heading Three'], 'React Document Map collapses and expands heading descendants');
         await page.evaluate("document.querySelector('#react-wordx-docmap .dm-item:last-child').click()");
         assert.equal(await page.evaluate("L.ed.sel.f.p===L.D.allParas(L.D.doc)[2]"), true, 'selecting a React Document Map heading navigates to its paragraph');
-        await page.evaluate("document.querySelector('#react-wordx-docmap .dm-item:first-child').focus()");
+        const disclosure = async (key,code,vk,expected) => {
+          await page.evaluate("document.querySelector('#react-wordx-docmap .dm-item:first-child .dm-tog').focus()");
+          await page.send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk,text:key==='Enter'?'\r':' '});
+          await page.send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});
+          return page.evaluate(`(async()=>{
+            const map=document.querySelector('#react-wordx-docmap'), end=Date.now()+1000;
+            while(map.querySelectorAll('.dm-item').length!==${expected} && Date.now()<end) await new Promise(r=>setTimeout(r,15));
+            const toggle=map.querySelector('.dm-tog');
+            return [map.querySelectorAll('.dm-item').length,document.activeElement===toggle,
+              L.ed.sel.f.p===L.D.allParas(L.D.doc)[2],toggle.getAttribute('aria-expanded'),map.querySelectorAll('button.dm-tog').length];
+          })()`);
+        };
+        assert.deepEqual(await disclosure('Enter','Enter',13,3),[3,true,true,'true',1],'Enter expands only the heading branch, retaining button focus and document selection');
+        assert.deepEqual(await disclosure(' ','Space',32,2),[2,true,true,'false',1],'Space collapses only the heading branch; leaf headings have no empty controls');
+        await page.evaluate("document.querySelector('#react-wordx-docmap .dm-item:first-child [role=button]').focus()");
         await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
         await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
         assert.equal(await page.evaluate("L.ed.sel.f.p===L.D.allParas(L.D.doc)[0]"), true, 'Enter activates a focused React Document Map heading');
@@ -2422,6 +2612,25 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
         await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
         assert.deepEqual(await page.evaluate("(()=>{const result=window.__thumbSelectArgs;L.panes.reactThumbSelect=window.__oldThumbSelect;delete window.__oldThumbSelect;delete window.__thumbSelectArgs;return result})()"), [[0]], 'Enter activates the focused React page thumbnail through the existing page-navigation adapter');
+        const thumbnailLayout = await page.evaluate(`(async()=>{
+          const source=L.layout.pages[0].el, thumb=document.querySelector('#react-wordx-docmap .thumb');
+          const link=document.createElement('a'); link.id='wordx-page-link-probe'; link.href='#docmap'; link.textContent='Layout probe';
+          const wait=async visible=>{
+            const end=Date.now()+1000;
+            while(thumb.textContent.includes('Layout probe')!==visible && Date.now()<end) await new Promise(resolve=>setTimeout(resolve,15));
+            return thumb.textContent.includes('Layout probe');
+          };
+          source.append(link);
+          try {
+            L.bus.emit('layout-done',{pages:L.layout.pages.length});
+            const shown=await wait(true), copy=thumb.querySelector('a[href="#docmap"]');
+            copy?.focus();
+            const isolated=[!!copy,document.activeElement===thumb,document.querySelectorAll('#wordx-page-link-probe').length,link.isConnected];
+            L.layout.render();
+            return {shown,isolated,removed:!(await wait(false)),current:thumb.getAttribute('aria-current')};
+          } finally {link.remove()}
+        })()`);
+        assert.deepEqual(thumbnailLayout,{shown:true,isolated:[true,true,1,true],removed:true,current:'page'},'Wordx thumbnails reflect in-place layout and repagination without duplicate targets or focusable page links');
         await page.evaluate("L.panes.task.show('mailmerge')");
         assert.equal(await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1500;const poll=()=>{const root=document.querySelector('#react-wordx-task-body');root?.querySelectorAll('input[type=radio]').length===4?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20);};poll()})"),true,'React task-pane switching refreshes the Mail Merge body');
         assert.deepEqual(await page.evaluate("({owned:document.querySelector('#react-wordx-task-body').classList.contains('vibeoffice-react-owned'),legacyHidden:getComputedStyle(document.querySelector('#taskpane > .tp-body')).display==='none',step:document.querySelector('#react-wordx-task-body .tp-h')?.textContent.trim(),types:[...document.querySelectorAll('#react-wordx-task-body input[type=radio]')].length})"), { owned: true, legacyHidden: true, step: 'Select document type', types: 4 }, 'Wordx Mail Merge wizard step one is React-rendered');
@@ -2471,6 +2680,60 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.send('Input.insertText', { text: 'React speaker notes' });
         const noteInput = await page.evaluate(`new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>{ const value=L.pres.slides[L.ed.idx].notes; value==='React speaker notes'?resolve(value):Date.now()>end?resolve(value):setTimeout(poll,10); }; poll(); })`);
         assert.equal(noteInput, 'React speaker notes', 'React speaker-notes typing updates the current slide and its history adapter');
+        const pageNumberZero=await page.evaluate(`(async()=>{
+          L.pres.firstNum=0; L.bus.emit('slides-changed'); L.bus.emit('pptx-slides-mark');
+          const nums=[...document.querySelectorAll('#react-slides-root .th-num')].map(n=>n.textContent);
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const rail=[...document.querySelectorAll('#react-slides-root .th-num')].map(n=>n.textContent);
+          L.app.setView('sorter');
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          return {nums:rail,sorter:[...document.querySelectorAll('.sorter .so-num')].map(n=>n.textContent)};
+        })()`);
+        assert.equal(pageNumberZero.nums[0],'0','PPTX rail preserves a zero first slide number');
+        assert.equal(pageNumberZero.sorter[0],'0','PPTX sorter preserves a zero first slide number');
+        const notesSave=await page.evaluate(`(async()=>{
+          const {app,pres,hist}=L, original={save:L.saveFile,saved:VO.saved,name:app.fileName,type:app.fileType,bound:app.saved};
+          const before=VO.changeCount(pres); let acknowledgements=0,bytes=0;
+          try {
+            VO.saved=()=>{acknowledgements++};
+            L.saveFile=async(name,blob)=>{
+              bytes=blob.size;
+              const editor=document.querySelector('#react-notes-root .notes-in');
+              editor.innerText='Typed while saving';editor.dispatchEvent(new InputEvent('input',{bubbles:true}));
+              return 'saved';
+            };
+            const result=await app.exportAs('pptx',app.fileName);
+            const state={result,written:bytes>0,notes:pres.slides[L.ed.idx].notes,revision:VO.changeCount(pres)-before,dirty:hist.dirty,acknowledgements};
+            hist.doUndo();
+            return {...state,undo:pres.slides[L.ed.idx].notes};
+          } finally {
+            L.saveFile=original.save;VO.saved=original.saved;app.fileName=original.name;app.fileType=original.type;app.saved=original.bound;app.updateTitle();
+          }
+        })()`);
+        assert.deepEqual(notesSave,{result:'saved',written:true,notes:'Typed while saving',revision:1,dirty:true,acknowledgements:0,undo:'React speaker notes'},'a notes edit after PPTX serialization remains unsaved and does not discard its draft');
+        const canvasSave=await page.evaluate(`(async()=>{
+          const {app,pres,hist,ed}=L, original={save:L.saveFile,saved:VO.saved,timer:window.setTimeout,bound:app.saved,type:app.fileType};
+          const shape=ed.slide().shapes[0], x=shape.x;
+          let flush, before, acknowledgements=0;
+          try {
+            VO.saved=()=>{acknowledgements++};
+            L.saveFile=async()=>{
+              before=VO.changeCount(pres);
+              window.setTimeout=(fn,ms,...args)=>{if(ms!==120)return original.timer(fn,ms,...args);flush=fn;return -1};
+              ed.commit('Move while saving',()=>{shape.x=x+12},{shapeOnly:[shape.id]});
+              window.setTimeout=original.timer;
+              return 'saved';
+            };
+            const result=await app.exportAs('pptx',app.fileName);
+            const state={result,dirty:hist.dirty,revision:VO.changeCount(pres)-before,acknowledgements,moved:shape.x-x};
+            flush(); state.afterPreview=VO.changeCount(pres)-before;
+            hist.doUndo();state.undone=ed.slide().shapes[0].x===x;
+            return state;
+          } finally {
+            window.setTimeout=original.timer; L.saveFile=original.save;VO.saved=original.saved;app.fileType=original.type;app.saved=original.bound;
+          }
+        })()`);
+        assert.deepEqual(canvasSave,{result:'saved',dirty:true,revision:1,acknowledgements:0,moved:12,afterPreview:1,undone:true},'canvas edits invalidate a pending save immediately, not after thumbnail debounce or twice');
         await page.evaluate(`(() => { L.pres.slides[L.ed.idx].notes='Engine-refreshed notes'; L.panes.notes.render(); })()`);
         assert.equal(await page.evaluate("document.querySelector('#react-notes-root .notes-in')?.textContent"), 'Engine-refreshed notes', 'engine-driven slide changes refresh the React speaker-notes surface');
         await page.evaluate("(() => { const bus=L.bus,on=bus.on,off=bus.off,audit={added:0,removed:0}; bus.on=function(event,listener){const stop=on.call(this,event,listener);if(event==='pptx-notes-render')audit.added++;return stop};bus.off=function(event,listener){if(event==='pptx-notes-render')audit.removed++;return off.call(this,event,listener)};window.__pptxNotesBusAudit={bus,on,off,audit};const root=document.querySelector('#react-notes-root');root.replaceWith(root.cloneNode(false)); })()");
@@ -2488,18 +2751,187 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: firstThumb.x, y: firstThumb.y, button: 'left', buttons: 0, clickCount: 1 });
         const selectedFirstSlide = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+800;const poll=()=>{const state={current:L.ed.idx,selected:document.querySelector('#react-slides-root .th.cur')?.dataset.i,adapter:!document.querySelector('#leftpane > .thumbs'),openDialogs:[...document.querySelectorAll('dialog[open]')].map((dialog)=>dialog.className),hit:window.__pptxFirstThumbHit?.className,hitI:window.__pptxFirstThumbHit?.closest('.th')?.dataset.i,liveDrag:L.ui.dragging()};state.current===0&&state.selected==='0'?resolve(state):Date.now()>end?resolve(state):setTimeout(poll,20)};poll()})");
         assert.deepEqual({ current: selectedFirstSlide.current, selected: selectedFirstSlide.selected, adapter: selectedFirstSlide.adapter }, { current: 0, selected: '0', adapter: true }, `clicking a React thumbnail selects its slide without restoring the legacy thumbnail list: ${JSON.stringify(selectedFirstSlide)}`);
+        await page.evaluate(`(async()=>{
+          L.pres.slides[0].notes=L.pres.slides[1].notes='Shared'; L.ed.goto(0,{force:true});
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const input=document.querySelector('#react-notes-root .notes-in');
+          input.focus();getSelection().collapse(input.firstChild,6);
+        })()`);
+        await page.send('Input.insertText',{text:' first'});
+        const notesOnSlide=async(command)=>page.evaluate(`(async()=>{
+          ${command}; await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const input=document.querySelector('#react-notes-root .notes-in');
+          return [L.ed.idx,input.innerText,L.pres.slides.map(s=>s.notes)];
+        })()`);
+        const switchedNotes=await notesOnSlide('L.ed.goto(1)');
+        await page.evaluate(`(()=>{const input=document.querySelector('#react-notes-root .notes-in');input.focus();getSelection().collapse(input.firstChild,input.firstChild.length)})()`);
+        await page.send('Input.insertText',{text:' second'});
+        const secondNotes=await notesOnSlide('L.panes.notes.render()');
+        const undoNotes=await notesOnSlide('L.hist.doUndo()');
+        const redoNotes=await notesOnSlide('L.hist.doRedo()');
+        assert.deepEqual([switchedNotes,secondNotes,undoNotes,redoNotes],[
+          [1,'Shared',['Shared first','Shared']],[1,'Shared second',['Shared first','Shared second']],
+          [1,'Shared',['Shared first','Shared']],[1,'Shared second',['Shared first','Shared second']],
+        ],'ordinary notes keep identical starting strings isolated across slide navigation, input, undo and redo');
+        const thumbnailPaints=await page.evaluate(`(async()=>{
+          const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          await frame();
+          const original=L.render.slide, calls=[];
+          L.render.slide=(pres,slide,opts)=>{
+            if(pres===L.pres && opts?.mode==='thumb') calls.push(pres.slides.indexOf(slide));
+            return original(pres,slide,opts);
+          };
+          const painted=()=>calls.splice(0).sort();
+          try {
+            L.panes.left.markCurrent(); await frame(); const mark=painted();
+            L.panes.left.refreshThumb(1); await frame(); const single=painted();
+            L.bus.emit('pptx-slides-render'); await frame(); const full=painted();
+            const hidden=document.querySelectorAll('.sorter .so-it').length;
+            return {mark,single,full,hidden};
+          } finally {L.render.slide=original}
+        })()`);
+        assert.deepEqual(thumbnailPaints,{mark:[],single:[1],full:[0,1],hidden:0},'only the visible slide rail renders artwork, once per invalidated slide');
         const keyboardSlideCount = await page.evaluate('L.pres.slides.length');
         await page.evaluate("document.querySelector('#react-slides-root .th[data-i=\"1\"] .th-frame').focus()");
         await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
         await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
         assert.equal(await page.evaluate("new Promise((resolve)=>{const end=Date.now()+800;const poll=()=>L.ed.idx===1&&L.app.slideSel.has(1)?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20);poll()})"), true, 'keyboard Enter on a focused React slide thumbnail selects that slide');
         assert.equal(await page.evaluate('L.pres.slides.length'), keyboardSlideCount, 'keyboard Enter on a slide thumbnail does not bubble into the engine New Slide shortcut');
+        const navigateThumbnail=async(key,vk,modifiers=0)=>{
+          await page.send('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode:vk,modifiers});
+          await page.send('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:vk});
+          return page.evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve([
+            L.ed.idx,[...L.app.slideSel],document.activeElement.closest('.th')?.dataset.i,L.pres.slides.length
+          ]))))`);
+        };
+        const lastSlide=keyboardSlideCount-1;
+        const thumbnailKeys=[];
+        for(const [key,vk] of [['ArrowUp',38],['ArrowDown',40],['Home',36],['End',35]]) thumbnailKeys.push(await navigateThumbnail(key,vk));
+        assert.deepEqual(thumbnailKeys,[0,1,0,lastSlide].map(i=>[i,[i],String(i),keyboardSlideCount]),'slide pane keyboard navigation keeps focus on the selected thumbnail and updates the editor');
+        assert.deepEqual(await navigateThumbnail('PageUp',33,8),[lastSlide-1,[lastSlide-1,lastSlide],String(lastSlide-1),keyboardSlideCount],'Shift+PageUp extends selection from the focused slide');
+        const slideMarks=async(toggle=false)=>page.evaluate(`(async()=>{
+          const list=document.querySelector('#react-slides-root .thumbs');
+          if(${toggle}) list.querySelector('.th.cur').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,ctrlKey:true,pointerId:14}));
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const indices=selector=>[...list.querySelectorAll(selector)].map(item=>Number(item.dataset.i));
+          return {multiple:list.getAttribute('aria-multiselectable'),visual:indices('.th.sel'),selected:indices('.th[aria-selected=true]'),current:indices('.th[aria-current=true]')};
+        })()`);
+        const bothSlides=[lastSlide-1,lastSlide];
+        assert.deepEqual(await slideMarks(),{multiple:'true',visual:bothSlides,selected:bothSlides,current:[lastSlide-1]},'Shift selection exposes both selected slides separately from the current slide');
+        assert.deepEqual(await navigateThumbnail('PageDown',34,8),[lastSlide,[lastSlide],String(lastSlide),keyboardSlideCount],'reversing Shift navigation shrinks selection to the original anchor');
+        await navigateThumbnail('PageUp',33,8);
+        assert.deepEqual(await slideMarks(true),{multiple:'true',visual:[lastSlide],selected:[lastSlide],current:[lastSlide-1]},'Ctrl-click can deselect the current slide without making it disappear as the editing target');
+        await slideMarks(true);
+        const slideGroupHistory=await page.evaluate(`(async()=>{
+          const {app,hist,pres}=L;
+          const read=async()=>{
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            const marked=[...document.querySelectorAll('#react-slides-root .th.sel')].map(el=>Number(el.dataset.i));
+            return [pres.slides.length,L.ed.idx,app.selectedSlides().map(s=>pres.slides.indexOf(s)),marked];
+          };
+          const clip={kind:'slides',slides:L.clone(app.selectedSlides()),designs:L.clone(pres.designs)};
+          app.duplicateSlides(); const duplicate=await read();
+          hist.doUndo(); const undo=await read(); hist.doRedo(); const redo=await read();
+          hist.doUndo(); app.pasteItem(clip); const paste=await read();
+          hist.doUndo(); const restored=await read();
+          return {duplicate,undo,redo,paste,restored};
+        })()`);
+        const originals=[2,0,[0,1],[0,1]], copies=[4,2,[2,3],[2,3]];
+        assert.deepEqual(slideGroupHistory,{duplicate:copies,undo:originals,redo:copies,paste:copies,restored:originals},'duplicating or pasting multiple slides and undo/redo keep the entire group selected for the next command');
         await page.evaluate("document.querySelector('#react-slides-root .th[data-i=\"0\"] .th-frame').focus()");
         await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 });
         await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 });
         assert.equal(await page.evaluate(`L.ed.idx===0&&L.app.slideSel.has(0)&&L.pres.slides.length===${keyboardSlideCount}`), true, 'keyboard Space selects the focused slide without invoking another editor shortcut');
         await page.evaluate("L.ed.goto(0);L.app.slideSel=new Set([0]);L.bus.emit('pptx-slides-mark')");
         assert.deepEqual(await page.evaluate("(() => { const root=document.querySelector('#react-slides-tabs-root'), tabs=[...root.querySelectorAll('[role=tab]')]; return {owned:root.classList.contains('vibeoffice-react-owned'),legacyAbsent:!document.querySelector('#leftpane > .lp-tabs'),labels:tabs.map((tab)=>tab.textContent.trim()),selected:tabs.map((tab)=>tab.getAttribute('aria-selected'))}; })()"), { owned: true, legacyAbsent: true, labels: ['Outline', 'Slides'], selected: ['false', 'true'] }, 'PPTX pane tabs and close control are rendered only by the React package');
+        const cancelledSlideDrags=async(sorter)=>page.evaluate(`(async()=>{
+          const sorter=${sorter}, results=[];
+          const settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          for(const reason of ['blur','lost','chord','newPointer','samePointer','outside','return',...(sorter?['blank','side']:[])]) {
+            const items=document.querySelectorAll(sorter?'.sorter .so-it':'#react-slides-root .th');
+            const a=items[0].getBoundingClientRect(), b=items[1].getBoundingClientRect();
+            const before=L.pres.slides.slice(), count=L.hist.undo.length;
+            const send=(node,type,x,y,buttons,id=91)=>node.dispatchEvent(new PointerEvent(type,{pointerId:id,pointerType:'mouse',button:0,buttons,clientX:x,clientY:y,bubbles:true,cancelable:true}));
+            const x=b.right-5,y=b.bottom-5;
+            send(items[0],'pointerdown',a.left+10,a.top+10,1);
+            send(window,'pointermove',x,y,1);
+            const marker=()=>!!document.querySelector(sorter?'.sorter > div[style*="pointer-events: none"]':'#leftpane .drop-line')?.getClientRects().length;
+            const started=marker();
+            let dropX=x,dropY=y;
+            if(['outside','return','side','blank'].includes(reason)) {
+              const bounds=document.querySelector(sorter?'.sorter':'#leftpane .lp-body').getBoundingClientRect();
+              if(reason==='side') dropX=bounds.right+10;
+              else dropY=reason==='blank'?bounds.bottom-5:bounds.bottom+10;
+              send(window,'pointermove',dropX,dropY,1);
+            } else if(reason==='blur') window.dispatchEvent(new Event('blur'));
+            else if(reason==='newPointer'||reason==='samePointer') send(window,'pointerdown',x,y,1,reason==='newPointer'?92:91);
+            else send(window,'pointermove',x,y,reason==='lost'?0:3);
+            const cleared=!marker();
+            if(reason==='return') {dropX=x;dropY=y;send(window,'pointermove',x,y,1);}
+            const resumed=reason==='return' && marker();
+            send(window,'pointerup',dropX,dropY,0); await settle();
+            const expected=reason==='return'?before.reverse():before;
+            results.push([reason,started,cleared,expected.every((s,i)=>L.pres.slides[i]===s),L.hist.undo.length-count,resumed]);
+            if(L.hist.undo.length>count) {L.hist.doUndo(); await settle();}
+          }
+          return results;
+        })()`);
+        const cancelledExpected=sorter=>['blur','lost','chord','newPointer','samePointer','outside','return',...(sorter?['blank','side']:[])].map(reason=>[reason,true,true,true,Number(reason==='return'),reason==='return']);
+        assert.deepEqual(await cancelledSlideDrags(false),cancelledExpected(false),'interrupted rail gestures remove the insertion line and ignore late releases');
+        const staleSlideDrags=async sorter=>page.evaluate(`(async()=>{
+          const sorter=${sorter}, results=[];
+          const settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          for (const reason of ['view','reorder','undo',...(sorter?[]:['outline'])]) {
+            const {app,pres,hist}=L;
+            if(reason==='undo'){app.moveSlides([0],2);await settle();}
+            const items=document.querySelectorAll(sorter?'.sorter .so-it':'#react-slides-root .th');
+            const a=items[0].getBoundingClientRect(), b=items[1].getBoundingClientRect();
+            const send=(node,type,x,y,buttons)=>node.dispatchEvent(new PointerEvent(type,{pointerId:71,pointerType:'mouse',button:0,buttons,clientX:x,clientY:y,bubbles:true,cancelable:true}));
+            send(items[0],'pointerdown',a.left+10,a.top+10,1);
+            send(window,'pointermove',b.right-5,b.bottom-5,1);
+            const marker=document.querySelector(sorter?'.sorter > div[style*="pointer-events: none"]':'#leftpane .drop-line');
+            if(reason==='view') {
+              if(sorter){app.setView('normal');app.setView('sorter');}
+              else {app.toggleLeft(false);app.toggleLeft(true);}
+            } else if(reason==='outline') {L.panes.left.setTab('outline');L.panes.left.setTab('slides');}
+            else if(reason==='undo') hist.doUndo();
+            else app.moveSlides([0],2);
+            const removed=!!marker&&!marker.isConnected;
+            await settle();
+            const before=pres.slides.slice(), count=hist.undo.length, redo=hist.redo.length;
+            send(window,'pointerup',b.right-5,b.bottom-5,0);await settle();
+            results.push([reason,removed,before.every((s,i)=>pres.slides[i]===s),hist.undo.length-count,hist.redo.length-redo]);
+            if(hist.undo.length>count) hist.doUndo();
+            if(reason==='reorder') hist.doUndo();
+            await settle();
+          }
+          return results;
+        })()`);
+        const staleExpected=['view','reorder','undo'].map(reason=>[reason,true,true,0,0]);
+        assert.deepEqual(await staleSlideDrags(false),[...staleExpected,['outline',true,true,0,0]],'an obsolete rail drag cannot reorder restored slides or clear redo');
+        const groupDrag=await page.evaluate(`(async()=>{
+          const settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          L.app.insertSlide('blank',0); L.ed.goto(1); await settle();
+          const items=[...document.querySelectorAll('#react-slides-root .th-frame')];
+          items[2].dispatchEvent(new PointerEvent('pointerdown',{button:0,shiftKey:true,bubbles:true,pointerId:44}));
+          await settle();
+          const start=items[2].getBoundingClientRect(), end=items[0].getBoundingClientRect();
+          return {ids:L.pres.slides.map(s=>s.id),selected:[...L.app.slideSel],x:start.left+start.width/2,y:start.top+start.height/2,to:end.top+5};
+        })()`);
+        assert.deepEqual(groupDrag.selected,[1,2]);
+        await page.send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,x:groupDrag.x,y:groupDrag.y});
+        const pressedGroup=await page.evaluate('[L.ed.idx,[...L.app.slideSel]]');
+        for(let step=1;step<=6;step++) await page.send('Input.dispatchMouseEvent',{type:'mouseMoved',button:'left',buttons:1,x:groupDrag.x,y:groupDrag.y+(groupDrag.to-groupDrag.y)*step/6});
+        await page.send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,x:groupDrag.x,y:groupDrag.to});
+        const movedGroup=await page.evaluate(`(async()=>{
+          const read=async()=>{
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            return [L.pres.slides.map(s=>s.id),L.ed.idx,[...L.app.slideSel],[...document.querySelectorAll('#react-slides-root .th.sel')].map(n=>Number(n.dataset.i))];
+          };
+          const moved=await read(); L.hist.doUndo(); const undo=await read(); L.hist.doUndo(); await read(); return {moved,undo};
+        })()`);
+        const [firstId,secondId,thirdId]=groupDrag.ids;
+        assert.deepEqual({pressedGroup,...movedGroup},{pressedGroup:[2,[1,2]],moved:[[secondId,thirdId,firstId],1,[0,1],[0,1]],undo:[groupDrag.ids,2,[1,2],[1,2]]},'dragging the non-current member moves both selected slides and keeps the grabbed slide current through drop and undo');
         const paneTabKeyboard = await page.evaluate("(async() => {const tab=document.querySelector('#react-slides-tabs-root [data-pane-tab=slides]');tab.focus();tab.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true,cancelable:true}));const end=Date.now()+800;while(document.querySelector('#react-slides-tabs-root [data-pane-tab=outline]')?.getAttribute('aria-selected')!=='true'&&Date.now()<end)await new Promise((resolve)=>setTimeout(resolve,10));return {selected:document.querySelector('#react-slides-tabs-root [data-pane-tab=outline]')?.getAttribute('aria-selected'),tabIndex:document.querySelector('#react-slides-tabs-root [data-pane-tab=outline]')?.tabIndex,focus:document.activeElement?.dataset.paneTab};})()");
         assert.deepEqual(paneTabKeyboard, { selected: 'true', tabIndex: 0, focus: 'outline' }, 'PPTX pane tabs support arrow navigation, roving focus, and React-owned selection');
         await page.evaluate("document.querySelector('#react-slides-tabs-root [data-pane-tab=slides]').click()");
@@ -2510,11 +2942,58 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.equal(await page.evaluate("L.app.focusArea==='slides'"), true, 'React-owned Outline focus enters the presentation slide-focus area');
         await page.send('Input.insertText', { text: 'React outline title' });
         assert.equal(await page.evaluate("new Promise((resolve) => { const end=Date.now()+1800; const poll=()=>{ const slide=L.pres.slides[0],title=slide.shapes.find((shape)=>shape.ph&&(shape.ph.type==='title'||shape.ph.type==='ctrTitle')); const text=title?L.txt.plain(title.tx).replace(/\\n/g,' '):''; text==='React outline title'?resolve(text):Date.now()>end?resolve(text):setTimeout(poll,20); }; poll(); })"), 'React outline title', 'React Outline editing commits title changes through the legacy presentation adapter');
+        await page.evaluate(`(()=>{const title=document.querySelector('#react-outline-editor .ol-row.title');getSelection().collapse(title.firstChild,5)})()`);
+        await page.send('Input.insertText',{text:' pending'});
+        const outlineHistory=await page.evaluate(`(async()=>{
+          const read=async()=>{
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            const editor=document.querySelector('#react-outline-editor');
+            return [L.model.slideTitle(L.pres.slides[0]),editor.querySelector('.ol-row.title').textContent,document.activeElement===editor];
+          };
+          L.app.undo();const undo=await read();L.app.redo();const redo=await read();L.app.undo();
+          return {undo,redo,restored:await read()};
+        })()`);
+        const originalOutline=['React outline title','React outline title',true];
+        assert.deepEqual(outlineHistory,{undo:originalOutline,redo:['React pending outline title','React pending outline title',true],restored:originalOutline},'immediate Outline undo/redo synchronizes the visible editor and pending input without losing focus');
+        const outlineBeforeSplit=await page.evaluate(`(()=>{
+          const title=document.querySelector('#react-outline-editor .ol-row.title');
+          getSelection().collapse(title.firstChild,5);
+          return L.pres.slides.map(s=>[s.id,s.notes]);
+        })()`);
+        await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+        await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+        const splitState=await page.evaluate(`(()=>{
+          L.panes.left.commitOutline(true);
+          const rows=[...document.querySelectorAll('#react-outline-editor .ol-row.title')];
+          const slides=L.pres.slides;
+          return {titles:slides.slice(0,2).map(s=>L.model.slideTitle(s).trim()),bound:rows.map((row,i)=>row.dataset.slide===slides[i]?.id),originals:[slides[0],slides[2]].map(s=>[s?.id,s?.notes]),newNotes:slides[1]?.notes};
+        })()`);
+        assert.deepEqual(splitState,{titles:['React','outline title'],bound:[true,true,true],originals:outlineBeforeSplit,newNotes:''},'splitting an Outline title inserts before the next slide without taking its identity or notes');
+        await page.send('Input.insertText',{text:'New'});
+        assert.equal(await page.evaluate("L.panes.left.commitOutline(true); L.pres.slides.length"),3,'continued typing reuses the inserted slide');
+        const beforeDemote=await page.evaluate(`(()=>{
+          const row=document.querySelectorAll('#react-outline-editor .ol-row.title')[1];
+          getSelection().collapse(row,0);
+          return {ids:L.pres.slides.map(s=>s.id),text:row.textContent};
+        })()`);
+        await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+        await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+        const demoted=await page.evaluate(`(()=>{
+          L.panes.left.commitOutline(true);
+          const slides=L.pres.slides;
+          return {originals:slides.map(s=>[s.id,s.notes]),body:L.model.allText(slides[0]),bindings:[...document.querySelectorAll('#react-outline-editor .ol-row.title')].map(n=>n.dataset.slide)};
+        })()`);
+        assert.deepEqual(demoted.originals,outlineBeforeSplit,'Tab on a middle Outline title removes its slide, not the following slide with speaker notes');
+        assert.deepEqual(demoted.bindings,outlineBeforeSplit.map(([id])=>id));
+        assert.ok(demoted.body.includes(beforeDemote.text),'the demoted title becomes body text on the preceding slide');
         const outlineTabs = await page.evaluate("({labels:[...document.querySelectorAll('#react-slides-tabs-root [role=tab]')].map((tab)=>tab.textContent.trim()),tabs:document.querySelector('#react-slides-tabs-root')?.outerHTML,left:[...(document.querySelector('#leftpane')?.children||[])].map((item)=>item.id||item.className),editor:document.querySelector('.vibe-editor')?.textContent.slice(-400)})");
         assert.deepEqual(outlineTabs.labels, ['Outline', 'Slides'], `React pane tabs remain available after committing Outline changes: ${JSON.stringify({ outlineTabs, errors: page.errors })}`);
         assert.equal(await page.evaluate("!document.querySelector('#leftpane > .lp-tabs')"), true, 'PPTX direct-host creates no hidden legacy left-pane tab controls');
         await page.evaluate("[...document.querySelectorAll('#react-slides-tabs-root [role=tab]')].find((tab)=>tab.textContent.trim()==='Slides').click()");
         assert.equal(await page.evaluate("new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>{ document.querySelector('#react-slides-root .thumbs')?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20); }; poll(); })"), true, 'switching back restores the React thumbnail rail');
+        assert.deepEqual(await page.evaluate('L.hist.doUndo();L.pres.slides.map(s=>s.id)'),beforeDemote.ids,'undo restores the demoted slide at its original position');
+        assert.deepEqual(await page.evaluate('L.hist.doRedo();L.pres.slides.map(s=>[s.id,s.notes])'),outlineBeforeSplit,'redo retains the following slide and notes');
+        assert.deepEqual(await page.evaluate('L.hist.doUndo();L.hist.doUndo();L.hist.doUndo();L.pres.slides.map(s=>[s.id,s.notes])'),outlineBeforeSplit,'undo restores the original outline slides and speaker notes');
         await page.evaluate('L.panes.left.body.scrollTop=200');
         const slideDrag = await page.evaluate("(() => { const source=document.querySelector('#react-slides-root .th[data-i=\\\"1\\\"]'), target=document.querySelector('#react-slides-root .th[data-i=\\\"0\\\"]'); const a=source?.getBoundingClientRect(), b=target?.getBoundingClientRect(); return a&&b?{id:L.pres.slides[1].id,startX:a.left+a.width/2,startY:a.top+a.height/2,endX:b.left+b.width/2,endY:b.top+2}:null; })()");
         assert.ok(slideDrag, 'React PPTX thumbnails expose slide reorder targets');
@@ -2527,6 +3006,18 @@ test('React suite starts at Create File and mounts each full editor package', { 
         }
         await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: slideDrag.endX, y: slideDrag.endY, button: 'left', buttons: 0, clickCount: 1 });
         assert.equal(await page.evaluate(`new Promise((resolve) => { const end=Date.now()+1500; const poll=()=>L.pres.slides[0].id===${JSON.stringify(slideDrag.id)}?resolve(true):Date.now()>end?resolve({dragging:L.ui.dragging(),ids:L.pres.slides.map((slide)=>slide.id),errors:window.__errors}):setTimeout(poll,20); poll(); })`), true, 'dragging the React slide rail reorders through the existing presentation command');
+        assert.deepEqual(await page.evaluate(`(async()=>{
+          const sorter=L.panes.sorter.el, focus=sorter.focus, frames=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          let attempts=0;
+          try {
+            sorter.focus=()=>attempts++;
+            L.app.setView('sorter'); L.app.setView('normal'); await frames();
+            const count=()=>document.querySelectorAll('#react-slides-root .th-frame').length;
+            const normal=count(); L.app.toggleLeft(false); await frames(); const hidden=count();
+            L.app.toggleLeft(true); await frames();
+            return [attempts,normal,hidden,count(),sorter.querySelectorAll('.so-it').length];
+          } finally {sorter.focus=focus}
+        })()`),[0,keyboardSlideCount,0,keyboardSlideCount,0],'rapid view changes skip stale sorter focus, closing and reopening the rail releases then restores artwork');
         await page.evaluate("L.app.setView('sorter')");
         const sorterReady = await page.evaluate("new Promise((resolve) => { const end=Date.now()+1500; const poll=()=>{ const root=document.querySelector('.sorter'), items=root?.querySelectorAll('.so-it'); const state={owned:root?.classList.contains('vibeoffice-react-owned'),count:items?.length,selected:root?.querySelector('.so-it.sel')?.dataset.i,legacyGrid:!!root?.querySelector(':scope > .sorter-grid'),surface:root?.dataset.reactSorterSurface==='true'}; state.owned&&state.count===L.pres.slides.length&&state.legacyGrid&&state.surface?resolve(state):Date.now()>end?resolve(state):setTimeout(poll,20); }; poll(); })");
         assert.deepEqual(sorterReady, { owned: true, count: 2, selected: '0', legacyGrid: true, surface: true }, 'PPTX Slide Sorter is rendered by React into the existing view mount and owns its surface listeners');
@@ -2536,13 +3027,76 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.ok(sorterTarget, 'React slide sorter exposes slide selection targets');
         await page.evaluate(`(() => { const target=document.querySelector('.sorter .so-it[data-i="1"]'); target.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,buttons:1,pointerId:1,pointerType:'mouse',clientX:${sorterTarget.x},clientY:${sorterTarget.y}})); window.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,buttons:0,pointerId:1,pointerType:'mouse',clientX:${sorterTarget.x},clientY:${sorterTarget.y}})); })()`);
         assert.equal(await page.evaluate("new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>L.ed.idx===1&&document.querySelector('.sorter .so-it.sel')?.dataset.i==='1'?resolve(true):Date.now()>end?resolve({current:L.ed.idx,selected:document.querySelector('.sorter .so-it.sel')?.dataset.i}):setTimeout(poll,20); poll(); })"), true, 'React Slide Sorter pointer handling updates the engine selection');
+        assert.equal(await page.evaluate("document.querySelectorAll('#react-slides-root .th-frame').length"),0,'Slide Sorter unmounts the hidden normal slide rail artwork');
+        assert.deepEqual(await cancelledSlideDrags(true),cancelledExpected(true),'interrupted sorter gestures remove the insertion marker and ignore late releases');
+        assert.deepEqual(await staleSlideDrags(true),staleExpected,'an obsolete sorter drag cannot reorder restored slides or clear redo');
+        const sorterDeleteHistory=await page.evaluate(`(async()=>{
+          const {app,hist,pres}=L;
+          const read=async()=>{
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            return [pres.slides.length,[...app.slideSel],[...document.querySelectorAll('.sorter .so-it.sel')].map(el=>Number(el.dataset.i))];
+          };
+          app.slideSel=new Set([0,1]); app.deleteSlides(); const empty=await read();
+          hist.doUndo(); const restored=await read(); hist.doRedo(); const redone=await read();
+          hist.doUndo(); app.slideSel=new Set([1]); L.panes.sorter.mark(); await read();
+          return [empty,restored,redone];
+        })()`);
+        assert.deepEqual(sorterDeleteHistory,[[0,[],[]],[2,[0,1],[0,1]],[0,[],[]]],'undo restores the entire deleted sorter group and redo leaves no phantom selection');
         const sorterKeyboardCount = await page.evaluate('L.pres.slides.length');
+        const sorterClipboard=await page.evaluate(`(()=>{
+          const app=L.app, frames=document.querySelectorAll('.sorter .so-frame');
+          const timer=window.setTimeout, cmd=app.cmdClipboard, calls=[];
+          let release;
+          const select=i=>{
+            frames[i].focus();
+            frames[i].dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+          };
+          const cut=()=>{release=null;app.reactAppEvents.keydown(new KeyboardEvent('keydown',{key:'x',ctrlKey:true}))};
+          try {
+            select(1);
+            window.setTimeout=(fn,ms,...args)=>{if(ms!==60)return timer(fn,ms,...args);release=fn;return -1};
+            app.cmdClipboard=op=>calls.push([op,L.ed.idx]);
+            cut(); select(0); select(1); release();
+            const stale=calls.splice(0);
+            const toggle=()=>frames[0].dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,ctrlKey:true,pointerId:12}));
+            cut(); toggle(); const extended=[...app.slideSel].sort(); toggle(); frames[1].focus(); release();
+            const pointer=calls.splice(0);
+            cut(); release();
+            return {stale,extended,pointer,fresh:calls};
+          } finally {window.setTimeout=timer;app.cmdClipboard=cmd}
+        })()`);
+        assert.deepEqual(sorterClipboard,{stale:[],extended:[0,1],pointer:[],fresh:[['cut',1]]},'Slide Sorter rejects a delayed cut after switching away and back but accepts a fresh shortcut');
         await page.evaluate("(() => { const buttons=[...document.querySelectorAll('.sorter .so-frame')]; buttons[0].focus(); buttons[0].dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})); })()");
         await page.evaluate("new Promise((resolve)=>requestAnimationFrame(()=>requestAnimationFrame(()=>{document.querySelector('.sorter .so-it[data-i=\"0\"] .so-frame').focus();resolve()})))");
         await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
         await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
         const sorterArrowState = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1500;const poll=()=>{const state={focus:document.activeElement?.getAttribute('aria-label'),tabStops:[...document.querySelectorAll('.sorter .so-frame')].filter((button)=>button.tabIndex===0).length,selected:L.ed.idx};state.focus==='Slide 2'?resolve(state):Date.now()>end?resolve(state):setTimeout(poll,20)};poll()})");
         assert.deepEqual(sorterArrowState, { focus: 'Slide 2', tabStops: 1, selected: 0 }, 'Slide Sorter arrows move its single tab stop without changing selection');
+        const sorterRow=await page.evaluate(`(async()=>{
+          const slides=L.pres.slides;
+          for(let i=0;i<10;i++) slides.push({...slides[0],id:'row-probe-'+i});
+          L.bus.emit('pptx-sorter-render');
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const items=[...document.querySelectorAll('.sorter .so-it')];
+          const columns=items.findIndex(item=>item.offsetTop>items[0].offsetTop+2);
+          items[1].querySelector('.so-frame').focus();
+          return {columns,display:getComputedStyle(items[0].parentElement).display};
+        })()`);
+        const sorterVertical=async(key,vk)=>{
+          await page.send('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode:vk});
+          await page.send('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:vk});
+          return page.evaluate(`new Promise(r=>requestAnimationFrame(()=>r([Number(document.activeElement.closest('.so-it')?.dataset.i),document.activeElement.tabIndex,L.ed.idx])))`);
+        };
+        const rowMoves=[await sorterVertical('ArrowDown',40),await sorterVertical('ArrowUp',38),await sorterVertical('ArrowUp',38)];
+        const bottomIndex=await page.evaluate(`(()=>{
+          const items=[...document.querySelectorAll('.sorter .so-it')];
+          const first=items.findIndex(item=>item.offsetTop===items.at(-1).offsetTop);
+          items[first].querySelector('.so-frame').focus();return first;
+        })()`);
+        assert.deepEqual(await sorterVertical('ArrowDown',40),[bottomIndex,0,0],'Down on the last row retains the focused column without selecting another slide');
+        await page.evaluate(`L.pres.slides.splice(${sorterKeyboardCount});L.bus.emit('pptx-sorter-render')`);
+        assert.ok(sorterRow.columns>1,JSON.stringify(sorterRow));
+        assert.deepEqual(rowMoves,[[1+sorterRow.columns,0,0],[1,0,0],[1,0,0]],'Slide Sorter vertical arrows follow rendered rows and stay in column at the top edge: '+JSON.stringify(sorterRow));
         await page.evaluate("document.querySelector('.sorter .so-it[data-i=\"0\"] .so-frame').focus()");
         await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
         await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
@@ -2564,12 +3118,76 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("L.app.setView('notes')");
         const notesPage = await page.evaluate("new Promise((resolve) => { const end=Date.now()+1500; const poll=()=>{ const root=document.querySelector('.notespage'), page=root?.querySelector('.np-page'), editor=root?.querySelector('.np-notes'); const state={owned:root?.classList.contains('vibeoffice-react-owned'),page:!!page,editor:!!editor,editable:editor?.getAttribute('contenteditable'),slide:L.ed.idx,slideNumber:root?.querySelector('.pv-hdr')?.textContent.trim()}; state.owned&&state.page&&state.editor&&state.slideNumber==='2'?resolve(state):Date.now()>end?resolve(state):setTimeout(poll,20); }; poll(); })");
         assert.deepEqual(notesPage, { owned: true, page: true, editor: true, editable: 'true', slide: 1, slideNumber: '2' }, 'PPTX Notes Page is rendered by React with the current slide preview and editable notes');
-        await page.evaluate("(() => { const editor=document.querySelector('.notespage .np-notes'),notes=L.panes.notesView,update=notes.updateNotes; window.__notesEditAudit={inputs:0,calls:[],update}; editor.addEventListener('input',()=>window.__notesEditAudit.inputs++); notes.updateNotes=function(slide,text){window.__notesEditAudit.calls.push({slide:slide.id,text,idx:L.ed.idx});return update.call(this,slide,text)}; editor.focus(); const range=document.createRange(); range.selectNodeContents(editor); const selection=getSelection(); selection.removeAllRanges(); selection.addRange(range); })()");
+        await page.evaluate("(() => { const editor=document.querySelector('.notespage .np-notes'),notes=L.panes.notesView,update=notes.updateNotes; window.__notesEditAudit={inputs:0,calls:[],update}; editor.addEventListener('input',()=>window.__notesEditAudit.inputs++,{once:true}); notes.updateNotes=function(slide,text){window.__notesEditAudit.calls.push({slide:slide.id,text,idx:L.ed.idx});return update.call(this,slide,text)}; editor.focus(); const range=document.createRange(); range.selectNodeContents(editor); const selection=getSelection(); selection.removeAllRanges(); selection.addRange(range); })()");
+        const notesPageRevision=await page.evaluate('VO.changeCount(L.pres)');
         await page.send('Input.insertText', { text: 'React Notes Page edit' });
+        assert.equal(await page.evaluate('VO.changeCount(L.pres)'),notesPageRevision+1,'Notes Page input schedules one draft revision');
         const notesEditResult = await page.evaluate("({model:L.pres.slides[L.ed.idx].notes,text:document.querySelector('.notespage .np-notes')?.innerText,audit:window.__notesEditAudit})");
         assert.equal(notesEditResult.model, 'React Notes Page edit', `React Notes Page input updates the engine notes model and history: ${JSON.stringify(notesEditResult)}`);
         await page.evaluate("(() => {L.panes.notesView.updateNotes=window.__notesEditAudit.update;delete window.__notesEditAudit})()");
-        await page.evaluate("L.app.setView('normal')");
+        await page.evaluate(`(async()=>{
+          const editor=document.querySelector('.notespage .np-notes');
+          getSelection().collapse(editor.firstChild,5);
+          L.panes.notesView.render();
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        })()`);
+        await page.send('Input.insertText',{text:' live'});
+        const notesRefresh=await page.evaluate(`(async()=>{
+          const settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const current=()=>document.querySelector('.notespage .np-notes');
+          const model=L.pres.slides[L.ed.idx].notes, text=current()?.innerText;
+          L.app.setView('normal'); await settle(); const hidden=!!current();
+          L.app.setView('notes'); await settle(); const reopened=current()?.innerText;
+          L.app.setView('normal'); await settle();
+          return {model,text,hidden,reopened};
+        })()`);
+        const expectedNotes='React live Notes Page edit';
+        const openNotesDraft=async(text)=>{
+          await page.evaluate(`(async()=>{
+            L.app.speakerNotesDlg();
+            const end=Date.now()+1200, input=()=>document.querySelector('dialog.pptx-speaker-notes-dialog:modal textarea');
+            while(!input() && Date.now()<end) await new Promise(r=>setTimeout(r,15));
+            input().focus(); input().select();
+          })()`);
+          await page.send('Input.insertText',{text});
+        };
+        await page.evaluate("L.app.setView('notes')");
+        await openNotesDraft('Updated by dialog');
+        const notesHistory=await page.evaluate(`(async()=>{
+          const read=async()=>{
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            return [L.pres.slides[L.ed.idx].notes,document.querySelector('.notespage .np-notes')?.innerText];
+          };
+          const before=VO.changeCount(L.pres);
+          document.querySelector('dialog.pptx-speaker-notes-dialog button.primary').click();
+          const saved=await read(), revision=VO.changeCount(L.pres)-before;
+          const slide=L.pres.slides[L.ed.idx], entries=L.hist.undo.length;
+          L.panes.notesView.updateNotes(slide,slide.notes);
+          const unchanged=[VO.changeCount(L.pres)-before-revision,L.hist.undo.length-entries];
+          L.hist.doUndo(); const undo=await read(); L.hist.doRedo();
+          return {saved,revision,unchanged,undo,redo:await read()};
+        })()`);
+        await openNotesDraft('Obsolete draft');
+        const staleNotes=await page.evaluate(`(async()=>{
+          L.hist.doUndo(); L.hist.doRedo();
+          const before=L.hist.undo.length;
+          document.querySelector('dialog.pptx-speaker-notes-dialog button.primary').click();
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const result=[L.hist.undo.length-before,L.pres.slides[L.ed.idx].notes];
+          L.app.setView('normal'); return result;
+        })()`);
+        await openNotesDraft('Older text');
+        const newerNotes=await page.evaluate(`(()=>{
+          const slide=L.pres.slides[L.ed.idx];
+          L.panes.notesView.updateNotes(slide,'More recent edit');
+          const before=L.hist.undo.length;
+          document.querySelector('dialog.pptx-speaker-notes-dialog button.primary').click();
+          return [L.hist.undo.length-before,slide.notes];
+        })()`);
+        assert.deepEqual(newerNotes,[0,'More recent edit'],'an old Speaker Notes draft cannot overwrite a newer edit on the same slide');
+        const savedNotes=['Updated by dialog','Updated by dialog'];
+        assert.deepEqual({notesHistory,staleNotes},{notesHistory:{saved:savedNotes,revision:1,unchanged:[0,0],undo:[expectedNotes,expectedNotes],redo:savedNotes},staleNotes:[0,'Updated by dialog']},'Speaker Notes synchronizes the visible Notes Page and ignores drafts targeting a slide replaced by history');
+        assert.deepEqual(notesRefresh,{model:expectedNotes,text:expectedNotes,hidden:false,reopened:expectedNotes},'Notes Page preserves an in-progress caret across layout refresh and only mounts its editor while visible');
         await page.evaluate("L.panes.task.show('getting-started')");
         const gettingStarted = await page.evaluate("new Promise((resolve) => { const end=Date.now()+1500; const poll=()=>{ const root=document.querySelector('#react-task-body-root'), content=root?.querySelector('.tp-body'); const state={owned:root?.classList.contains('vibeoffice-react-owned'),legacyHidden:getComputedStyle(document.querySelector('#taskpane > .tp-body')).display==='none',title:content?.querySelector('.tp-sec .tp-h')?.textContent.trim(),links:[...(content?.querySelectorAll('.tp-link')||[])].map((link)=>link.querySelector('span:last-child')?.textContent.trim())}; state.title==='Search for:'&&state.links.length===6?resolve(state):Date.now()>end?resolve(state):setTimeout(poll,20); }; poll(); })");
         assert.deepEqual(gettingStarted, { owned: true, legacyHidden: true, title: 'Search for:', links: ['Open a presentation (.pptx)...', 'Create a new presentation...', 'View the sample presentation', 'Keyboard shortcuts and help', 'Apply a design template', 'Animate your slides'] }, 'PPTX Getting Started task content is rendered by React with the engine file and task actions');
@@ -2861,6 +3479,42 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.equal(await page.evaluate("document.querySelector('#taskpane').hidden"), true, 'the React task-pane close control uses the engine visibility command');
       }
       if (index === 1) {
+        assert.deepEqual(await page.evaluate(`(async()=>{
+          const descriptor=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+          const pending=[], grid=L.grid, sheet=grid.sheet();
+          const select=c=>grid.selectRange({r1:3,c1:c,r2:3,c2:c});
+          const values=()=>[sheet.get(3,2)?.v??null,sheet.get(3,3)?.v??null];
+          try {
+            Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:()=>new Promise(resolve=>pending.push(resolve))}});
+            select(2);
+            const moved=L.clip.pasteCommand();
+            select(3);
+            pending.shift()('stale'); await moved;
+            const afterMove=values();
+            const app=L.app, original=grid.wb, active=original.active;
+            const acrossSheets=L.clip.pasteCommand();
+            app.activateSheet((active+1)%original.sheets.length);
+            const otherSheet=grid.sheet()!==sheet;
+            app.activateSheet(active); select(3);
+            pending.shift()('old-sheet'); await acrossSheets;
+            const afterSheet=[otherSheet,grid.sheet()===sheet,values()];
+            const acrossBooks=L.clip.pasteCommand();
+            app.addBook(app.blankWorkbook(),'Temporary',{untitled:true});
+            const otherBook=grid.wb!==original;
+            await app.closeWorkbook(); select(3);
+            pending.shift()('old-book'); await acrossBooks;
+            const afterBook=[otherBook,grid.wb===original,values()];
+            const first=L.clip.pasteCommand(), second=L.clip.pasteCommand();
+            pending.pop()('latest'); await second;
+            pending.pop()('earlier'); await first;
+            const afterRace=values();
+            L.ui.exec('undo');
+            return [afterMove,afterSheet,afterBook,afterRace,values()];
+          } finally {
+            if (descriptor) Object.defineProperty(navigator,'clipboard',descriptor); else delete navigator.clipboard;
+            grid.selectRange({r1:0,c1:0,r2:0,c2:0});
+          }
+        })()`),[[null,null],[true,true,[null,null]],[true,true,[null,null]],[null,'latest'],[null,null]],'Excelx cancels pending Paste after selection, sheet or workbook changes; one Undo restores the sheet');
         assert.equal(await page.evaluate('L.ribbonSpec().owner'), 'excelx-package', 'Excelx direct-host installs its app-specific Ribbon definition from the Excelx package before engine startup');
         assert.equal(await page.evaluate("VO.reactDirectHost.loadedLegacyScripts.some((path)=>path.endsWith('/excelx/js/ribbon.js'))"), false, 'the Excelx React package replaces the legacy Ribbon definition without loading its classic source module');
         assert.deepEqual(await page.evaluate("({classicXmlAlias:VO.reactDirectHost.loadedLegacyScripts.some((path)=>path.endsWith('/excelx/js/xml.js')),xmlAlias:L.xml===L.xmlTree})"), { classicXmlAlias: false, xmlAlias: true }, 'the Excelx package installs the shared XML alias before engine modules without loading the classic alias shim');
@@ -3071,6 +3725,87 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await page.evaluate("(()=>{const select=document.querySelector('.excelx-find-dialog__options select');select.value='workbook';select.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('.excelx-find-dialog .dlg-foot button').click()})()");
         const findResults = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const row=document.querySelector('.excelx-find-dialog__results tbody tr');row?resolve({count:document.querySelectorAll('.excelx-find-dialog__results tbody tr').length,cell:row.children[3]?.textContent,value:row.children[4]?.textContent,formula:row.children[5]?.textContent,status:document.querySelector('.excelx-find-dialog .hint')?.textContent}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll()})");
         assert.deepEqual(findResults,{count:1,cell:'$A$1',value:'3',formula:'=1+2',status:'1 cell(s) found'},'React Find All lists the formula match from the whole workbook');
+        const commentFind = await page.evaluate(`(()=>{
+          const {ops,grid,dlg}=L, sheet=grid.sheet(), catalog=dlg.reactFindCatalog, action=dlg.reactFindAction;
+          const saved=catalog().state;
+          ops.tx(grid.wb,'Test comments',()=>{
+            for(const [r,c] of [[4,4],[2,1],[1,2],[1,1],[2,2]]) ops.setComment(sheet,r,c,{text:'Scope test',author:'Tester'});
+          });
+          try {
+            grid.selectRange({r1:1,c1:1,r2:2,c2:2});
+            for(const [key,value] of Object.entries({what:'Scope test',within:'sheet',lookIn:'comments'})) action('set',key,value);
+            const cells=by=>{action('set','by',by);action('all');return catalog().results.map(row=>row.cell)};
+            const rows=cells('rows'),cols=cells('cols');
+            action('set','by','rows'); action('next');
+            return {rows,cols,next:[grid.sel().r,grid.sel().c]};
+          } finally {
+            grid.wb.undo.undo(); grid.select(0,0);
+            for(const key of ['what','within','lookIn','by']) action('set',key,saved[key]);
+            action('all');
+          }
+        })()`);
+        assert.deepEqual(commentFind,{rows:['$B$2','$C$2','$B$3','$C$3'],cols:['$B$2','$B$3','$C$2','$C$3'],next:[1,2]},'comment searches respect the selected rectangle and traverse coordinates instead of insertion order');
+        const switchedFind = await page.evaluate(`(async()=>{
+          const {app,grid,dlg}=L, original=grid.sheet(), originalBook=grid.wb;
+          const action=dlg.reactFindAction, catalog=dlg.reactFindCatalog;
+          const temp=app.addBook(app.blankWorkbook(),'Find target',{untitled:true});
+          const sheet=grid.sheet();
+          try {
+            L.ops.enter(sheet,1,1,'=1+2');
+            const stale=[catalog()?.results.length,action('select',undefined,0)];
+            action('all');
+            const cells=catalog().results.map(row=>row.cell);
+            if(cells.join()!=='$B$2') return {stale,cells};
+            action('set','with','4+5'); action('replaceAll');
+            const after=[original.get(0,0).f,sheet.get(1,1).f];
+            grid.wb.undo.undo();
+            const undo=sheet.get(1,1).f;
+            for(const c of [2,3]) L.ops.enter(sheet,1,c,'=1+2');
+            action('set','within','sheet');
+            grid.select(1,1); grid.select(1,3,{add:true});
+            action('all'); const areas=catalog().results.map(row=>row.cell);
+            const steps=['next','next','previous'].map(step=>{action(step);return [grid.sel().c,grid.ranges().length]});
+            const formulas=()=>[1,2,3].map(c=>sheet.get(1,c).f);
+            action('replace'); const single=formulas(); grid.wb.undo.undo();
+            action('replaceAll'); const replaced=formulas(); grid.wb.undo.undo();
+            const restored=formulas();
+            grid.selectRange({r1:4,c1:0,r2:4,c2:1});
+            L.ops.enter(sheet,4,0,'A😀B'); L.ops.enter(sheet,4,1,'abc');
+            const values=()=>[sheet.get(4,0).v,sheet.get(4,1).v];
+            action('set','with','X'); action('set','what',''); action('replaceAll');
+            const empty=values();
+            action('set','what','*'); action('replaceAll'); const wildcard=values();
+            grid.wb.undo.undo(); const rollback=values();
+            action('set','what','?'); action('replaceAll'); const chars=values();
+            grid.wb.undo.undo();
+            const literals=['00123','=1+2','TRUE',"'quoted",''];
+            const originals=literals.map(text=>'prefix:'+text);
+            originals.forEach((text,c)=>L.ops.enter(sheet,6,c,text));
+            grid.selectRange({r1:6,c1:0,r2:6,c2:4});
+            const readText=()=>literals.map((_,c)=>{
+              const cell=sheet.get(6,c);
+              return cell?.f!=null ? {formula:cell.f} : cell?.v ?? null;
+            });
+            action('set','what','prefix:'); action('set','with',''); action('replaceAll');
+            const textAfter=readText(); grid.wb.undo.undo(); const textBefore=readText();
+            grid.wb.undo.redo(); const textRedo=readText();
+            return {stale,cells,after,undo,areas,steps,single,replaced,restored,empty,wildcard,rollback,chars,textAfter,textBefore,textRedo};
+          } finally {
+            temp.dirty=false; await app.closeWorkbook();
+            if(grid.wb!==originalBook) throw Error('Find test did not restore the original workbook');
+            action('set','within','workbook'); action('set','what','1+2'); action('set','with',''); action('all');
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          }
+        })()`);
+        assert.deepEqual(switchedFind,{
+          stale:[0,false],cells:['$B$2'],after:['1+2','4+5'],undo:'1+2',
+          areas:['$B$2','$D$2'],steps:[[1,2],[3,2],[1,2]],single:['4+5','1+2','1+2'],
+          replaced:['4+5','1+2','4+5'],restored:['1+2','1+2','1+2'],
+          empty:['A😀B','abc'],wildcard:['X','X'],rollback:['A😀B','abc'],chars:['XXX','XXX'],
+          textAfter:['00123','=1+2','TRUE',"'quoted",null],
+          textBefore:['prefix:00123','prefix:=1+2','prefix:TRUE',"prefix:'quoted",'prefix:'],
+          textRedo:['00123','=1+2','TRUE',"'quoted",null],
+        },'Find follows the active workbook and keeps both selected areas through navigation, Replace and Undo');
         await page.evaluate("document.querySelector('.excelx-find-dialog__results tbody tr').click();document.querySelector('.excelx-find-dialog [role=tab]:nth-child(2)').click()");
         const replaceFieldReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const inputs=document.querySelectorAll('.excelx-find-dialog__form input:not([type])');inputs.length===2?resolve({ready:true,mode:document.querySelector('.excelx-find-dialog [role=tab][aria-selected=true]')?.textContent}):Date.now()>end?resolve({ready:false,mode:document.querySelector('.excelx-find-dialog [role=tab][aria-selected=true]')?.textContent,html:document.querySelector('.excelx-find-dialog__form')?.innerHTML}):setTimeout(poll,20);};poll()})");
         assert.equal(replaceFieldReady.ready,true,`React Replace tab shows its replacement field: ${JSON.stringify(replaceFieldReady)}`);
@@ -3080,6 +3815,27 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.deepEqual(await page.evaluate("({formula:L.grid.sheet().get(0,0)?.f,value:L.grid.sheet().get(0,0)?.v,dialog:!!document.querySelector('.excelx-find-dialog')})"),{formula:'2+3',value:5,dialog:true},'React Replace All delegates formula editing to the existing workbook operation while keeping the modeless dialog open');
         await page.evaluate("L.grid.wb.undo.undo();document.querySelector('.excelx-find-dialog .dlg-foot button:last-child').click()");
         assert.deepEqual(await page.evaluate("({formula:L.grid.sheet().get(0,0)?.f,value:L.grid.sheet().get(0,0)?.v,dialog:!!document.querySelector('.excelx-find-dialog')})"),{formula:'1+2',value:3,dialog:false},'React Find/Replace uses one undoable engine transaction and closes cleanly');
+        const findSelection=await page.evaluate(`(async()=>{
+          L.grid.select(3,3); L.grid.focus(); L.dlg.find('replace');
+          const end=Date.now()+1500; let inputs;
+          while((inputs=document.querySelectorAll('.excelx-find-dialog input:not([type])')).length<2 && Date.now()<end) await new Promise(r=>setTimeout(r,15));
+          const [what,replacement]=inputs;
+          const initial=[document.activeElement===what,what.value,what.selectionStart,what.selectionEnd];
+          replacement.focus(); return initial;
+        })()`);
+        const findKey=async(key,code)=>{
+          await page.send('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode:code,text:key==='Enter'?'\r':''});
+          await page.send('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:code});
+        };
+        await findKey('Enter',13);
+        const findTarget=await page.evaluate("[L.grid.sel().r,L.grid.sel().c,L.grid.sheet().get(0,0)?.f,document.activeElement===document.querySelectorAll('.excelx-find-dialog input:not([type])')[1]]");
+        await findKey('Escape',27);
+        const findClosed=await page.evaluate(`(async()=>{
+          const end=Date.now()+1000;
+          while(document.querySelector('.excelx-find-dialog') && Date.now()<end) await new Promise(r=>setTimeout(r,15));
+          return [!document.querySelector('.excelx-find-dialog'),document.activeElement?.classList.contains('celledit')];
+        })()`);
+        assert.deepEqual({findSelection,findTarget,findClosed},{findSelection:[true,'1+2',0,3],findTarget:[0,0,'1+2',true],findClosed:[true,true]},'reopening selects the query, Enter in Replace finds without editing and Escape returns focus to the grid');
         await page.evaluate('L.dlg.insertFunction()');
         const insertFunctionReady = await page.evaluate(`new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const dialog=document.querySelector('.excelx-insert-function-dialog');dialog?.open?resolve({title:dialog.querySelector('h2')?.textContent,category:dialog.querySelector('select')?.value,functions:dialog.querySelector('[aria-label="Select a function:"]')?.options.length}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll()})`);
         assert.ok(insertFunctionReady&&insertFunctionReady.title==='Insert Function'&&insertFunctionReady.functions>0,`Excelx Insert Function catalog is rendered by React: ${JSON.stringify(insertFunctionReady)}`);
@@ -3928,6 +4684,35 @@ test('React suite starts at Create File and mounts each full editor package', { 
       assert.equal(await page.evaluate("document.querySelectorAll('.vibeoffice-react-ribbon .vibeoffice-ribbon-control').length"), 0, `${label} Ribbon has no legacy make() DOM control slots`);
       assert.ok(originalViewport.width > 0 && originalViewport.height > 0, `${label} Ribbon viewport regression starts from a real browser viewport`);
       if (index === 2) {
+        assert.deepEqual(await page.evaluate(`(() => {
+          const {app,ed}=L, calls=[];
+          const original={timer:window.setTimeout,cmd:app.cmdClipboard,paste:app.paste,area:app.focusArea,sel:ed.sel,slides:app.slideSel,clip:app.clip};
+          let release;
+          try {
+            L.te.end(); ed.refocus();
+            window.setTimeout=(fn,delay,...args)=>{
+              if(delay!==60) return original.timer(fn,delay,...args);
+              release=fn; return -1;
+            };
+            const press=key=>{release=null;app.reactAppEvents.keydown(new KeyboardEvent('keydown',{key,ctrlKey:true}));};
+            app.cmdClipboard=op=>calls.push(op+':'+ed.sel.join(','));
+            app.paste=()=>calls.push('paste:'+app.clip.text);
+            app.focusArea='slide'; ed.sel=['first'];
+            press('x'); ed.sel=['second']; release();
+            const moved=calls.splice(0);
+            press('x'); release();
+            app.clip={kind:'text',text:'before'};
+            press('v'); app.clip={kind:'text',text:'after'}; release();
+            const replaced=calls.splice(0);
+            press('v'); release();
+            app.focusArea='slides'; app.slideSel=new Set([0]);
+            press('x'); app.slideSel.add(1); release();
+            return [moved,replaced,calls];
+          } finally {
+            window.setTimeout=original.timer; app.cmdClipboard=original.cmd; app.paste=original.paste;
+            app.focusArea=original.area; ed.sel=original.sel; app.slideSel=original.slides; app.clip=original.clip;
+          }
+        })()`),[[],['cut:second'],['paste:after']],'PPTX deferred shortcuts cannot cut a changed shape or slide selection or paste a replacement clip');
         assert.equal(await page.evaluate('L.ribbonSpec().owner'), 'pptx-package', 'PPTX direct-host installs its app-specific Ribbon definition from the PPTX package before engine startup');
         assert.equal(await page.evaluate("VO.reactDirectHost.loadedLegacyScripts.some((path)=>path.endsWith('/pptx/js/ribbon.js'))"), false, 'the PPTX React package replaces the legacy Ribbon definition without loading its classic source module');
         assert.equal(await page.evaluate("VO.reactDirectHost.loadedLegacyScripts.some((path)=>path.endsWith('/pptx/js/templates.js'))"), false, 'the PPTX React package installs its typed template service without loading the classic template module');
@@ -4109,6 +4894,39 @@ test('React suite starts at Create File and mounts each full editor package', { 
       const buttonCompatibility = await page.evaluate("(() => { const button=window.__reactButton; button.classList.add('compatibility-class'); button.disabled=true; button.click(); const disabledClicks=window.__reactButtonClicks; button.disabled=false; button.innerHTML='Updated <b>React</b> button'; button.click(); button.focus(); return {disabledClicks,clicks:window.__reactButtonClicks,nativeClicks:window.__reactButtonNativeClicks,html:button.innerHTML,focused:document.activeElement===button,class:button.classList.contains('compatibility-class')}; })()");
       assert.deepEqual(buttonCompatibility, { disabledClicks: 0, clicks: 1, nativeClicks: 1, html: 'Updated <b>React</b> button', focused: true, class: true }, `${label} React buttons preserve common imperative DOM and event-listener usage`);
       const brand = ['Wordx', 'Excelx', 'PPTX'][index];
+      for (const kind of ['about','compatibility']) {
+        const replaced = await page.evaluate(`(async()=>{
+          const kind=${JSON.stringify(kind)}, results=window.__replacementResults=[];
+          const open=id=>{
+            const pending=kind==='about'
+              ? L.ui.about({name:${JSON.stringify(brand)},text:[id]}).done
+              : L.ui.compatibility({},[{id,what:id,action:'drop',notify:true,place:'Slide 1'}]);
+            pending.then(value=>results.push([id,Array.isArray(value)?value.map(entry=>entry.id):value]));
+          };
+          const waitFor=async id=>{
+            const end=performance.now()+2000;
+            do {
+              await new Promise(r=>requestAnimationFrame(r));
+              const dialog=document.querySelector('dialog:modal');
+              if(dialog?.innerText.includes(id)) return dialog;
+            } while(performance.now()<end);
+            throw new Error(kind+' did not display '+id);
+          };
+          open('old-request'); const first=await waitFor('old-request');
+          open('batched-request'); open('latest-request');
+          const latest=await waitFor('latest-request');
+          const button=latest.querySelector('button'), rect=button.getBoundingClientRect();
+          return {results,detached:!first.isConnected,modals:document.querySelectorAll('dialog:modal').length,
+            focused:latest.contains(document.activeElement),hit:button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))};
+        })()`);
+        const cancelled=kind==='about'?0:null;
+        const prior=[['old-request',cancelled],['batched-request',cancelled]];
+        assert.deepEqual(replaced,{results:prior,detached:true,modals:1,focused:true,hit:true},`${brand} ${kind} settles both mounted and batched predecessors before confirmation`);
+        await page.evaluate("document.querySelector('dialog:modal button').click()");
+        await paintTheme();
+        assert.deepEqual(await page.evaluate("[window.__replacementResults,!!document.querySelector('dialog:modal')]"),
+          [[...prior,['latest-request',kind==='about'?0:['latest-request']]],false],`${brand} only the latest ${kind} receives confirmation`);
+      }
       await page.evaluate(`window.__aboutDone = L.ui.about({name:${JSON.stringify(brand)}, text:['Shared React About test']}).done; true`);
       const about = await page.evaluate(`new Promise((resolve) => { const end=Date.now()+3000; const poll=()=>{ const dialog=document.querySelector('dialog:modal'); dialog ? resolve({title:dialog.querySelector('h2')?.textContent,text:dialog.innerText.includes('Shared React About test'),licenses:!!dialog.querySelector('a.about-oss')}) : Date.now()>end ? resolve(false) : setTimeout(poll,25); }; poll(); })`);
       assert.deepEqual(about, { title: `About ${brand}`, text: true, licenses: true }, `${brand} About requests are rendered by the shared React modal; observed ${JSON.stringify({ errors: page.errors, dialogs: await page.evaluate("[...document.querySelectorAll('dialog,.dlg')].map((dialog)=>({tag:dialog.tagName,open:dialog.open||false,text:dialog.innerText.slice(0,160)}))") })}`);
@@ -4162,6 +4980,22 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.equal(await page.evaluate('window.__legacyMenuCloseCalls'), 0, `${brand} React menu dismissal on ${eventName} does not invoke the legacy close handler`);
       }
       await page.evaluate("L.ui.closeMenus(); true");
+      const saveName = await page.evaluate(`(async()=>{
+        const {app}=L, index=${index};
+        const file=index===1?app.books[app.cur]:app, key=index===1?'name':'fileName';
+        const history=[L.D?.doc,file,L.hist][index], dirty=history.dirty, oldName=file[key];
+        const name='Quarterly Ledger - Quire and Lectern.'+['docx','xlsx','pptx'][index];
+        try {
+          file[key]=name; history.dirty=true;
+          const decision=index===0?app.closeDocument():index===1?app.closeWorkbook():app.newPresentation();
+          const end=performance.now()+2000;
+          while(!document.querySelector('dialog:modal') && performance.now()<end) await new Promise(r=>requestAnimationFrame(r));
+          const dialog=document.querySelector('dialog:modal'), text=dialog.innerText;
+          dialog.dispatchEvent(new Event('cancel',{cancelable:true})); await decision;
+          return [text.includes(name),history.dirty,file[key]===name,text.split('\\n').find(line=>line.includes('Quarterly'))];
+        } finally {file[key]=oldName; history.dirty=dirty;}
+      })()`);
+      assert.deepEqual(saveName.slice(0,3),[true,true,true],`${brand} save confirmation must preserve the user filename: ${saveName[3]}`);
       await page.evaluate("window.__messageDone=L.ui.msg('Shared React message test',{title:'React message test',icon:'warn',buttons:['&Yes','&No']}); true");
       const message = await page.evaluate("new Promise((resolve) => { const end=Date.now()+3000; const poll=()=>{ const dialog=document.querySelector('dialog:modal'); dialog ? resolve({title:dialog.querySelector('h2')?.textContent,text:dialog.innerText.includes('Shared React message test'),buttons:[...dialog.querySelectorAll('button')].map((button)=>button.textContent.trim()),icon:dialog.className.includes('warn')}) : Date.now()>end ? resolve(false) : setTimeout(poll,25); }; poll(); })");
       assert.deepEqual(message, { title: 'React message test', text: true, buttons: ['Yes', 'No'], icon: true }, `${brand} message boxes render as shared React dialogs`);
@@ -4169,17 +5003,126 @@ test('React suite starts at Create File and mounts each full editor package', { 
       else await page.evaluate("document.querySelectorAll('dialog:modal button')[1]?.click()");
       await page.evaluate("window.__messageDone.then((result)=>{window.__messageResult=result}); true");
       assert.equal(await page.evaluate("new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>window.__messageResult!==undefined?resolve(window.__messageResult):Date.now()>end?resolve(false):setTimeout(poll,20); poll(); })"), 1, 'message button and cancel choices preserve their legacy result index');
-      await page.evaluate("window.__promptResultReady=false; L.ui.prompt('Prompt label','Initial value','React prompt test').then((result)=>{window.__promptResult=result;window.__promptResultReady=true}); true");
+      const focusRestore = await page.evaluate(`(async()=>{
+        const editor=document.querySelector('.vibe-editor__engine'), anchor=document.createElement('button');
+        anchor.id='react-dialog-focus-anchor'; editor.append(anchor); anchor.focus();
+        const done=L.ui.msg('Focus restoration',{buttons:['OK']});
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        document.querySelector('dialog:modal button')?.click(); await done;
+        const restored=document.activeElement===anchor; anchor.remove(); return restored;
+      })()`);
+      assert.equal(focusRestore,true,`${brand} closing a shared dialog restores the previous editor focus`);
+      const pressDialogEnter = async () => {
+        await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+        await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+      };
+      for (const [key, code, expected, focusBody] of [['Enter',13,1,false],['Enter',13,1,true],['Escape',27,2,false]]) {
+        const initial = await page.evaluate(`(async()=>{
+          window.__messageChoice='pending';
+          L.ui.msg('Choose an action',{buttons:['&Yes','&No','Cancel'],def:1}).then(choice=>window.__messageChoice=choice);
+          const end=performance.now()+2000;
+          let dialog;
+          do {
+            await new Promise(r=>requestAnimationFrame(r));
+            dialog=document.querySelector('.vibeoffice-message-dialog:modal');
+          } while(!dialog && performance.now()<end);
+          return [dialog?.querySelector('.primary')?.textContent,document.activeElement?.textContent.slice(0,40)];
+        })()`);
+        assert.deepEqual(initial,['No','No'],`${brand} keyboard focus matches the non-first default button`);
+        if (focusBody) assert.ok(await page.evaluate(`(()=>{
+          const body=document.querySelector('dialog:modal [role=document]');
+          body.tabIndex=-1; body.focus(); return document.activeElement===body;
+        })()`));
+        await page.send('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode:code,text:key==='Enter'?'\r':''});
+        await page.send('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:code});
+        assert.equal(await page.evaluate(`(async()=>{
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          return window.__messageChoice;
+        })()`),expected,`${brand} ${key} distinguishes the default from cancellation`);
+      }
+      const messageReplacement = await page.evaluate(`(async()=>{ const wait=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))); const results=[]; L.ui.msg('first',{title:'first',buttons:['OK']}).then(v=>results.push(['first',v])); await wait(); L.ui.msg('second',{title:'second',buttons:['OK']}).then(v=>results.push(['second',v])); await wait(); const dialog=document.querySelector('dialog:modal'), state=[dialog?.querySelector('h2')?.textContent,dialog?.innerText.includes('second')]; dialog?.querySelector('button')?.click(); await wait(); return [state,results]; })()`);
+       assert.deepEqual(messageReplacement,[['second',true],[['first',null],['second',0]]],`${brand} cancels superseded message requests and renders a fresh message`);
+       await page.evaluate("window.__promptResultReady=false; L.ui.prompt('Prompt label','Initial value','React prompt test').then((result)=>{window.__promptResult=result;window.__promptResultReady=true}); true");
       const prompt = await page.evaluate("new Promise((resolve) => { const end=Date.now()+2000; const poll=()=>{ const dialog=document.querySelector('dialog:modal'); dialog?.querySelector('#vibeoffice-prompt-input')?resolve({title:dialog.querySelector('h2')?.textContent,label:dialog.querySelector('label')?.textContent,value:dialog.querySelector('input').value}):Date.now()>end?resolve(false):setTimeout(poll,20); }; poll(); })");
       assert.deepEqual(prompt, { title: 'React prompt test', label: 'Prompt label', value: 'Initial value' }, `${brand} prompts retain their title, label, and initial value`);
+      const promptPosition=()=>page.evaluate(`(()=>{
+        const title=document.querySelector('dialog:modal > h2'), rect=title.getBoundingClientRect();
+        const x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+        return [x,y,title.contains(document.elementFromPoint(x,y)),title.parentElement.getBoundingClientRect().top];
+      })()`);
+      const [px,py,hit]=await promptPosition();
+      assert.ok(hit,`${brand} prompt title is reachable`);
+      const pointer=(type,x,y,buttons)=>page.send('Input.dispatchMouseEvent',{type,x,y,button:'left',buttons,clickCount:1});
+      await pointer('mousePressed',px,py,1);
+      await pointer('mouseMoved',px+80,py+48,1);
+      await pointer('mouseReleased',px+80,py+48,0);
+      await pointer('mouseMoved',px,py,0);
+      await paintTheme();
+      const [mx,my,movedHit]=await promptPosition();
+      assert.deepEqual([Math.round(mx-px),Math.round(my-py),movedHit],[80,48,true],`${brand} title drag moves the modal and releases it`);
+      await pointer('mousePressed',mx,my,1);
+      await pointer('mouseMoved',mx,0,1);
+      assert.equal((await promptPosition())[3],0,`${brand} dialog title cannot be dragged above the viewport`);
+      await pointer('mouseMoved',px,py,1);
+      await pointer('mouseReleased',px,py,0);
+      if (index===0) {
+        const size=(width,height)=>page.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+        const [width,height]=await page.evaluate('[innerWidth,innerHeight]');
+        await pointer('mousePressed',px,py,1);
+        await pointer('mouseMoved',width-15,height-20,1);
+        await pointer('mouseReleased',width-15,height-20,0);
+        try {
+          await size(640,480); await paintTheme();
+          const reachable=await page.evaluate(`(()=>{
+            const dialog=document.querySelector('dialog:modal');
+            return ['h2','input','button.primary'].map(selector=>{
+              const el=dialog.querySelector(selector), r=el.getBoundingClientRect();
+              return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+            });
+          })()`);
+          assert.deepEqual(reachable,[true,true,true],'resizing after a drag keeps the prompt heading, input and confirmation reachable');
+        } finally { await size(width,height); await paintTheme(); }
+      }
+      assert.deepEqual(await page.evaluate(`(()=>{
+        const input=document.querySelector('dialog:modal #vibeoffice-prompt-input');
+        return [document.activeElement===input,input.selectionStart,input.selectionEnd];
+      })()`),[true,0,prompt.value.length],`${brand} prompt selects the initial text without a manual click`);
       if (index === 0) await page.evaluate("document.querySelector('dialog:modal').dispatchEvent(new Event('cancel', { cancelable: true }))");
       else {
-        await page.evaluate("(() => { const promptInput=document.querySelector('dialog:modal #vibeoffice-prompt-input'); promptInput.focus(); promptInput.select(); return true; })()");
         await page.send('Input.insertText', { text: `${brand} result` });
-        await page.evaluate("document.querySelector('dialog:modal form').requestSubmit()");
+        await pressDialogEnter();
       }
       const promptResult = await page.evaluate("new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>window.__promptResultReady?resolve(window.__promptResult):Date.now()>end?resolve('__timeout__'):setTimeout(poll,20); poll(); })");
       assert.equal(promptResult, index === 0 ? null : `${brand} result`, `${brand} prompt resolves entered text or null on native cancellation`);
+      for (const kind of ['password','prompt']) {
+        const fresh = await page.evaluate(`(async()=>{
+          const kind='${kind}', input=()=>document.querySelector('dialog:modal #vibeoffice-'+kind+'-input');
+          const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          const ask=()=>kind==='password'?L.ui.password('Same.docx',false):L.ui.prompt('Same label','initial','Same title');
+          const results=['pending','pending','pending'];
+          const waitForInput=async previous=>{
+            const end=performance.now()+2000;
+            do {
+              await paint();
+              const field=input();
+              if(field && field!==previous) return field;
+            } while(performance.now()<end);
+            throw new Error(kind+' did not mount a fresh input');
+          };
+          ask().then(value=>results[0]=value);
+          const original=await waitForInput();
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(original,'prior draft');
+          original.dispatchEvent(new Event('input',{bubbles:true}));
+          await paint();
+          ask().then(value=>results[1]=value);
+          ask().then(value=>results[2]=value);
+          const next=await waitForInput(original), snapshot=[original!==next,next===document.activeElement,next.value===(kind==='password'?'':'initial'),next.selectionStart===0 && next.selectionEnd===next.value.length,...results];
+          next.form.requestSubmit();
+          await paint();
+          return [snapshot,results[2]===(kind==='password'?'':'initial')];
+        })()`);
+        assert.deepEqual(fresh,[[true,true,true,true,null,null,'pending'],true],`${brand} replaces identical ${kind} requests without retaining a draft or orphaning callers`);
+      }
       const passwordWrong = index === 1;
       await page.evaluate(`window.__passwordResultReady=false; L.ui.password('Protected.docx',${passwordWrong}).then((result)=>{window.__passwordResult=result;window.__passwordResultReady=true}); true`);
       const passwordDialog = await page.evaluate("new Promise((resolve) => { const end=Date.now()+2000; const poll=()=>{ const dialog=document.querySelector('dialog:modal'); const input=dialog?.querySelector('#vibeoffice-password-input'); input?resolve({title:dialog.querySelector('h2')?.textContent,type:input.type,autocomplete:input.autocomplete,wrong:dialog.innerText.includes('incorrect. Try again.'),protected:dialog.innerText.includes('Protected.docx')}) : Date.now()>end?resolve(false):setTimeout(poll,20); }; poll(); })");
@@ -4188,19 +5131,84 @@ test('React suite starts at Create File and mounts each full editor package', { 
       else {
         await page.evaluate("(() => { const passwordInput=document.querySelector('dialog:modal #vibeoffice-password-input'); passwordInput.focus(); passwordInput.select(); return true; })()");
         await page.send('Input.insertText', { text: 'correct horse' });
-        await page.evaluate("document.querySelector('dialog:modal form').requestSubmit()");
+        await pressDialogEnter();
       }
       const passwordResult = await page.evaluate("new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>window.__passwordResultReady?resolve(window.__passwordResult):Date.now()>end?resolve('__timeout__'):setTimeout(poll,20); poll(); })");
       assert.equal(passwordResult, index === 0 ? null : 'correct horse', `${brand} password prompts resolve entered password or null on cancellation`);
+      if (brand === 'Wordx' || brand === 'Excelx' || brand === 'PPTX') {
+        const clipboard = await page.evaluate(`(() => {
+          const descriptor=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+          const writes=[], originalMenu=L.ui.openMenu, originalCommand=document.execCommand;
+          const originalClip='${brand}'==='Wordx'?L.ed.clip:null, originalCopy='${brand}'==='PPTX'?L.app.copyShapes:null, area='${brand}'==='PPTX'?L.app.focusArea:null;
+          try {
+            Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{writes.push(text);throw new Error('Denied')}}});
+            if ('${brand}'==='Wordx') {
+              L.ui.openMenu=items=>items.find(item=>item.label==='&Copy').run();
+              L.panes.reactResearchWordMenu('Research');
+              return [writes,L.ed.clip.text];
+            }
+            if ('${brand}'==='Excelx') {
+              L.clip.copy(null,false);
+              return [writes, Boolean(L.clip.get()?.text)];
+            }
+            L.te.end();
+            L.app.focusArea='slide';
+            L.app.copyShapes=()=>({text:'Slide text'});
+            document.execCommand=()=>true;
+            L.app.cmdClipboard('copy');
+            document.execCommand=()=>false;
+            L.app.cmdClipboard('copy');
+            return [writes,null];
+          } finally {
+            if (descriptor) Object.defineProperty(navigator,'clipboard',descriptor); else delete navigator.clipboard;
+            L.ui.openMenu=originalMenu; document.execCommand=originalCommand;
+            if ('${brand}'==='Wordx') L.ed.clip=originalClip;
+            else if ('${brand}'==='PPTX') { L.app.copyShapes=originalCopy; L.app.focusArea=area; }
+          }
+        })()`);
+        assert.deepEqual(clipboard,brand==='Wordx' ? [['Research'],'Research'] : brand==='Excelx' ? [['\r\n'],true] : [['Slide text'],null],`${brand} keeps the internal copy and attempts a single browser write`);
+      }
       const linkUrl = index === 2 ? 'mailto:office@example.test' : 'https://example.test/untrusted';
       await page.evaluate(`window.__linkResultReady=false; window.__copiedLink=''; Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async (text)=>{window.__copiedLink=text}}}); window.__linkDone=L.ui.linkDialog(${JSON.stringify(linkUrl)}).done.then(()=>{window.__linkResultReady=true}); true`);
       const link = await page.evaluate("new Promise((resolve) => { const end=Date.now()+2000; const poll=()=>{ const dialog=document.querySelector('dialog:modal'); const address=dialog?.querySelector('#vibeoffice-link-address'); address?resolve({title:dialog.querySelector('h2')?.textContent,value:address.value,readOnly:address.readOnly,mail:dialog.innerText.includes('e-mail program'),warning:dialog.innerText.includes('harmful sites'),externalLinks:dialog.querySelectorAll('a[href]').length}):Date.now()>end?resolve(false):setTimeout(poll,20); }; poll(); })");
       assert.deepEqual(link, { title: 'Hyperlink', value: linkUrl, readOnly: true, mail: index === 2, warning: index !== 2, externalLinks: 0 }, `${brand} hyperlink interstitial only shows a safe-to-copy address`);
-      await page.evaluate("[...document.querySelectorAll('dialog:modal button')].find((button)=>button.textContent.trim()==='Copy Address')?.click()");
+      assert.equal(await page.evaluate('document.activeElement.id'),'vibeoffice-link-address');
+      for (const modifiers of [8,0]) {
+        for (const type of ['keyDown','keyUp']) await page.send('Input.dispatchKeyEvent',{
+          type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,modifiers,...(type==='keyDown'?{text:'\r'}:{})
+        });
+        assert.deepEqual(await page.evaluate("[window.__copiedLink,window.__linkResultReady,!!document.querySelector('dialog:modal #vibeoffice-link-address')]"),
+          [modifiers?'':linkUrl,false,true],`${brand} only unshifted Enter copies the selected link and leaves it open`);
+      }
       const copied = await page.evaluate("new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>document.querySelector('dialog:modal .vibeoffice-link-dialog__copied')?.textContent==='Copied.'?resolve(window.__copiedLink):Date.now()>end?resolve(false):setTimeout(poll,20); poll(); })");
       assert.equal(copied, linkUrl, `${brand} link address copies without navigation`);
+      const fallback = await page.evaluate(`(async () => {
+        const input=document.querySelector('#vibeoffice-link-address'), original=document.execCommand, write=navigator.clipboard.writeText;
+        const results=[];
+        try {
+          navigator.clipboard.writeText=async()=>{throw new DOMException('Denied','NotAllowedError')};
+          for (const allowed of [false,true]) {
+            let selected='';
+            document.execCommand=command=>{selected=command+':'+input.value.slice(input.selectionStart,input.selectionEnd);return allowed};
+            document.querySelector('.vibeoffice-link-dialog button.primary').click();
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            results.push([selected,document.querySelector('.vibeoffice-link-dialog__copied').textContent]);
+          }
+          return results;
+        } finally { document.execCommand=original; navigator.clipboard.writeText=write; }
+      })()`);
+      assert.deepEqual(fallback,[[`copy:${linkUrl}`,''],[`copy:${linkUrl}`,'Copied.']],`${brand} reports only successful fallback copies`);
+      assert.deepEqual(await page.evaluate(`(async()=>{
+        window.__replacementClosed=false;
+        window.__batchedClosed=false;
+        L.ui.linkDialog('https://example.test/replacement').done.then(()=>{window.__batchedClosed=true});
+        L.ui.linkDialog('https://example.test/replacement').done.then(()=>{window.__replacementClosed=true});
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        const input=document.querySelector('#vibeoffice-link-address');
+        return [window.__linkResultReady && window.__batchedClosed,window.__replacementClosed,input.value,input.selectionEnd-input.selectionStart,document.querySelector('.vibeoffice-link-dialog__copied').textContent];
+      })()`),[true,false,'https://example.test/replacement','https://example.test/replacement'.length,''],`${brand} settles the prior link and selects the new address without reusing its copy status`);
       await page.evaluate("[...document.querySelectorAll('dialog:modal button')].find((button)=>button.textContent.trim()==='Close')?.click()");
-      assert.equal(await page.evaluate("new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>window.__linkResultReady?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20); poll(); })"), true, `${brand} hyperlink dialog close resolves the legacy dialog promise`);
+      assert.equal(await page.evaluate("new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>window.__replacementClosed?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20); poll(); })"), true, `${brand} hyperlink dialog close resolves the legacy dialog promise`);
       await page.evaluate("(() => { window.__compatibilityReady=false; const compatibilityEntries=Array.from({length:6},(_,index)=>({id:'react-compat-'+index,what:'Unsupported feature',action:'drop',notify:true,place:'Slide '+(index+1)})); L.ui.compatibility({},compatibilityEntries).then((result)=>{window.__compatibilityResult=result;window.__compatibilityReady=true}); return true; })()");
       const compatibility = await page.evaluate("new Promise((resolve) => { const end=Date.now()+2000; const poll=()=>{ const dialog=document.querySelector('dialog:modal'); dialog?.querySelector('.vibeoffice-compatibility-dialog__body ul li')?resolve({title:dialog.querySelector('h2')?.textContent,rows:dialog.querySelectorAll('li').length,summary:dialog.innerText.includes('Slide 1, Slide 2, Slide 3, Slide 4 and 2 more'),buttons:[...dialog.querySelectorAll('button')].map((button)=>button.textContent.trim())}):Date.now()>end?resolve(false):setTimeout(poll,20); }; poll(); })");
       assert.deepEqual(compatibility, { title: 'Compatibility Checker', rows: 1, summary: true, buttons: ['Continue', 'Cancel'] }, `${brand} save compatibility notices group locations and require an explicit choice`);
@@ -4268,7 +5276,42 @@ test('React suite starts at Create File and mounts each full editor package', { 
       assert.deepEqual(toast, { role: 'status', text: 'Shared React toast testBrowse', action: 'Browse' }, `${brand} toast messages are React-owned and retain their host action`);
       await page.evaluate("document.querySelector('.vibeoffice-toast button')?.click()");
       assert.deepEqual(await page.evaluate("({actions:window.__toastAction,visible:!!document.querySelector('.vibeoffice-toast')})"), { actions: 1, visible: false }, 'toast actions run once and dismiss the React notice');
+      const notices = await page.evaluate(`(async()=>{
+        const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const schedule=window.setTimeout, clear=window.clearTimeout, timers=new Map();
+        let count=0;
+        window.setTimeout=(fn,delay,...args)=>{
+          if(delay!==45123) return schedule(fn,delay,...args);
+          timers.set(--count,fn); return count;
+        };
+        window.clearTimeout=id=>{if(!timers.delete(id)) clear(id)};
+        const current=()=>document.querySelector('.vibeoffice-toast')?.textContent??null;
+        try {
+          const repeat=()=>L.ui.toast('Repeated notice',45123,{label:'Next',run:()=>L.ui.toast('Follow-up',45123)});
+          const waitForTimer=async id=>{
+            const end=performance.now()+1500;
+            while(!timers.has(id) && performance.now()<end) await paint();
+            if(!timers.has(id)) throw new Error('Missing toast timer '+id+'; active: '+[...timers.keys()]+'; notice: '+current());
+          };
+          repeat(); await waitForTimer(-1);
+          const expired=timers.get(-1);
+          repeat(); await waitForTimer(-2);
+          const reset=[...timers.keys()];
+          document.querySelector('.vibeoffice-toast button').click(); await waitForTimer(-3);
+          expired(); await paint();
+          const follow=[current(),timers.size];
+          for(const fn of timers.values()) fn();
+          await paint();
+          return [reset,follow,current()];
+        } finally {window.setTimeout=schedule;window.clearTimeout=clear;}
+      })()`);
+      assert.deepEqual(notices,[[-2],['Follow-up',1],null],`${brand} identical notices restart expiry and an action can publish its own notice`);
+      const progressName = `Quarterly Ledger - Quire and Lectern.${['docx','xlsx','pptx'][index]}`;
+      await page.evaluate(`L.ui.busy(true,L.t('Opening {0}...',${JSON.stringify(progressName)}),{translated:true}); true`);
+      await paintTheme();
+      assert.equal(await page.evaluate("document.querySelector('.vibeoffice-busy .busy-t')?.innerText"),`Opening ${progressName}...`,`${brand} file progress preserves user text`);
       await page.evaluate("L.ui.busy(true,'React progress test'); true");
+      await paintTheme();
       const busy = await page.evaluate("new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>{ const overlay=document.querySelector('.vibeoffice-busy'); overlay?resolve({role:overlay.getAttribute('role'),busy:overlay.getAttribute('aria-busy'),text:overlay.querySelector('.busy-t')?.textContent,legacy:!!document.querySelector('.vibe-editor__engine > .busy')}):Date.now()>end?resolve(false):setTimeout(poll,20); }; poll(); })");
       assert.deepEqual(busy, { role: 'status', busy: 'true', text: 'React progress test', legacy: false }, `${brand} progress overlays are React-owned and accessible`);
       await page.evaluate("L.ui.busy(false); true");

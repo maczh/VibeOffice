@@ -298,7 +298,10 @@ export function installExcelxGridRuntime(runtime: Window): void {
     const m = LY.mergeAt(sh, r, c);
     if (m) { r = m.r1; c = m.c1; }
     const rg = m ? { r1: m.r1, c1: m.c1, r2: m.r2, c2: m.c2 } : { r1: r, c1: c, r2: r, c2: c };
-    if (opts.add) { s.ranges.push(rg); s.active = s.ranges.length - 1; }
+    // Find advances the active cell without narrowing the next search to a single area.
+    const area = opts.keepAreas ? s.ranges.findIndex(range => M.rangeContains(range, r, c)) : -1;
+    if (area >= 0) s.active = area;
+    else if (opts.add) { s.ranges.push(rg); s.active = s.ranges.length - 1; }
     else { s.ranges = [rg]; s.active = 0; }
     s.r = r; s.c = c; s.anchor = { r, c }; delete s.extent;
     if (!opts.noScroll) G.reveal(opts.revealR != null ? opts.revealR : r, c);

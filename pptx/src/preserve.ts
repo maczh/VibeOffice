@@ -149,7 +149,7 @@ export function installPptxPreserve(runtime: Window): void {
       if (pres.W !== before.W || pres.H !== before.H) replace('sldSz');
       xml = K.merge(xml, replacements, 'p:CT_Presentation');
       xml = P.mergeSlideLists(pres, xml, writer);
-      if (pres.firstNum !== before.firstNum) xml = K.attributes(xml, { firstSlideNum: pres.firstNum || 1 });
+      if (pres.firstNum !== before.firstNum) xml = K.attributes(xml, { firstSlideNum: pres.firstNum ?? 1 });
     } else if (base === 'ppt/presProps.xml') {
       if (!same(pres.show, before.show)) xml = K.merge(xml, { ['{' + N.p + '}showPr']: kids(fresh).filter(e => e.localName === 'showPr').map(K.raw) }, 'p:CT_PresentationProperties');
       const show = kid(K.parse(xml), 'showPr'), custom = kid(show, 'custShow');

@@ -43,10 +43,51 @@ test('the production React suite can edit and save Office files entirely offline
     const offlineStart = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+10000;const poll=()=>document.querySelector('.suite-start')?resolve({title:document.title,text:document.body.innerText}):Date.now()>end?resolve(false):setTimeout(poll,30);poll()})");
     assert.ok(offlineStart && !offlineStart.title.includes('stale legacy shell') && offlineStart.text.includes('Create File'), JSON.stringify(offlineStart));
     const waitFor = expr => page.evaluate(`new Promise(resolve=>{const end=Date.now()+8000;const poll=()=>(${expr})?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,30);poll()})`);
+    const settings = async () => {
+      await page.evaluate(`document.querySelector('.suite-footer-links button').click()`);
+      assert.ok(await waitFor(`document.querySelector('.suite-preferences[open] .suite-fonts')`));
+    };
+    const closeSettings = async () => {
+      await page.evaluate(`document.querySelector('.suite-preferences').dispatchEvent(new Event('cancel',{cancelable:true}))`);
+      assert.ok(await waitFor(`!document.querySelector('.suite-preferences')`));
+    };
+    await page.evaluate(`(() => {
+      window.startFonts=VO.localFonts;
+      window.fontCalls=0;
+      Object.defineProperty(window,'queryLocalFonts',{configurable:true,value:async()=>{
+        window.fontCalls++;
+        if (window.fontCalls===1) throw new DOMException('Denied','NotAllowedError');
+        if (window.fontCalls>2) return new Promise(resolve=>window.finishFonts=()=>resolve([{family:'Late'}]));
+        return [{family:'Test Z'},{family:'Test A'},{family:'Test Z'}];
+      }});
+    })()`);
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:440,deviceScaleFactor:1,mobile:false});
+    await settings();
+    assert.deepEqual(await page.evaluate(`(() => {
+      const dialog=document.querySelector('.suite-preferences[open]'), select=dialog.querySelector('select');
+      const rect=dialog.getBoundingClientRect();
+      return {groups:[...dialog.querySelectorAll('legend')].map(el=>el.textContent),
+        auto:select.querySelector('[value=auto]').textContent, focused:document.activeElement===select,
+        zoom:dialog.innerText.includes('Ctrl and 0'), fits:rect.top>=0 && rect.bottom<=innerHeight && dialog.scrollWidth<=dialog.clientWidth};
+    })()`),{groups:['Language','UI size','Fonts on this computer'],auto:'Auto (as the browser)',focused:true,zoom:true,fits:true});
+    assert.equal(await page.evaluate('window.fontCalls'),0,'permission only on explicit request');
+    const loadFonts = () => page.evaluate(`document.querySelector('.suite-font-load').click()`);
+    await loadFonts();
+    assert.ok(await waitFor(`document.querySelector('.suite-fonts [role=alert]')?.textContent.includes('permission')`));
+    await loadFonts();
+    assert.ok(await waitFor(`document.querySelector('.suite-font-forget')`));
+    assert.deepEqual(await page.evaluate(`JSON.parse(localStorage.getItem('vibeoffice.localFonts'))`),['Test A','Test Z']);
+    for (const type of ['rawKeyDown','keyUp']) await page.send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    assert.ok(await waitFor(`!document.querySelector('.suite-preferences')`));
+    await page.send('Emulation.clearDeviceMetricsOverride');
     const dir = await mkdtemp(path.join(tmpdir(),'suite-drop-'));
     t.after(() => rm(dir,{recursive:true,force:true}));
     const csv=path.join(dir,'Dropped.CSV'), unknown=path.join(dir,'Ignored.unknown');
     await writeFile(csv,'Delivery,Total\nLocal,42\n');
+    const bare=path.join(dir,'csv'), prn=path.join(dir,'Report.PrN'), ppt=path.join(dir,'Old.PPT');
+    await writeFile(bare,'unsupported');
+    await writeFile(prn,'Branch\tCount\r\nNorth\t57\r\n');
+    await writeFile(ppt,'unsupported binary format');
     await writeFile(unknown,'unsupported');
     const drag = async (type, file, x=100) => {
       await page.send('Input.dispatchDragEvent',{type,x,y:130,data:{items:[],files:[file],dragOperationsMask:1}});
@@ -54,7 +95,7 @@ test('the production React suite can edit and save Office files entirely offline
     };
     const extensions = await page.evaluate(`document.querySelector('.suite-start input[type=file]').accept.split(',')`);
     assert.equal(new Set(extensions).size,extensions.length);
-    for (const ext of ['.docx','.xlsx','.csv','.pptx']) assert.ok(extensions.includes(ext),ext);
+    for (const ext of ['.docx','.xlsx','.csv','.pptx','.prn','.doc','.xls','.ppt']) assert.ok(extensions.includes(ext),ext);
     await page.send('Input.dispatchDragEvent',{type:'dragEnter',x:100,y:130,data:{items:[{mimeType:'text/plain',data:'not a file'}],dragOperationsMask:1}});
     assert.equal(await page.evaluate(`!!document.querySelector('.suite-drop')`),false);
     // CDP dragCancel alone does not dispatch dragleave to the last hovered element.
@@ -67,11 +108,11 @@ test('the production React suite can edit and save Office files entirely offline
     await drag('dragOver',csv,-30);
     await drag('dragCancel',csv);
     assert.equal(await page.evaluate(`!!document.querySelector('.suite-drop')`),false,'leaving the page clears the drop target');
-    for (const file of [unknown,csv]) {
+    for (const file of [unknown,bare,csv]) {
       await drag('dragEnter',file);
       await drag('dragOver',file);
       await drag('drop',file);
-      if (file===unknown) {
+      if (file!==csv) {
         assert.equal(await page.evaluate(`!!document.querySelector('.suite-main [role=alert]') && !document.querySelector('.suite-drop')`),true);
         await page.evaluate(`document.querySelector('.suite-main [role=alert] button').click()`);
       }
@@ -79,6 +120,26 @@ test('the production React suite can edit and save Office files entirely offline
     assert.ok(await waitFor(`window.L?.grid?.wb && L.grid.sheet().get(1,1)?.v===42`),'local dropped CSV reaches the workbook offline');
     await page.evaluate(`document.querySelector('.suite-editor > .back').click()`);
     assert.ok(await waitFor(`document.querySelector('.suite-start')`));
+    assert.deepEqual(extensions,await page.evaluate(`VO.accept().split(',')`),'picker matches every extension in the classic catalog');
+    for (const file of [prn,ppt]) {
+      for (const event of ['dragEnter','dragOver','drop']) await drag(event,file);
+      if (file===prn) {
+        assert.ok(await waitFor(`document.body.innerText.includes('North→57')`),'PRN opens the text import wizard');
+        await page.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='Finish').click()`);
+        assert.ok(await waitFor(`window.L?.grid?.wb && L.grid.sheet().get(1,1)?.v===57`),await page.evaluate('document.body.innerText.slice(-500)'));
+      } else {
+        assert.ok(await waitFor(`window.L?.APP_ID==='pptx' && document.body.innerText.includes('Old.PPT') && document.body.innerText.includes('97–2003')`),await page.evaluate('document.body.innerText.slice(-500)'));
+        await page.evaluate(`document.querySelector('.dlg-foot button,dialog:modal button').click()`);
+      }
+      await page.evaluate(`document.querySelector('.suite-editor > .back').click()`);
+      assert.ok(await waitFor(`document.querySelector('.suite-start')`));
+    }
+    assert.ok(await page.evaluate('VO.localFonts===window.startFonts'), 'editor startup preserves the subscribed service');
+    await settings();
+    await loadFonts();
+    await closeSettings();
+    await page.evaluate('window.finishFonts()');
+    assert.deepEqual(await page.evaluate('VO.localFonts.list()'),['Test A','Test Z'],'late permission result ignored after closing Settings');
     for (const [index, app] of ['wordx', 'excelx', 'pptx'].entries()) {
       if (!index) {
         await page.send('Page.navigate', { url: new URL(`./?new=${app}`, `${origin}/manifest.webmanifest`).href });
@@ -100,6 +161,7 @@ test('the production React suite can edit and save Office files entirely offline
       const diagnostic = ready ? null : await page.evaluate("({url:location.href,start:!!document.querySelector('.suite-start'),body:document.body.innerText.slice(0,600),host:!!document.querySelector('.vibe-editor__engine #app'),app:window.L?.APP_ID,requests:performance.getEntriesByType('resource').slice(-20).map((entry)=>entry.name)})");
       assert.deepEqual(ready, { app, name: app === 'pptx' ? 'PPTX' : app[0].toUpperCase() + app.slice(1) }, `${app} React package opens from cached production assets while offline: ${JSON.stringify({ diagnostic, errors: page.errors })}`);
       assert.equal(await page.evaluate('location.search'), '', `${app} consumes its PWA shortcut query before mounting the editor`);
+      assert.deepEqual(await page.evaluate('L.localFonts()'),['Test A','Test Z'],`${app} reads saved font families after navigation`);
       t.diagnostic(`${app}: React editor mounted offline`);
 
       const edited = app === 'wordx'
@@ -174,6 +236,10 @@ test('the production React suite can edit and save Office files entirely offline
     await page.evaluate(`[...document.querySelectorAll('dialog:modal button,.dlg-foot button')].find(button=>/^(No|否|Discard|Don’t Save|Don't Save)/.test(button.textContent.trim()))?.click()`);
     assert.ok(await waitFor(`document.querySelector('.suite-start')`),await page.evaluate(`document.body.innerText.slice(-500)`));
     assert.equal(await page.evaluate('typeof window.receiveLaunch'),'function','Start Center accepts installed file launches offline');
+    await settings();
+    await page.evaluate(`document.querySelector('.suite-font-forget').click()`);
+    assert.ok(await waitFor(`!document.querySelector('.suite-font-forget') && !VO.localFonts.list().length && localStorage.getItem('vibeoffice.localFonts')===null`));
+    await closeSettings();
     await page.send('Emulation.setDeviceMetricsOverride',{width:390,height:700,deviceScaleFactor:1,mobile:false});
     await page.evaluate(`document.querySelector('.suite-footer-links button:nth-child(2)').click()`);
     assert.ok(await waitFor(`document.querySelectorAll('.suite-look-card').length===3`));
@@ -193,6 +259,8 @@ test('the production React suite can edit and save Office files entirely offline
       window.nextLaunch=files[2];
     })()`);
     await page.evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))`);
+    assert.ok(await page.evaluate(`!!document.querySelector('.suite-preferences[open] .suite-look-card[aria-pressed=true] [data-look=paper]') && !document.querySelector('.suite-main [role=alert]')`),'launch waits for Themes to close');
+    for (const type of ['rawKeyDown','keyUp']) await page.send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     await page.send('Emulation.clearDeviceMetricsOverride');
     assert.ok(await waitFor(`document.querySelector('.suite-main [role=alert]')?.textContent.includes('Handle revoked')`));
     await page.evaluate(`document.querySelector('.suite-main [role=alert] button').click()`);

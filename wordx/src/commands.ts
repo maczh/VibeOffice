@@ -1,6 +1,6 @@
 /* Wordx — command registry. Every menu item, toolbar button and shortcut runs one of these. */
 // @ts-nocheck -- Command definitions retain the existing engine and shared-command contracts.
-import { captureEngineMount } from '@vibeoffice/core';
+import { readClipboardText } from '@vibeoffice/core';
 const installedRuntimes = new WeakSet<object>();
 export function installWordxCommands(runtime: Window): void {
   const window = runtime;
@@ -214,15 +214,19 @@ export function installWordxCommands(runtime: Window): void {
     A.clipItems.length = Math.min(A.clipItems.length, 24);
     if (L.panes?.task.current === 'clipboard') L.panes.task.show('clipboard');
   }
+  let pasteRevision = 0;
   async function pasteCmd() {
-    if (!E.sel) return;
+    const revision = ++pasteRevision;
+    if (!E.sel || !canEdit()) return;
     if (E.clip) { E.pasteBlocks(E.clip.blocks); return; }
-    const current = captureEngineMount(window, L);
-    const target = doc();
-    let text;
-    try { text = await window.navigator.clipboard?.readText?.(); }
-    catch (e) { /* reading the clipboard is often blocked */ }
-    if (!current() || doc() !== target) return;
+    const current = A.captureDocumentTarget(), object = E.objSel;
+    // pasteText deletes the live selection. Never retarget a delayed read.
+    const anchor = { ...E.sel.a }, focus = { ...E.sel.f };
+    const text = await readClipboardText(window);
+    if (!current() || revision !== pasteRevision || !canEdit() ||
+        E.clip || E.objSel !== object || !E.sel ||
+        E.sel.a.p !== anchor.p || E.sel.a.o !== anchor.o ||
+        E.sel.f.p !== focus.p || E.sel.f.o !== focus.o) return;
     if (text) { E.pasteText(text); return; }
     ui.msg('Your browser does not let pages read the clipboard from a menu.\nPress Ctrl+V to paste.', { icon: 'info' });
   }
