@@ -9,14 +9,23 @@ export interface LocalDraft<T = unknown> {
   editor: string;
   name: string;
   updatedAt: number;
+  /** Opaque identity of one stored write. Older records may not have one. */
+  storageRevision?: string;
   snapshot: T;
   lossState?: unknown;
 }
 
+type DraftVersion = Pick<LocalDraft, 'editor' | 'updatedAt' | 'storageRevision'>;
+function sameVersion(current: DraftVersion, expected: DraftVersion) {
+  return current.editor === expected.editor && current.updatedAt === expected.updatedAt &&
+    current.storageRevision === expected.storageRevision;
+}
+
 export interface DraftStore<T = unknown> {
   list(editor?: string, signal?: AbortSignal): Promise<Array<LocalDraft<T>>>;
-  put(draft: LocalDraft<T>, signal?: AbortSignal): Promise<void>;
-  remove(id: string, signal?: AbortSignal): Promise<void>;
+  /** Return a revision, or the new ID and revision when saving a conflict copy. */
+  put(draft: LocalDraft<T>, signal?: AbortSignal, expected?: DraftVersion): Promise<void | string | { id: string; storageRevision: string }>;
+  remove(id: string, signal?: AbortSignal, expected?: DraftVersion): Promise<void>;
 }
 
 export type UnsavedChoice = 'save' | 'discard' | 'cancel';
@@ -100,8 +109,44 @@ export function createIndexedDbDraftStore<T = unknown>(factory: IDBFactory = ind
       const entries = await withStore(await db(), 'readonly', (store) => store.getAll(), signal) as Array<LocalDraft<T>>;
       return entries.filter((entry) => !editor || entry.editor === editor).sort((a, b) => b.updatedAt - a.updatedAt);
     },
-    async put(draft, signal) { await withStore(await db(), 'readwrite', (store) => store.put(draft), signal); },
-    async remove(id, signal) { await withStore(await db(), 'readwrite', (store) => store.delete(id), signal); },
+    async put(draft, signal, expected) {
+      // Wall clocks can tie or move backwards. Never inherit the revision of
+      // a listed draft, even if a caller writes that same object back to us.
+      const storageRevision = crypto.getRandomValues(new Uint32Array(4)).join('-');
+      const entry = { ...draft, storageRevision };
+      if (!expected) {
+        await withStore(await db(), 'readwrite', store => store.put(entry), signal);
+        return storageRevision;
+      }
+      await withStore(await db(), 'readwrite', store => {
+        const request = store.get(entry.id);
+        request.addEventListener('success', () => {
+          const current: LocalDraft<T> | undefined = request.result;
+          if (current && !sameVersion(current, expected)) {
+            entry.id = `${entry.editor}:${storageRevision}`;
+            store.add(entry);
+          } else store.put(entry);
+        });
+        return request;
+      }, signal);
+      return entry.id === draft.id ? storageRevision : { id: entry.id, storageRevision };
+    },
+    async remove(id, signal, expected) {
+      if (!expected) {
+        await withStore(await db(), 'readwrite', store => store.delete(id), signal);
+        return;
+      }
+      // A different tab may have saved a newer snapshot since the list was
+      // displayed. Compare and delete in one transaction, then refresh the list.
+      await withStore(await db(), 'readwrite', store => {
+        const request = store.get(id);
+        request.addEventListener('success', () => {
+          const current: LocalDraft<T> | undefined = request.result;
+          if (current && sameVersion(current, expected)) store.delete(id);
+        });
+        return request;
+      }, signal);
+    },
   };
 }
 

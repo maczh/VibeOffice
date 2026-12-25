@@ -13,12 +13,12 @@ export function installToastBusyService(runtime: Window): () => void {
   const host = () => disposed ? undefined : view.VO?.reactDirectHost?.root;
   const CustomEventConstructor = (runtime as Window & typeof globalThis).CustomEvent;
 
-  view.L.ui.toast = (text: string, duration?: number, action?: ToastAction): void => {
+  view.L.ui.toast = (text: string, duration?: number, action?: ToastAction, options?: { translated?: boolean }): void => {
     const root = host();
     if (!root?.isConnected) return;
     root.dispatchEvent(new CustomEventConstructor('vibeoffice-react-toast', {
       detail: {
-        text: view.L?.t ? view.L.t(text) : text,
+        text: !options?.translated && view.L?.t ? view.L.t(text) : text,
         duration: duration || 2600,
         ...(action ? { action: { label: action.label, run: () => { if (host()?.isConnected) action.run(); } } } : {}),
       },

@@ -56,7 +56,7 @@ export type WordxEditorProps = Omit<ComponentProps<typeof EngineEditorFrame>, 'a
   draftStore?: DraftStore<Blob>;
   onDraftSaved?: (draft: LocalDraft<Blob>) => void;
   onTitleChange?: (title: string) => void;
-  onDraftsAvailable?: (drafts: LocalDraft<Blob>[], restore: (draft: LocalDraft<Blob>) => void) => void;
+  onDraftsAvailable?: NonNullable<import('@vibeoffice/core').DirectHostOptions['onDraftsAvailable']>;
   onEngineReady?: (controls: WordxEngineControls) => void;
   onOpenFile?: (signal: AbortSignal) => Promise<LocalDocument | null>;
   allowedRemoteOrigins?: readonly string[];

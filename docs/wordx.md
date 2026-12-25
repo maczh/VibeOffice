@@ -3,6 +3,12 @@
 Wordx is a Word 2003–style word processor built with Vite, React and TypeScript. The
 [editor package](react-packages.md) mounts the document engine directly in the page.
 It reads and writes Office Open XML (`.docx`, `.docm`, `.dotx`, `.dotm`) files.
+
+Pages per sheet supports 1, 2, 4, 6, 8 and 16 pages. Wordx first filters the pages, then fits them into a grid from left to right and top to bottom, keeping each page’s proportions. Unused cells on the last sheet stay white. Each copy starts on a new sheet.
+
+The Print dialog creates collated copies (1–99) in the PDF for both document pages and printable lists such as Document properties. For example, printing pages 1 and 3 twice yields pages 1, 3, 1, 3. Leave the printer’s copy count at one when printing that PDF.
+
+PDF export temporarily uses Print Layout. If rendering fails, Wordx restores the active document’s layout and selection. Changing views during export keeps the newly selected view. The Print dialog updates Last Printed only after the PDF save succeeds for the same active document. Cancelling the save leaves that timestamp unchanged, and switching documents during rendering prevents the old PDF from being saved under the new document’s name.
 In the suite's Paper 2016 look (Themes on the Start Center, or Tools ▸ Options ▸ General ▸ Theme) a
 ribbon with Word 2016's tabs (Home, Insert, Design, Layout, References, Mailings, Review, View and
 the tool tabs) takes the place of the menus and toolbars.

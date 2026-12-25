@@ -77,7 +77,7 @@ export function PptxNotesPageLayer({ host }: { host: HTMLElement }) {
       L.panes?.notesView?.updateNotes(slide, text);
       recordInput();
     }} onPaste={(event) => { event.preventDefault(); event.currentTarget.ownerDocument.execCommand('insertText', false, event.clipboardData.getData('text/plain')); }} />
-    <div className="pv-hdr" style={{ right: pageWidth * 0.05, bottom: pageHeight * 0.03 }}>{String(index + (presentation.firstNum || 1))}</div>
+    <div className="pv-hdr" style={{ right: pageWidth * 0.05, bottom: pageHeight * 0.03 }}>{String(index + (presentation.firstNum ?? 1))}</div>
   </div>;
   return createPortal(page, mount, `pptx-notes-page-${slide.id || index}`);
 }

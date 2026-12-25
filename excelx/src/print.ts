@@ -1,6 +1,6 @@
 /* Excelx — pagination, page rendering, print preview and PDF export. */
 // @ts-nocheck -- print layout and document rendering retain existing workbook contracts.
-import { captureEngineMount } from '@vibeoffice/core';
+import { captureEngineMount, collatePrintPages } from '@vibeoffice/core';
 const installedRuntimes = new WeakSet<object>();
 export function installExcelxPrint(runtime: Window): void {
   const root = runtime;
@@ -140,7 +140,7 @@ export function installExcelxPrint(runtime: Window): void {
         case 'L': push(); sec = 'l'; cur = { text: '' }; break;
         case 'C': push(); sec = 'c'; cur = { text: '' }; break;
         case 'R': push(); sec = 'r'; cur = { text: '' }; break;
-        case 'P': cur.text += String(info.page || 1); break;
+        case 'P': cur.text += String(info.page ?? 1); break;
         case 'N': cur.text += String(info.pages || 1); break;
         case 'D': cur.text += new Date().toLocaleDateString('en-US'); break;
         case 'T': cur.text += new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); break;
@@ -150,11 +150,24 @@ export function installExcelxPrint(runtime: Window): void {
         case '&': cur.text += '&'; break;
         case 'B': push(); cur.b = !cur.b; break;
         case 'I': push(); cur.i = !cur.i; break;
-        case 'U': case 'E': push(); cur.u = !cur.u; break;
+        case 'U': case 'E': push(); cur.u = cur.u === n ? null : n; break;
         case 'S': push(); cur.s = !cur.s; break;
-        case 'X': case 'Y': break;
+        case 'X': case 'Y': push(); cur.script = cur.script === n ? null : n; break;
         case 'G': break;
-        case 'K': i += 6; break;
+        case 'K': {
+          const color = s.slice(i, i + 6);
+          if (/^[0-9a-f]{6}$/i.test(color)) {
+            push(); cur.color = '#' + color; i += 6;
+          } else if (/^\d{2}[+-]\d{3}$/.test(color)) {
+            // Keep the theme reference until drawing: each workbook can supply
+            // its own palette, and a later tint must not lighten an invalid slot.
+            const theme = Number(color.slice(0, 2)), tint = Number(color.slice(2)) / 100;
+            push();
+            cur.color = theme < M.DEFAULT_THEME.colors.length && Math.abs(tint) <= 1 ? { theme, tint } : null;
+            i += 6;
+          }
+          break;
+        }
         case '"': {
           const e = s.indexOf('"', i);
           const spec = s.slice(i, e < 0 ? s.length : e);
@@ -256,8 +269,12 @@ export function installExcelxPrint(runtime: Window): void {
       ctx.restore();
     }
     /* header and footer */
-    const hfInfo = { page: info.page, pages: info.pages, file: (sh.wb.fileName || '').replace(/\.[^.]+$/, '') + (sh.wb.fileName && /\./.test(sh.wb.fileName) ? sh.wb.fileName.slice(sh.wb.fileName.lastIndexOf('.')) : ''), sheet: sh.name };
-    const first = info.page === 1 && p.diffFirst, even = info.page % 2 === 0 && p.diffOddEven;
+    // First-page formatting belongs to the sheet, while automatic page
+    // numbering continues across the print job. Explicit numbering restarts.
+    const sheetPage = info.sheetPage ?? info.page;
+    const printedPage = p.firstPage == null ? info.page : p.firstPage + sheetPage - 1;
+    const hfInfo = { page: printedPage, pages: info.pages, file: (sh.wb.fileName || '').replace(/\.[^.]+$/, '') + (sh.wb.fileName && /\./.test(sh.wb.fileName) ? sh.wb.fileName.slice(sh.wb.fileName.lastIndexOf('.')) : ''), sheet: sh.name };
+    const first = sheetPage === 1 && p.diffFirst, even = printedPage % 2 === 0 && p.diffOddEven;
     const hdr = first ? p.firstHeader : even ? p.evenHeader : p.header;
     const ftr = first ? p.firstFooter : even ? p.evenFooter : p.footer;
     const drawHF = (code, y, bottom) => {
@@ -268,20 +285,57 @@ export function installExcelxPrint(runtime: Window): void {
         if (!runs.length) continue;
         /* lines split on newlines inside runs */
         const lines = [[]];
-        for (const r of runs) { const parts = r.text.split('\n'); parts.forEach((t, i) => { if (i) lines.push([]); if (t) lines[lines.length - 1].push(Object.assign({}, r, { text: t })); }); }
-        const lh = 12 * k;
+        for (const r of runs) {
+          r.text.split(/\r\n?|\n/).forEach((text, i) => {
+            if (i) lines.push([]);
+            if (text) lines[lines.length - 1].push({ ...r, text });
+          });
+        }
+        // Keep the 12 pt minimum for ordinary and blank lines. Headers advance
+        // from the first line's top; footers grow upward from the last baseline.
+        const heights = lines.map(line => line.reduce((size, r) => Math.max(size, r.sz || 10), 10) * 1.2 * k);
+        const positions = [];
+        let anchor = y;
+        for (let i = 0; i < lines.length; i++) {
+          const index = bottom ? lines.length - 1 - i : i;
+          positions[index] = anchor;
+          anchor += bottom ? -heights[index] : heights[index];
+        }
         lines.forEach((ln, li) => {
-          const fonts = ln.map((r) => `${r.i ? 'italic ' : ''}${r.b ? 'bold ' : ''}${(r.sz || 10) * k}px ${LY.fontStack(r.font || 'Arial')}`);
+          const sizes = ln.map(r => (r.sz || 10) * k * (r.script ? 0.7 : 1));
+          const fonts = ln.map((r, i) => `${r.i ? 'italic ' : ''}${r.b ? 'bold ' : ''}${sizes[i]}px ${LY.fontStack(r.font || 'Arial')}`);
           let tw = 0;
           ln.forEach((r, i) => { ctx.font = fonts[i]; tw += ctx.measureText(r.text).width; });
           let x = key === 'l' ? m.l * 72 * k : key === 'r' ? cv.width - m.r * 72 * k - tw : (cv.width - tw) / 2;
-          const yy = bottom ? y - (lines.length - 1 - li) * lh : y + li * lh;
-          ln.forEach((r, i) => { ctx.font = fonts[i]; ctx.fillStyle = '#000'; ctx.textBaseline = bottom ? 'alphabetic' : 'top'; ctx.fillText(r.text, x, yy); const w = ctx.measureText(r.text).width; if (r.u) ctx.fillRect(x, yy + (bottom ? 2 : (r.sz || 10) * k), w, Math.max(1, k * 0.6)); x += w; });
+          const yy = positions[li];
+          ln.forEach((r, i) => {
+            ctx.font = fonts[i];
+            ctx.fillStyle = p.bw ? '#000' : M.colorHex(sh.wb, r.color, '#000');
+            ctx.textBaseline = bottom ? 'alphabetic' : 'top';
+            // The header is top-aligned and the footer is baseline-aligned.
+            // Compensate for the reduced script height only at the top edge.
+            const em = (r.sz || 10) * k;
+            const shift = r.script === 'X' ? -0.4 : r.script === 'Y' ? 0.2 : 0;
+            const textY = yy + shift * em + (bottom ? 0 : em - sizes[i]);
+            ctx.fillText(r.text, x, textY);
+            const metrics = ctx.measureText(r.text), w = metrics.width;
+            const thickness = Math.max(1, k * 0.6);
+            if (r.u) {
+              const ruleY = textY + (bottom ? k : sizes[i]);
+              ctx.fillRect(x, ruleY, w, thickness);
+              if (r.u === 'E') ctx.fillRect(x, ruleY + 2 * thickness, w, thickness);
+            }
+            if (r.s) {
+              const middle = (metrics.actualBoundingBoxDescent - metrics.actualBoundingBoxAscent) / 2;
+              ctx.fillRect(x, textY + middle - thickness / 2, w, thickness);
+            }
+            x += w;
+          });
         });
       }
     };
-    drawHF(hdr, (m.header || 0.5) * 72 * k, false);
-    drawHF(ftr, cv.height - (m.footer || 0.5) * 72 * k, true);
+    drawHF(hdr, (m.header ?? 0.5) * 72 * k, false);
+    drawHF(ftr, cv.height - (m.footer ?? 0.5) * 72 * k, true);
     return cv;
   };
   /** every page of the given sheets: [{sh, pg, pag}] */
@@ -298,7 +352,7 @@ export function installExcelxPrint(runtime: Window): void {
         try { pag = P.paginate(sh); } finally { wb.names = names; }
         void saved;
       }
-      for (const pg of pag.pages) out.push({ sh, pg, pag });
+      for (const [index, pg] of pag.pages.entries()) out.push({ sh, pg, pag, sheetPage: index + 1 });
     }
     return out;
   };
@@ -321,9 +375,15 @@ export function installExcelxPrint(runtime: Window): void {
       }
       return { cv, w: paper.w, h: paper.h };
     }
-    const cv = await P.renderPage(item.sh, item.pg, { page: i + 1, pages: n, pag: item.pag }, k);
+    const cv = await P.renderPage(item.sh, item.pg, { page: i + 1, sheetPage: item.sheetPage, pages: n, pag: item.pag }, k);
     return { cv, w: item.pag.paper.w, h: item.pag.paper.h };
   }
+
+  P.pagesForScope = function (what) {
+    const grid = G();
+    const sheets = what === 'workbook' ? grid.wb.sheets.filter(s => s.state === 'visible') : L.app.selectedSheets();
+    return P.allPages(sheets, what === 'selection' ? grid.range() : null);
+  };
 
   /* ------------------------------------------------------------ PDF */
   /**
@@ -334,27 +394,37 @@ export function installExcelxPrint(runtime: Window): void {
     if (!current()) return false;
     opts = opts || {};
     const A = L.app, wb = G().wb;
-    const sheets = opts.what === 'workbook' ? wb.sheets.filter((s) => s.state === 'visible') : A.selectedSheets();
-    const sel = opts.what === 'selection' ? G().range() : null;
-    const items = P.allPages(sheets, sel);
-    if (!items.length) { ui.msg('Excelx did not find anything to print.', { icon: 'info' }); return; }
-    const from = Math.max(1, opts.from || 1), to = Math.min(items.length, opts.to || items.length);
+    const items = P.pagesForScope(opts.what);
+    const from = Math.max(1, opts.from ?? 1), to = Math.min(items.length, opts.to ?? items.length);
+    // A nonempty workbook can still have no pages in the requested interval.
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from > to) {
+      ui.msg('Excelx did not find anything to print.', { icon: 'info' });
+      return false;
+    }
+    // Rendering yields to the host; a rename or activation must not retarget the export.
+    const sourceName = A.books[A.cur]?.name || 'Book1';
+    const name = sourceName.replace(/\.[^.]+$/, '') + '.pdf';
+    const metadata = { title: wb.props?.title || sourceName, author: wb.props?.creator || '' };
     ui.busy(true, 'Preparing pages...');
     try {
-      const pages = [];
+      const rendered = [];
       for (let i = from - 1; i < to; i++) {
         const r = await renderAny(items[i], i, items.length, 2);
         if (!current()) return false;
         const blob = await new Promise((res) => r.cv.toBlob(res, 'image/jpeg', 0.92));
-        pages.push({ jpeg: new Uint8Array(await blob.arrayBuffer()), iw: r.cv.width, ih: r.cv.height, pw: r.w, ph: r.h });
+        const page = { jpeg: new Uint8Array(await blob.arrayBuffer()), iw: r.cv.width, ih: r.cv.height, pw: r.w, ph: r.h };
+        rendered.push(page);
         if (!current()) return false;
       }
-      const pdf = L.buildPDF(pages, { title: (wb.props && wb.props.title) || (A.books[A.cur] ? A.books[A.cur].name : 'Book1'), author: (wb.props && wb.props.creator) || '' });
+      const pages = collatePrintPages(rendered, opts.copies);
+      const pdf = L.buildPDF(pages, metadata);
       ui.busy(false);
-      const name = (A.books[A.cur] ? A.books[A.cur].name : 'Book1').replace(/\.[^.]+$/, '') + '.pdf';
       const res = await L.saveFile(name, pdf);
       if (!current()) return false;
-      if (res === 'saved' && !opts.quiet) ui.toast(pages.length === 1 ? L.t('{0} page saved as {1}. Open it to print.', pages.length, name) : L.t('{0} pages saved as {1}. Open it to print.', pages.length, name));
+      if (res === 'saved' && !opts.quiet) {
+        const message = pages.length === 1 ? L.t('{0} page saved as {1}. Open it to print.', pages.length, name) : L.t('{0} pages saved as {1}. Open it to print.', pages.length, name);
+        ui.toast(message, undefined, undefined, { translated: true });
+      }
       return res === 'saved';
     } catch (e) {
       if (current()) A.error(e);
@@ -363,13 +433,17 @@ export function installExcelxPrint(runtime: Window): void {
   };
 
   /* ------------------------------------------------------------ Print Preview */
+  let retirePreview = null;
   P.preview = async function (opts) {
     const current = captureEngineMount(root, L);
     if (!current()) return;
     opts = opts || {};
     const A = L.app, wb = G().wb;
     if (L.editor.active && !L.editor.commit()) return;
-    let items = P.allPages(A.selectedSheets(), null);
+    retirePreview?.();
+    const controls = new root.AbortController();
+    const printOptions = opts.printOptions;
+    let items = P.pagesForScope(printOptions?.what);
     const ov = h('div', { class: 'pp-overlay', role: 'dialog', 'aria-label': 'Print Preview' });
     const bar = h('div', { class: 'pp-bar toolbar' });
     const view = h('div', { class: 'pp-view' });
@@ -377,16 +451,16 @@ export function installExcelxPrint(runtime: Window): void {
     ov.append(bar, view, status);
     L.domHost().appendChild(ov);
     let i = 0, zoomed = false, showMargins = false;
-    const btn = (label, fn, tip) => { const b = h('button', { type: 'button', class: 'tb-btn with-label', html: `<span class="tb-lbl">${ui.ampHTML(label)}</span>`, 'data-tip': tip || ui.stripAmp(label) }); b.addEventListener('click', fn); bar.appendChild(b); return b; };
+    const btn = (label, fn, tip) => { const b = h('button', { type: 'button', class: 'tb-btn with-label', html: `<span class="tb-lbl">${ui.ampHTML(label)}</span>`, 'data-tip': tip || ui.stripAmp(label) }); b.addEventListener('click', fn, { signal: controls.signal }); bar.appendChild(b); return b; };
     const bNext = btn('&Next', () => go(1));
     const bPrev = btn('&Previous', () => go(-1));
     btn('&Zoom', () => { zoomed = !zoomed; draw(); });
     bar.appendChild(h('span', { class: 'tb-sep' }));
-    btn('&Print...', async () => { close(); await L.dlg.print(); });
+    btn('&Print...', async () => { close(); if (G().wb === wb) await L.dlg.print(printOptions); });
     btn('&Setup...', async () => {
       await L.dlg.pageSetup(0);
       if (closed || !current()) return;
-      items = P.allPages(A.selectedSheets(), null);
+      items = P.pagesForScope(printOptions?.what);
       i = Math.max(0, Math.min(i, items.length - 1));
       draw();
     });
@@ -395,16 +469,27 @@ export function installExcelxPrint(runtime: Window): void {
     bar.appendChild(h('span', { class: 'tb-sep' }));
     btn('&Close', () => close());
     btn('&Help', () => { close(); L.panes.task.show('help'); });
-    const keys = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } else if (e.key === 'PageDown' || e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); go(1); } else if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); go(-1); } };
+    const keys = (e) => {
+      // Page Setup and other modal controls own their navigation and Escape.
+      if (closed || e.defaultPrevented || ui.dialogOpen?.() || e.target?.closest?.('dialog[open]')) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+      else if (e.key === 'PageDown' || e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); go(1); }
+      else if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); go(-1); }
+    };
     const removeKeys = typeof L.addMountListener === 'function'
       ? L.addMountListener(document, 'keydown', keys, true)
       : (() => { document.addEventListener('keydown', keys, true); return () => document.removeEventListener('keydown', keys, true); })();
     let closed = false, removeScopeCleanup = () => {};
-    removeScopeCleanup = typeof L.addMountCleanup === 'function' ? L.addMountCleanup(() => close(true)) : () => {};
+    // Replacement, workbook switches and teardown must not move focus or
+    // recompute page breaks on the incoming workbook.
+    const retire = retirePreview = () => close(true);
+    const offBook = L.bus.on('book', retire);
+    removeScopeCleanup = typeof L.addMountCleanup === 'function' ? L.addMountCleanup(retire) : () => {};
     function close(disposed) {
       if (closed) return;
       closed = true;
-      removeKeys(); removeScopeCleanup(); ov.remove();
+      if (retirePreview === retire) retirePreview = null;
+      controls.abort(); offBook?.(); removeKeys(); removeScopeCleanup(); ov.remove();
       if (disposed) return;
       for (const s of A.selectedSheets()) P.computeBreaks(s);
       G().focus();
@@ -426,14 +511,16 @@ export function installExcelxPrint(runtime: Window): void {
       page.appendChild(r.cv);
       if (showMargins && !items[i].chartsheet) {
         const m = items[i].pag.margins, k = 1.6 * sc;
-        const lines = [['v', m.l * 72 * k], ['v', r.cv.width * sc - m.r * 72 * k], ['h', m.t * 72 * k], ['h', r.cv.height * sc - m.b * 72 * k], ['h', (m.header || 0.5) * 72 * k], ['h', r.cv.height * sc - (m.footer || 0.5) * 72 * k]];
+        const lines = [['v', m.l * 72 * k], ['v', r.cv.width * sc - m.r * 72 * k], ['h', m.t * 72 * k], ['h', r.cv.height * sc - m.b * 72 * k], ['h', (m.header ?? 0.5) * 72 * k], ['h', r.cv.height * sc - (m.footer ?? 0.5) * 72 * k]];
         for (const [o, v] of lines) page.appendChild(h('div', { class: 'pp-margin ' + o, style: o === 'v' ? `left:${v}px` : `top:${v}px` }));
       }
-      page.addEventListener('click', () => { zoomed = !zoomed; draw(); });
+      page.addEventListener('click', () => {
+        if (closed || my !== token) return;
+        zoomed = !zoomed; draw();
+      });
       view.appendChild(page);
     }
     draw();
-    void wb; void opts;
   };
 
 }

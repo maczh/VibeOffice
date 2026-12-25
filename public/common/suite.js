@@ -750,7 +750,8 @@
      the last write took); typing on doesn't put it off past that gap */
   const drafts = new WeakMap();   // doc -> { timer, since: its first change not yet written, last: the last write, gap, big }
   const DRAFT_IDLE = 15000, DRAFT_GAP = 120000, DRAFT_PER_MB = 12000;
-  const draftOf = (doc) => { let s = drafts.get(doc); if (!s) drafts.set(doc, (s = { timer: 0, since: null, last: -Infinity, gap: DRAFT_GAP, big: false })); return s; };
+  const reportDraftError = error => { if (error?.name !== 'AbortError') console.warn('draft storage:', error); };
+  const draftOf = (doc) => { let s = drafts.get(doc); if (!s) drafts.set(doc, (s = { timer: 0, since: null, last: -Infinity, gap: DRAFT_GAP, big: false, started: 0, submitted: 0 })); return s; };
   const bind = (doc, key) => { if (doc) docKeys.set(doc, key); openKeys.add(key); };
   /** the app opened a file (from any source) as doc */
   VO.opened = (file, doc) => {
@@ -769,7 +770,7 @@
     if (!current) return;
     if (reactHost) {
       const id = doc && reactDraftKeys.get(doc);
-      if (id) void directHost.removeDraft?.(id);
+      if (id) void directHost.removeDraft?.(id, doc)?.catch?.(reportDraftError);
       if (doc) { cancelDraft(doc); reactDraftKeys.delete(doc); }
       return;
     }
@@ -814,15 +815,17 @@
     s.since = null;   // changes from here on wait for the next one
     if ((H.isDirty && !H.isDirty(doc)) || (H.autosave && H.autosave() === false)) return;
     s.last = Date.now();
+    // Large documents can still be serializing when their next autosave starts.
+    const sequence = ++s.started;
     const t0 = performance.now();
     let blob = null;
     try { blob = await H.snapshot(doc); } catch (e) { if (current === owner) console.warn('autosave:', e); return; }
-    if (current !== owner || drafts.get(doc) !== s) return;
+    if (current !== owner || drafts.get(doc) !== s || sequence < s.submitted) return;
     if (blob) s.gap = Math.max(DRAFT_GAP, DRAFT_PER_MB * blob.size / 1048576, (performance.now() - t0) * 30);
     if (!blob || (H.isDirty && !H.isDirty(doc))) return;
     const info = H.docInfo(doc);
     if (blob.size > MAX_BYTES) {
-      if (!s.big && window.L && L.ui) L.ui.toast(VO.t('“{0}” is over 50 MB, so its changes aren\'t kept for recovery after a crash. Save it to keep them.', info.name), 10000);
+      if (!s.big && window.L && L.ui) L.ui.toast(VO.t('“{0}” is over 50 MB, so its changes aren\'t kept for recovery after a crash. Save it to keep them.', info.name), 10000, undefined, { translated: true });
       s.big = true;
       return;
     }
@@ -830,7 +833,9 @@
       const editor = ({ quire: 'wordx', ledger: 'excelx', lectern: 'pptx' })[current.app] || current.app;
       let id = reactDraftKeys.get(doc);
       if (!id) { id = editor + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); reactDraftKeys.set(doc, id); }
-      void directHost.saveDraft?.({ id, editor, name: info.name, updatedAt: Date.now(), snapshot: blob, lossState: info.lossState });
+      // Only a usable snapshot supersedes earlier work, not a skipped export.
+      s.submitted = sequence;
+      void directHost.saveDraft?.({ id, editor, name: info.name, updatedAt: Date.now(), snapshot: blob, lossState: info.lossState }, doc)?.catch?.(reportDraftError);
       return;
     }
     if (native) {
@@ -859,7 +864,7 @@
     cancelDraft(doc);
     if (reactHost) {
       const id = reactDraftKeys.get(doc);
-      if (id) void directHost.removeDraft?.(id);
+      if (id) void directHost.removeDraft?.(id, doc)?.catch?.(reportDraftError);
       reactDraftKeys.delete(doc);
       return;
     }

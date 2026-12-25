@@ -16,7 +16,7 @@ export interface DirectHostOptions {
   initialDocument?: LocalDocument;
   onSaveFile?: (name: string, blob: Blob, current?: LocalDocument, signal?: AbortSignal, operation?: SaveFileOperation) => Promise<LocalDocument | void | null>;
   onEngineReady?: (restore: (draft: LocalDraft<Blob>) => void) => void;
-  onDraftsAvailable?: (drafts: LocalDraft<Blob>[], restore: (draft: LocalDraft<Blob>) => void) => void;
+  onDraftsAvailable?: (drafts: LocalDraft<Blob>[], restore: (draft: LocalDraft<Blob>) => void, discard: (id: string) => Promise<void>) => void;
   configureRuntime?: (runtime: Window) => void;
   skipLegacyScripts?: readonly string[];
   beforeLegacyScript?: (runtime: Window, script: URL) => void | (() => void);
@@ -61,33 +61,44 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
     const live = () => !disposed && !signal.aborted;
     const cancelled = () => new view.DOMException('The editor mount was cancelled', 'AbortError');
     // Only files created by this mount's recovery flow can claim a persisted draft.
-    const recoveryFiles = new WeakMap<File, string>();
+    type DraftReceipt = Pick<LocalDraft<Blob>, 'id' | 'editor' | 'updatedAt' | 'storageRevision'> & { storageId?: string };
+    const recoveryFiles = new WeakMap<File, DraftReceipt>();
+    // Keep only metadata, not the potentially large snapshot. A save can finish
+    // while the document's draft transaction is still in flight.
+    const receipts = new WeakMap<object, Promise<DraftReceipt | undefined>>();
     const restore = (draft: LocalDraft<Blob>) => {
       if (!live()) return;
       if (!isDraft(draft, options.editor)) throw new TypeError(`Invalid ${options.editor} draft`);
       if (!hooks?.open) return;
       const file = new File([draft.snapshot], draft.name, { type: draft.snapshot.type });
-      recoveryFiles.set(file, draft.id);
+      const { id, editor, updatedAt, storageRevision } = draft;
+      recoveryFiles.set(file, { id, editor, updatedAt, ...(storageRevision !== undefined ? { storageRevision } : {}) });
       void hooks.open(file, { draft: true, name: draft.name, saved: false, lossState: draft.lossState });
     };
+    let listRevision = 0;
     const publishDrafts = async () => {
+      const revision = ++listRevision;
       const drafts = await store.list(options.editor, signal);
-      if (!live()) return;
-      options.onDraftsAvailable?.(drafts, restore);
-      if (!live()) return;
+      if (!live() || revision !== listRevision) return;
       const update = {
         editor: options.editor,
         drafts,
-        restore,
+        restore(draft: LocalDraft<Blob>) {
+          if (latestDraftUpdate === update && drafts.includes(draft)) restore(draft);
+        },
         async discard(id: string) {
-          if (!live()) return;
-          await store.remove(id, signal);
+          if (!live() || latestDraftUpdate !== update) return;
+          const draft = drafts.find(item => item.id === id);
+          if (!draft) return;
+          await store.remove(id, signal, draft);
           if (live()) await publishDrafts();
         },
       };
       const recoveryWindow = view as Window & { __vibeofficeDraftRecoveries?: Record<string, typeof update> };
       (recoveryWindow.__vibeofficeDraftRecoveries ??= {})[options.editor] = update;
       latestDraftUpdate = update;
+      options.onDraftsAvailable?.(drafts, update.restore, update.discard);
+      if (!live() || revision !== listRevision) return;
       view.dispatchEvent(new view.CustomEvent('vibeoffice-drafts-update', { detail: update }));
     };
     const template = source.searchParams.get('template');
@@ -137,17 +148,44 @@ export function createDirectEngineBridge(options: DirectHostOptions): EditorMoun
         opening.delete(file);
         if (source) bindings.set(owner, source);
         else bindings.delete(owner);
-        const id = recoveryFiles.get(file);
+        const receipt = recoveryFiles.get(file);
         recoveryFiles.delete(file);
-        return id;
+        if (receipt) receipts.set(owner, Promise.resolve(receipt));
+        else receipts.delete(owner);
+        return receipt?.id;
       },
-      async saveDraft(draft: LocalDraft<Blob>) {
+      async saveDraft(draft: LocalDraft<Blob>, owner?: object) {
         if (!live() || !isDraft(draft, options.editor)) return;
-        await store.put(draft, signal);
-        if (live()) { options.onDraftSaved?.(draft); await publishDrafts(); }
+        const { id, editor, updatedAt } = draft;
+        // Serialize this document's writes so a second autosave follows any
+        // conflict copy created by the first, not the original shared ID.
+        const previous = owner && receipts.get(owner);
+        const pending = (async (): Promise<DraftReceipt> => {
+          const prior = await previous;
+          if (!live()) throw cancelled();
+          const expected = prior?.id === id ? prior : undefined;
+          const target = expected?.storageId ?? id;
+          const result = await store.put({ ...draft, id: target }, signal, expected);
+          const storageId = typeof result === 'object' ? result.id : target;
+          const storageRevision = typeof result === 'object' ? result.storageRevision : result;
+          return { id, storageId, editor, updatedAt, ...(typeof storageRevision === 'string' ? { storageRevision } : {}) };
+        })();
+        // Failed writes must not poison subsequent autosaves or lose the last receipt.
+        if (owner) receipts.set(owner, pending.catch(() => previous));
+        const { storageId, ...receipt } = await pending;
+        if (live()) {
+          options.onDraftSaved?.({ ...draft, ...receipt, id: storageId ?? id });
+          await publishDrafts();
+        }
       },
-      async removeDraft(id: string) {
-        if (live()) { await store.remove(id, signal); await publishDrafts(); }
+      async removeDraft(id: string, owner?: object) {
+        if (!live()) return;
+        const pending = owner && receipts.get(owner);
+        const expected = await pending;
+        if (!live() || (owner && (expected?.id !== id || receipts.get(owner) !== pending))) return;
+        if (owner) receipts.delete(owner);
+        await store.remove(expected?.storageId ?? id, signal, expected);
+        if (live()) await publishDrafts();
       },
       titleChanged(title: string) {
         if (live()) options.onTitleChange?.(title);

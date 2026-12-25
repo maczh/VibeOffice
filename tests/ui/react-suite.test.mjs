@@ -609,6 +609,17 @@ test('React suite starts at Create File and mounts each full editor package', { 
     await waitForStart();
       assert.deepEqual(await page.evaluate("(()=>{window.cancelAnimationFrame=window.__mountRafNativeCancel;const {called,cancelled}=window.__mountRafAudit;return {called,cancelled}})()"), { called: 0, cancelled: 1 }, 'a queued shared animation frame is cancelled when the editor mount is disposed');
     for (const [index, label] of [[0, 'Wordx editor'], [1, 'Excelx editor'], [2, 'PPTX editor']]) {
+      if (index===1) await page.evaluate(`(()=>{
+        const seen=new Set();
+        const observer=new MutationObserver(()=>{
+          for(const row of document.querySelectorAll('.suite-editor .draft-recovery > div')) {
+            const name=row.querySelector('span')?.textContent;
+            if(name?.includes('Recovered.docx')) seen.add(name);
+          }
+        });
+        observer.observe(document.body,{subtree:true,childList:true,characterData:true});
+        window.__draftSwitch={seen,observer};
+      })()`);
       await page.evaluate(`document.querySelectorAll('.app')[${index}].querySelector('button').click()`);
       const modelReady = ['!!window.L?.D?.doc?.main', '!!window.L?.app?.books?.[window.L.app.cur]?.wb?.sheets?.length', '!!window.L?.pres?.slides?.length'][index];
       const mounted = await page.evaluate(`new Promise((resolve) => { const end = Date.now() + 12000; const poll = () => { const editor = document.querySelector('.vibe-editor'); const ready = ${modelReady}; const ok = editor?.querySelector('.vibeoffice-legacy-root') && ready; ok ? resolve(editor.getAttribute('aria-label')) : Date.now() > end ? resolve(false) : setTimeout(poll, 100); }; poll(); })`);
@@ -616,6 +627,10 @@ test('React suite starts at Create File and mounts each full editor package', { 
       assert.equal(await page.evaluate("window.__VIBE_OFFICE_DIRECT_HOST__?.loadedLegacyScripts?.some((path)=>path.endsWith('/common/ui.js')) || false"), false, `${label} installs shared React UI services without loading public/common/ui.js`);
       const documentTitle = await page.evaluate(`new Promise((resolve) => { const suffix = ${JSON.stringify(` - ${['Wordx', 'Excelx', 'PPTX'][index]}`)}; const end = Date.now() + 5000; const poll = () => document.title.endsWith(suffix) ? resolve(document.title) : Date.now() > end ? resolve(document.title) : setTimeout(poll, 50); poll(); })`);
       assert.equal(documentTitle.endsWith(` - ${['Wordx', 'Excelx', 'PPTX'][index]}`), true, `${label} uses its new product name in the document title: ${JSON.stringify(documentTitle)}`);
+      if (index===1) assert.deepEqual(await page.evaluate(`(()=>{
+        const {seen,observer}=window.__draftSwitch; observer.disconnect(); delete window.__draftSwitch;
+        return [...seen];
+      })()`),[],'Excelx never mounts recovery actions for the previous Wordx session, even during startup');
       const editorId = ['wordx', 'excelx', 'pptx'][index];
       assert.deepEqual(await page.evaluate(`VO.reactDirectHost.loadedLegacyScripts.filter((path)=>path.startsWith('/${editorId}/js/'))`), [], `${label} replaces the complete app-specific legacy JavaScript runtime with its package modules`);
       const extension = ['docx', 'xlsx', 'pptx'][index];
@@ -861,6 +876,18 @@ test('React suite starts at Create File and mounts each full editor package', { 
         const printApplied = await page.evaluate("({view:window.__pptxPrintPreview,what:L.app.printOpts.what,per:L.app.printOpts.per,color:L.app.printOpts.color,range:L.app.printOpts.range})");
         assert.deepEqual(printApplied,{view:'preview',what:'handouts',per:4,color:'gray',range:[0]},'React Print commits the selected range and output options before opening preview');
         await page.evaluate("(()=>{Object.assign(L.app.printOpts,window.__pptxPrintBefore.options);L.app.setView=window.__pptxPrintBefore.setView})()");
+        const pptxPrintSlides=await page.evaluate(`(async()=>{
+          const A=L.app, old=L.buildPDF, save=L.saveFile, raster=A.slideCanvas, events=[];
+          try {
+            A.printOpts={...A.printOpts,hidden:false,range:[0]};
+            A.slideCanvas=async slide=>{events.push(slide.hidden?'hidden':'shown');return document.createElement('canvas')};
+            L.buildPDF=(pages)=>{events.push(pages.length);return new Blob()};
+            L.saveFile=async()=> 'declined';
+            await A.buildPDF('slides');
+            return events;
+          } finally {L.buildPDF=old;L.saveFile=save;A.slideCanvas=raster;}
+        })()`);
+        assert.deepEqual(pptxPrintSlides,['shown',1],'PPTX PDF export honors hidden-slide and range print options');
         const propertiesReady = await page.evaluate("(()=>{window.__pptxPropsBefore={values:L.clone(L.pres.props),title:L.pres.title};L.dlg.properties();return new Promise((resolve)=>{const end=Date.now()+1200;const poll=()=>{const dialog=document.querySelector('.pptx-properties-dialog');dialog?resolve({tabs:dialog.querySelectorAll('[role=tab]').length,fields:dialog.querySelectorAll('input[type=text]').length,comments:!!dialog.querySelector('textarea'),title:dialog.querySelector('h2')?.textContent}):Date.now()>end?resolve(false):setTimeout(poll,20)};poll()})})()");
         assert.ok(propertiesReady && propertiesReady.tabs===2 && propertiesReady.fields===6 && propertiesReady.comments && propertiesReady.title.includes('Properties'),'React Properties renders Summary metadata and Statistics tabs');
         assert.equal(await page.evaluate("(()=>{const dialog=document.querySelector('.pptx-properties-dialog'),tabs=[...dialog.querySelectorAll('[role=tab]')],panels=[...dialog.querySelectorAll('[role=tabpanel]')];return tabs.length===2&&panels.length===2&&tabs.every((tab,index)=>tab.id&&tab.tabIndex===(index===0?0:-1)&&tab.getAttribute('aria-controls')===panels[index].id&&panels[index].getAttribute('aria-labelledby')===tab.id)})()"),true,'PPTX Properties tabs retain reciprocal panel relationships and one tab stop');
@@ -1774,6 +1801,114 @@ test('React suite starts at Create File and mounts each full editor package', { 
           }
         })()`), {temporary:true, title:true, restored:true, filename:true}, 'printing document properties restores the original document before saving the list');
         assert.equal(await page.evaluate("typeof L.dlg.reactPrintSet"),'undefined','printing releases the dialog-scoped draft setter');
+        for (const what of ['doc','props']) {
+          await openReactOnlyDialog('print');
+          const copies=await page.evaluate(`(async()=>{
+            const A=L.app, raster=A.rasterizePage, build=L.buildPDF, save=L.saveFile;
+            let rendered=0,order=null,signature=null;
+            try {
+              A.rasterizePage=async()=>{rendered++;return document.createElement('canvas')};
+              L.buildPDF=(pages,meta)=>{order=pages.map(p=>pages.indexOf(p));return build(pages,meta)};
+              L.saveFile=async(name,blob)=>{signature=await blob.slice(0,5).text();return 'declined'};
+              const kind=document.querySelector('#react-wordx-print-what'),input=document.querySelector('#react-wordx-print-copies');
+              kind.value=${JSON.stringify(what)};kind.dispatchEvent(new Event('change',{bubbles:true}));
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'3');
+              input.dispatchEvent(new Event('input',{bubbles:true}));
+              input.closest('[role=dialog]').querySelector('.dlg-foot .primary').click();
+              const end=performance.now()+4000;
+              while(!signature&&performance.now()<end)await new Promise(r=>requestAnimationFrame(r));
+              return {rendered,order,signature};
+            } finally {A.rasterizePage=raster;L.buildPDF=build;L.saveFile=save;}
+          })()`);
+          assert.ok(copies.rendered>0);
+          const sequence=Array.from({length:copies.rendered},(_,i)=>i);
+          assert.deepEqual(copies.order,[...sequence,...sequence,...sequence],`Wordx prints three collated copies of ${what} without repeated rendering`);
+          assert.equal(copies.signature,'%PDF-');
+        }
+        await openReactOnlyDialog('print');
+        const imposed=await page.evaluate(`(async()=>{
+          const A=L.app,D=L.D,old=D.doc, build=L.buildPDF, save=L.saveFile, raster=A.rasterizePage;
+          const colors=['#ff0000','#00ff00','#0000ff','#000000','#ffff00'];
+          let calls=0, sheets=[], done=false;
+          const blocks=old.main.blocks;
+          try {
+            old.main.blocks=colors.map((_,i)=>D.para([D.text('Page '+i)],{pageBreakBefore:i>0}));
+            L.layout.render();
+            A.rasterizePage=async()=>{
+              const c=document.createElement('canvas');c.width=160;c.height=200;
+              const g=c.getContext('2d');g.fillStyle=colors[calls++];g.fillRect(0,0,c.width,c.height);return c;
+            };
+            L.buildPDF=(pages,meta)=>{sheets=pages;return build(pages,meta)};
+            L.saveFile=async()=>{done=true;return 'declined'};
+            const field=document.querySelector('#react-wordx-print-persheet');
+            field.value='4';field.dispatchEvent(new Event('change',{bubbles:true}));
+            field.closest('[role=dialog]').querySelector('.dlg-foot .primary').click();
+            const end=performance.now()+4000;
+            while(!done&&performance.now()<end)await new Promise(r=>requestAnimationFrame(r));
+            const pixels=[];
+            for(const sheet of sheets){
+              const img=await createImageBitmap(new Blob([sheet.jpeg],{type:'image/jpeg'}));
+              const c=document.createElement('canvas');c.width=img.width;c.height=img.height;
+              const ctx=c.getContext('2d');ctx.drawImage(img,0,0);img.close();
+              for(const y of [0.25,0.75])for(const x of [0.25,0.75])pixels.push([...ctx.getImageData(x*c.width,y*c.height,1,1).data].slice(0,3).map(v=>Number(v>127)).join(''));
+            }
+            const result={calls,count:sheets.length,pixels,modes:[]};
+            for(const mode of [2,6,8,16]){
+              calls=0;
+              await A.buildPDF([1,3,5],2,mode);
+              result.modes.push([calls,sheets.length,sheets[0].pw>sheets[0].ph,sheets[0]===sheets[sheets.length/2]]);
+            }
+            return result;
+          } finally {
+            old.main.blocks=blocks;A.rasterizePage=raster;L.buildPDF=build;L.saveFile=save;L.ui.busy(false);L.layout.render();L.ed.restoreDom(true);
+          }
+        })()`);
+        assert.deepEqual(imposed,{calls:5,count:2,pixels:['100','010','001','000','110','111','111','111'],
+          modes:[[3,4,true,true],[3,2,true,true],[3,2,true,true],[3,2,false,true]]},'Wordx four-up printing fills a sheet in reading order and leaves unused cells white');
+        const printOutcomes=[];
+        for(const outcome of ['declined','saved','switch','switchDuringSave']) {
+          await openReactOnlyDialog('print');
+          printOutcomes.push(await page.evaluate(`(async()=>{
+            const outcome=${JSON.stringify(outcome)},A=L.app,owner=L.D.doc,other=L.D.newDoc(),name=A.fileName;
+            const original=owner.props.printed, markup=L.layout.opts.markup, build=A.buildPDF, save=L.saveFile, before='2001-01-01T00:00:00.000Z';
+            const saves=[];
+            try {
+              owner.props.printed=other.props.printed=before;
+              A.buildPDF=async()=>{
+                if(outcome==='switch'){L.D.doc=other; A.fileName='Other';}
+                return new Blob(['probe']);
+              };
+              L.saveFile=async filename=>{
+                saves.push([filename===name+'.pdf',owner.props.printed===before]);
+                if(outcome==='switchDuringSave'){L.D.doc=other;return 'saved';}
+                return outcome;
+              };
+              document.querySelector('#react-wordx-print-what').closest('[role=dialog]').querySelector('.dlg-foot .primary').click();
+              await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+              return [saves,owner.props.printed!==before,other.props.printed!==before];
+            } finally {
+              A.buildPDF=build;L.saveFile=save;L.D.doc=owner;A.fileName=name;L.layout.opts.markup=markup;
+              if(original===undefined)delete owner.props.printed;else owner.props.printed=original;
+              L.layout.render();L.ed.restoreDom(true);
+            }
+          })()`));
+        }
+        assert.deepEqual(printOutcomes,[[[[true,true]],false,false],[[[true,true]],true,false],[[],false,false],[[[true,true]],false,false]],'Wordx marks only a successfully saved print and never sends a stale PDF to a replacement document');
+        const pdfViews=await page.evaluate(`(async()=>{
+          const A=L.app, original=A.view, raster=A.rasterizePage, events=[];
+          try {
+            A.setView('web');
+            A.rasterizePage=async()=>{throw Error('raster probe')};
+            try { await A.buildPDF([1]); } catch(e) { events.push(e.message); }
+            events.push([A.view,L.layout.view,!!getSelection().rangeCount]);
+            L.ui.busy(false);
+            A.rasterizePage=async()=>{A.setView('normal');return document.createElement('canvas')};
+            const blob=await A.buildPDF([1]);
+            events.push([A.view,L.layout.view,await blob.slice(0,5).text()]);
+            return events;
+          } finally {A.rasterizePage=raster;L.ui.busy(false);A.setView(original);}
+        })()`);
+        assert.deepEqual(pdfViews,['raster probe',['web','web',true],['normal','normal','%PDF-']],'Wordx restores the layout and selection on PDF failure without overwriting a later view switch');
         await page.evaluate('L.dlg.customize()');
         const reactCustomizeReady = await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1200;const poll=()=>{const body=document.querySelector('#react-wordx-customize-root #react-wordx-customize-body');body?resolve({tabs:body.querySelectorAll('[role=tab]').length,toolbars:body.querySelectorAll('[role=tabpanel] input[type=checkbox]').length,selected:body.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()}):Date.now()>end?resolve(false):setTimeout(poll,20);};poll();})");
         assert.deepEqual(reactCustomizeReady,{tabs:4,toolbars:10,selected:'Toolbars'},'Wordx Customize renders its toolbar catalog and four React tabs');
@@ -2681,16 +2816,20 @@ test('React suite starts at Create File and mounts each full editor package', { 
         const noteInput = await page.evaluate(`new Promise((resolve) => { const end=Date.now()+1000; const poll=()=>{ const value=L.pres.slides[L.ed.idx].notes; value==='React speaker notes'?resolve(value):Date.now()>end?resolve(value):setTimeout(poll,10); }; poll(); })`);
         assert.equal(noteInput, 'React speaker notes', 'React speaker-notes typing updates the current slide and its history adapter');
         const pageNumberZero=await page.evaluate(`(async()=>{
-          L.pres.firstNum=0; L.bus.emit('slides-changed'); L.bus.emit('pptx-slides-mark');
-          const nums=[...document.querySelectorAll('#react-slides-root .th-num')].map(n=>n.textContent);
-          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-          const rail=[...document.querySelectorAll('#react-slides-root .th-num')].map(n=>n.textContent);
-          L.app.setView('sorter');
-          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-          return {nums:rail,sorter:[...document.querySelectorAll('.sorter .so-num')].map(n=>n.textContent)};
+          const settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const original=L.pres.firstNum;
+          try {
+            L.pres.firstNum=0; L.bus.emit('slides-changed'); await settle();
+            const rail=document.querySelector('#react-slides-root .th-num')?.textContent;
+            L.app.setView('sorter'); await settle();
+            const sorter=document.querySelector('.sorter .so-num')?.textContent;
+            L.app.setView('notes'); await settle();
+            return {rail,sorter,notes:document.querySelector('.notespage .pv-hdr')?.textContent};
+          } finally {
+            L.pres.firstNum=original; L.app.setView('normal'); await settle();
+          }
         })()`);
-        assert.equal(pageNumberZero.nums[0],'0','PPTX rail preserves a zero first slide number');
-        assert.equal(pageNumberZero.sorter[0],'0','PPTX sorter preserves a zero first slide number');
+        assert.deepEqual(pageNumberZero,{rail:'0',sorter:'0',notes:'0'},'zero first slide number survives switching between React views');
         const notesSave=await page.evaluate(`(async()=>{
           const {app,pres,hist}=L, original={save:L.saveFile,saved:VO.saved,name:app.fileName,type:app.fileType,bound:app.saved};
           const before=VO.changeCount(pres); let acknowledgements=0,bytes=0;
@@ -3959,14 +4098,313 @@ test('React suite starts at Create File and mounts each full editor package', { 
         assert.equal(await page.evaluate("document.querySelector('.excelx-evaluate-formula-dialog code')?.textContent"), '=1+2', 'React Evaluate Formula restarts from the original formula');
         await page.evaluate("document.querySelector('.excelx-evaluate-formula-dialog__actions button:last-child').click()");
         assert.equal(await page.evaluate("new Promise(resolve=>{const end=Date.now()+1000;const poll=()=>!document.querySelector('.excelx-evaluate-formula-dialog')?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20);poll()})"), true, 'React Evaluate Formula closes and releases its engine state');
-        await page.evaluate("(()=>{window.__oldPdfExport=L.print.exportPDF;window.__oldPrintPreview=L.print.preview;window.__pdfOptions=null;window.__printPreviews=0;L.print.exportPDF=(options)=>{window.__pdfOptions=options;return Promise.resolve(true)};L.print.preview=()=>{window.__printPreviews++};window.__printDone=L.dlg.print().then((value)=>{window.__printDoneValue=value})})()");
+        await page.evaluate("(()=>{window.__oldPdfExport=L.print.exportPDF;window.__oldPrintPreview=L.print.preview;window.__pdfOptions=null;window.__printPreviews=0;L.print.exportPDF=(options)=>{window.__pdfOptions=options;return Promise.resolve(true)};L.print.preview=({printOptions})=>{window.__printPreviews++;void L.dlg.print(printOptions)};window.__printDone=L.dlg.print().then((value)=>{window.__printDoneValue=value})})()");
         const printReady = await page.evaluate(`new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>{const dialog=document.querySelector('.excelx-print-dialog');dialog?.open?resolve({title:dialog.querySelector('h2')?.textContent,printer:dialog.querySelector('select')?.selectedOptions[0]?.textContent,pages:dialog.querySelector('.excelx-print-dialog__pages input[aria-label="To:"]')?.value,what:dialog.querySelector('input[name=excelx-print-what]:checked')?.value,legacy:!!document.querySelector('.dlg-foot button')}):Date.now()>end?resolve(false):setTimeout(poll,20)};poll()})`);
         assert.ok(printReady&&printReady.title==='Print'&&printReady.printer==='Excelx PDF Writer'&&Number(printReady.pages)>=1&&printReady.what==='sheets'&&printReady.legacy===false,`Excelx Print controls are owned by the React dialog: ${JSON.stringify(printReady)}`);
-        await page.evaluate("document.querySelector('input[name=excelx-print-range][value=pages]').click();document.querySelector('input[name=excelx-print-what][value=selection]').click();document.querySelector('.excelx-print-dialog__actions button:first-child').click()");
-        assert.equal(await page.evaluate('window.__printPreviews'),1,'React Print Preview calls the existing print preview service without closing its dialog');
-        await page.evaluate("document.querySelector('.excelx-print-dialog__actions .primary').click();window.__printDone");
-        assert.deepEqual(await page.evaluate('window.__pdfOptions'),{what:'selection',from:1,to:1},'React Print commits the selection and page range through the existing PDF export service');
+        await page.evaluate("document.querySelector('input[name=excelx-print-range][value=pages]').click();document.querySelector('input[name=excelx-print-what][value=selection]').click();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(document.querySelector('.excelx-print-dialog__copies input'),'3');document.querySelector('.excelx-print-dialog__copies input').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.excelx-print-dialog__actions button:first-child').click()");
+        assert.equal(await page.evaluate(`(async()=>{await window.__printDone;const end=performance.now()+1500;while((!window.__printPreviews||!document.querySelector('.excelx-print-dialog')?.open)&&performance.now()<end)await new Promise(r=>requestAnimationFrame(r));return window.__printPreviews})()`),1,'React Print Preview calls the preview service once and allows returning to Print');
+        await page.evaluate("document.querySelector('.excelx-print-dialog__actions .primary').click()");
+        assert.deepEqual(await page.evaluate('window.__pdfOptions'),{what:'selection',range:'pages',copies:3,from:1,to:1},'React Print commits the selection and page range through the existing PDF export service');
         await page.evaluate("(()=>{L.print.exportPDF=window.__oldPdfExport;L.print.preview=window.__oldPrintPreview})()");
+        const printOwnership=await page.evaluate(`(async()=>{
+          const A=L.app, index=A.cur, original=L.print.exportPDF, events=[];
+          const other={name:'Other.xlsx',wb:A.blankWorkbook(),type:'xlsx',saved:true,dirty:false};
+          A.books.push(other);
+          try {
+            L.print.exportPDF=async()=>{events.push('export');return true};
+            void L.dlg.print().then(()=>events.push('first settled'));
+            const first=L.dlg.reactPrintCatalog();
+            void L.dlg.print().then(()=>events.push('second settled'));
+            if(L.dlg.reactPrintAction('cancel',first.options,first.generation)) events.push('stale cancel');
+            await Promise.resolve();
+            const pending=!!L.dlg.reactPrintCatalog();
+            A.switchBook(A.books.indexOf(other));
+            A.switchBook(index);
+            const stale=L.dlg.reactPrintAction('print',{what:'sheets',range:'all',copies:1});
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            const preview=L.print.preview;
+            try {
+              L.print.preview=()=>events.push('stale preview');
+              void L.dlg.print();
+              L.dlg.reactPrintAction('preview',L.dlg.reactPrintCatalog().options);
+              A.switchBook(A.books.indexOf(other));A.switchBook(index);
+              await new Promise(r=>setTimeout(r,0));
+            } finally { L.print.preview=preview; }
+            return {events,pending,stale,open:!!document.querySelector('.excelx-print-dialog[open]')};
+          } finally { A.switchBook(index); A.books.splice(A.books.indexOf(other),1); L.print.exportPDF=original; }
+        })()`);
+        assert.deepEqual(printOwnership,{events:['first settled','second settled'],pending:true,stale:false,open:false},'Excelx retires superseded Print requests and rejects stale actions after switching workbooks and back');
+        await page.evaluate(`(async()=>{
+          await L.print.preview();
+          [...document.querySelectorAll('.pp-overlay .pp-bar button')].find(b=>b.textContent.includes('Setup...')).click();
+          const end=performance.now()+2000;
+          while(!document.querySelector('.excelx-page-setup-dialog[open]')&&performance.now()<end) await new Promise(r=>requestAnimationFrame(r));
+          document.querySelector('.excelx-page-setup-dialog[open] input[name=orientation]:checked').focus();
+        })()`);
+        const previewKey=async(key,code)=>{
+          for(const type of ['keyDown','keyUp']) await page.send('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code});
+          await page.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+        };
+        await previewKey('ArrowRight',39);
+        const setupOrientation=await page.evaluate("document.querySelector('.excelx-page-setup-dialog input[name=orientation]:checked')?.value");
+        await previewKey('Escape',27);
+        const layers=()=>page.evaluate("[!!document.querySelector('.excelx-page-setup-dialog[open]'),!!document.querySelector('.pp-overlay')]");
+        const afterSetup=await layers();
+        assert.notEqual(await page.evaluate('L.grid.sheet().print.orientation'), 'landscape','Escape cancels the preview’s uncommitted Page Setup change');
+        await previewKey('Escape',27);
+        assert.deepEqual([setupOrientation,afterSetup,await layers()],['landscape',[false,true],[false,false]],'Page Setup owns arrow keys and Escape before the underlying Excelx preview');
+        const pageNumbers=await page.evaluate(`(async()=>{
+          const sheet=L.grid.sheet(),other=L.grid.wb.sheets[1],old=other.get(0,0);
+          const saved=sheet.print, savedOther=other.print, save=L.saveFile;
+          const proto=CanvasRenderingContext2D.prototype,fill=proto.fillText,fields=[];
+          try {
+            L.saveFile=async()=> 'saved';
+            proto.fillText=function(text,...args){if(/^PageTest/.test(text))fields.push(text);return fill.call(this,text,...args)};
+            const options={header:'&CPageTestOdd &P/&N',evenHeader:'&CPageTestEven &P/&N',firstHeader:'&CPageTestFirst &P/&N',diffOddEven:true,diffFirst:false};
+            sheet.print={...saved,...options,firstPage:0};
+            await L.print.exportPDF({quiet:true});
+            sheet.print.firstPage=7;
+            await L.print.exportPDF({quiet:true});
+            sheet.print.firstPage=null;
+            other.put(0,0,{v:'second'});
+            other.print={...savedOther,...options,diffFirst:true,firstPage:12};
+            await L.print.exportPDF({what:'workbook',quiet:true});
+            sheet.print={...sheet.print,firstPage:7,fit:false,rowBreaks:[1],diffFirst:true};
+            await L.print.exportPDF({from:2,to:2,quiet:true});
+            return fields;
+          } finally { L.saveFile=save;proto.fillText=fill;sheet.print=saved;other.print=savedOther;other.put(0,0,old||null); }
+        })()`);
+        assert.deepEqual(pageNumbers,['PageTestEven 0/1','PageTestOdd 7/1','PageTestOdd 1/2','PageTestFirst 12/2','PageTestEven 8/2'],'Excelx renders explicit page numbers including zero and starts each sheet’s first-page header independently');
+        const headerStyles=await page.evaluate(`(async()=>{
+          const sh=L.grid.sheet(),old=sh.print,proto=CanvasRenderingContext2D.prototype;
+          const {fillText,fillRect}=proto, drawn=[], theme=sh.wb.theme;
+          let strike=null;
+          try {
+            const colors=[...L.model.DEFAULT_THEME.colors];
+            colors[4]='#315579';colors[5]='#808080';
+            sh.wb.theme={...theme,colors};
+            sh.print={...old,header:'&CProbeA&K336699&SProbeB&SProbeC&KAA2244ProbeD',footer:'&CProbeE&K04+000ProbeAccent&K05+050ProbeLight&K05-025ProbeDark&K99+050ProbeUnknown',diffFirst:false,diffOddEven:false};
+            proto.fillText=function(text,x,y,...rest){
+              strike=null;
+              if(text.startsWith?.('Probe')) {
+                drawn.push([text,this.fillStyle]);
+                strike={ctx:this,y};
+              }
+              return fillText.call(this,text,x,y,...rest);
+            };
+            proto.fillRect=function(x,y,w,h){
+              if(strike?.ctx===this && y>strike.y && y<strike.y+20 && w>0 && h>0) drawn.push(['strike',this.fillStyle]);
+              return fillRect.call(this,x,y,w,h);
+            };
+            for(const bw of [false,true]){
+              sh.print.bw=bw;
+              const [item]=L.print.pagesForScope('sheets');
+              await L.print.renderPage(sh,item.pg,{page:1,pages:1,pag:item.pag},2);
+            }
+            return drawn;
+          } finally {proto.fillText=fillText;proto.fillRect=fillRect;sh.print=old;sh.wb.theme=theme;}
+        })()`);
+        const headerRuns=[['ProbeA','#000000'],['ProbeB','#336699'],['strike','#336699'],['ProbeC','#336699'],['ProbeD','#aa2244'],['ProbeE','#000000'],
+          ['ProbeAccent','#315579'],['ProbeLight','#c0c0c0'],['ProbeDark','#606060'],['ProbeUnknown','#000000']];
+        assert.deepEqual(headerStyles,[...headerRuns,...headerRuns.map(([label])=>[label,'#000000'])],'Excelx preserves run colors and toggled strike in headers, resets the footer and honors monochrome printing');
+        const headerTypography=await page.evaluate(`(async()=>{
+          const sh=L.grid.sheet(),old=sh.print,proto=CanvasRenderingContext2D.prototype;
+          const {fillText,fillRect}=proto,drawn=[];
+          let active;
+          try {
+            sh.print={...old,header:'&CBase&XRaised&XNormal&YLowered&YEnd',footer:'&C&USingle&UPlain&EDouble&EFinal',diffFirst:false,diffOddEven:false};
+            proto.fillText=function(text,x,y,...args){
+              if(/^(Base|Raised|Normal|Lowered|End|Single|Plain|Double|Final)/.test(text)) {
+                active={text,y,size:parseFloat(this.font),lines:[]};drawn.push(active);
+              }
+              return fillText.call(this,text,x,y,...args);
+            };
+            proto.fillRect=function(x,y,w,h){if(active)active.lines.push(y);return fillRect.call(this,x,y,w,h)};
+            const [item]=L.print.pagesForScope('sheets');
+            await L.print.renderPage(sh,item.pg,{page:1,pages:1,pag:item.pag},2);
+            const base=drawn.find(d=>d.text.startsWith('Base'));
+            return drawn.map(d=>[d.text,Math.sign(d.y-base.y),d.size<base.size,new Set(d.lines).size]);
+          } finally {proto.fillText=fillText;proto.fillRect=fillRect;sh.print=old;}
+        })()`);
+        assert.deepEqual(headerTypography,[['Base',0,false,0],['Raised',-1,true,0],['Normal',0,false,0],['Lowered',1,true,0],['End',0,false,0],
+          ['Single',1,false,1],['Plain',1,false,0],['Double',1,false,2],['Final',1,false,0]],'Excelx renders header scripts and separate single/double footer rules without leaking styles');
+        const multilinePrint=await page.evaluate(`(async()=>{
+          const sh=L.grid.sheet(),old=sh.print,proto=CanvasRenderingContext2D.prototype,fill=proto.fillText,boxes={};
+          try {
+            sh.print={...old,header:'&C&30TopLarge\\r\\n&10TopSmall\\n\\nTopLast',footer:'&CBottomSmall\\n&30BottomLarge',diffFirst:false,diffOddEven:false,
+              margins:{...old.margins,header:0.5,footer:0.5}};
+            proto.fillText=function(text,x,y,...rest){
+              if(/^(Top|Bottom)/.test(text)){
+                const m=this.measureText(text);
+                boxes[text.trim()]={y,top:y-m.actualBoundingBoxAscent,bottom:y+m.actualBoundingBoxDescent};
+              }
+              return fill.call(this,text,x,y,...rest);
+            };
+            const [item]=L.print.pagesForScope('sheets');
+            const cv=await L.print.renderPage(sh,item.pg,{page:1,pages:1,pag:item.pag},2);
+            const {TopLarge,TopSmall,TopLast,BottomSmall,BottomLarge}=boxes;
+            return {anchors:[TopLarge.y,cv.height-BottomLarge.y],blank:TopLast.y-TopSmall.y,
+              separate:[TopLarge.bottom<=TopSmall.top,BottomSmall.bottom<=BottomLarge.top]};
+          } finally {proto.fillText=fill;sh.print=old;}
+        })()`);
+        assert.deepEqual(multilinePrint,{anchors:[72,72],blank:48,separate:[true,true]},'Large multiline Excelx headers and footers clear adjacent lines while preserving margins and blank lines');
+        const marginPositions=await page.evaluate(`(async()=>{
+          const sh=L.grid.sheet(), original=sh.print, proto=CanvasRenderingContext2D.prototype, fill=proto.fillText;
+          const offsets=[];
+          try {
+            sh.print={...original,header:'&CHeaderTest',footer:'&CFooterTest',diffFirst:false,diffOddEven:false,margins:{...original.margins}};
+            proto.fillText=function(text,x,y,...rest){
+              if(text==='HeaderTest') offsets.push(y);
+              if(text==='FooterTest') offsets.push(this.canvas.height-y);
+              return fill.call(this,text,x,y,...rest);
+            };
+            for(const margin of [undefined,0.25,0]){
+              sh.print.margins.header=sh.print.margins.footer=margin;
+              const [item]=L.print.pagesForScope('sheets');
+              await L.print.renderPage(sh,item.pg,{page:1,pages:1,pag:item.pag},2);
+            }
+            proto.fillText=fill;
+            await L.print.preview();
+            [...document.querySelectorAll('.pp-overlay button')].find(b=>b.textContent==='Margins').click();
+            const end=performance.now()+2000;
+            while(!document.querySelector('.pp-margin.h')&&performance.now()<end)await new Promise(r=>requestAnimationFrame(r));
+            const lines=[...document.querySelectorAll('.pp-margin.h')].slice(-2);
+            const height=parseFloat(document.querySelector('.pp-page canvas').style.height);
+            return [offsets,parseFloat(lines[0].style.top),Math.round(height-parseFloat(lines[1].style.top))];
+          } finally {
+            proto.fillText=fill;sh.print=original;
+            [...document.querySelectorAll('.pp-overlay button')].find(b=>b.textContent==='Close')?.click();
+          }
+        })()`);
+        assert.deepEqual(marginPositions,[[72,72,36,36,0,0],0,0],'Excelx differentiates absent, quarter-inch and zero header/footer offsets in the renderer and preview guides');
+        const previewOwnership=await page.evaluate(`(async()=>{
+          const A=L.app,index=A.cur, other={name:'Preview.xlsx',wb:A.blankWorkbook(),type:'xlsx',saved:true,dirty:false};
+          const overlays=()=>[...document.querySelectorAll('.pp-overlay')];
+          const gaps=[], original=A.setPageBreakPreview;
+          A.books.push(other);
+          try {
+            A.setPageBreakPreview=()=>gaps.push('stale action');
+            await L.print.preview();
+            const old=overlays()[0];
+            const staleButton=[...old.querySelectorAll('button')].find(b=>b.textContent.includes('Page Break'));
+            await L.print.preview();
+            const count=overlays().length, replaced=!old.isConnected;
+            A.switchBook(A.books.indexOf(other));
+            const remaining=overlays().length;
+            A.switchBook(index);
+            staleButton.click();
+            // The grid also prevents PageDown's browser default. Verify that
+            // the grid handler, not a retired preview, actually receives it.
+            const {scrollBy,select}=L.grid;
+            let gridScrolled=false;
+            try {
+              L.grid.scrollBy=rows=>{gridScrolled=rows>0};L.grid.select=()=>{};
+              L.grid.focus();
+              document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'PageDown',cancelable:true,bubbles:true}));
+            } finally { L.grid.scrollBy=scrollBy;L.grid.select=select; }
+            return {count,replaced,remaining,gaps,gridScrolled};
+          } finally {
+            A.setPageBreakPreview=original;
+            for(const overlay of overlays()) [...overlay.querySelectorAll('button')].find(b=>b.textContent==='Close')?.click();
+            A.switchBook(index);A.books.splice(A.books.indexOf(other),1);
+          }
+        })()`);
+        assert.deepEqual(previewOwnership,{count:1,replaced:true,remaining:0,gaps:[],gridScrolled:true},'Excelx replaces an open preview and switching workbooks retires its buttons and navigation keys');
+        const printScopes=await page.evaluate(`(async()=>{
+          const other=L.grid.wb.sheets[1], old=other.get(0,0), paint=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const dialog=()=>document.querySelector('.excelx-print-dialog');
+          try {
+            other.put(0,0,{v:42});
+            void L.dlg.print();await paint();
+            const states=[];
+            const check=async scope=>{
+              dialog().querySelector('input[name=excelx-print-what][value='+scope+']').click();await paint();
+              const [from,to]=dialog().querySelectorAll('.excelx-print-dialog__pages input[type=number]');
+              states.push([L.print.pagesForScope(scope).length,+from.max,+to.max,+to.value]);
+            };
+            await check('sheets');await check('workbook');await check('selection');await check('workbook');
+            dialog().querySelector('input[name=excelx-print-range][value=pages]').click();await paint();
+            const end=dialog().querySelector('input[aria-label="To:"]');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(end,'1');
+            end.dispatchEvent(new Event('input',{bubbles:true}));await paint();
+            await check('selection');await check('workbook');
+            return states;
+          } finally {dialog()?.querySelector('.excelx-print-dialog__actions button:last-child').click();other.put(0,0,old||null);await paint();}
+        })()`);
+        assert.ok(printScopes[1][0]>printScopes[0][0],'the other worksheet adds printable content');
+        assert.deepEqual(printScopes,printScopes.map(([n],i)=>[n,n,n,i<4?n:1]),'Excelx page limits follow the scope; the default end expands but an explicit end is retained');
+        const previewCheck=await page.evaluate(`(async()=>{
+          const wait=async fn=>{const until=performance.now()+2500;while(!fn()&&performance.now()<until)await new Promise(r=>requestAnimationFrame(r));};
+          const all=L.print.allPages, seen=[];
+          L.print.allPages=(sheets,range)=>{seen.push(!!range);return all(sheets,range)};
+          try {
+            void L.dlg.print();
+            await wait(()=>document.querySelector('.excelx-print-dialog')?.open);
+            document.querySelector('input[name=excelx-print-what][value=selection]').click();
+            document.querySelector('input[name=excelx-print-range][value=pages]').click();
+            document.querySelector('.excelx-print-dialog__actions button:first-child').click();
+            await wait(()=>document.querySelector('.pp-overlay .pp-status'));
+            const button=[...document.querySelectorAll('.pp-overlay .pp-bar button')].find(b=>b.innerText.includes('Print...'));
+            const box=button.getBoundingClientRect();
+            const result=[!!document.querySelector('.excelx-print-dialog[open]'),button.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)),seen.at(-1)];
+            button.click();
+            await wait(()=>document.querySelector('.excelx-print-dialog')?.open);
+            result.push(...['what','range'].map(key=>document.querySelector('input[name=excelx-print-'+key+']:checked')?.value));
+            document.querySelector('.excelx-print-dialog__actions button:last-child').click();
+            return result;
+          } finally {L.print.allPages=all;}
+        })()`);
+        assert.deepEqual(previewCheck,[false,true,true,'selection','pages'],'Excelx preview is reachable above the grid, uses the selection and returns to the same print options');
+        const emptyPrint=await page.evaluate(`(async()=>{
+          const {saveFile,buildPDF}=L, {msg}=L.ui, events=[];
+          try {
+            L.ui.msg=(text,opts)=>events.push([text,opts?.icon]);
+            L.buildPDF=(pages,meta)=>{events.push(['build',pages.length]);return buildPDF(pages,meta)};
+            L.saveFile=async()=>{events.push('save');return 'saved'};
+            const beyond=L.print.allPages(L.app.selectedSheets(),null).length+1;
+            for (const range of [{from:beyond,to:beyond+1},{from:2,to:1}]) {
+              events.push(await L.print.exportPDF({...range,quiet:true}));
+            }
+            return events;
+          } finally {L.saveFile=saveFile;L.buildPDF=buildPDF;L.ui.msg=msg;}
+        })()`);
+        const noPages=['Excelx did not find anything to print.','info'];
+        assert.deepEqual(emptyPrint,[noPages,false,noPages,false],'Excelx refuses empty page ranges before creating or saving a zero-page PDF');
+        const printed=await page.evaluate(`(async()=>{
+          const book=L.app.books[L.app.cur], original=book.name, save=L.saveFile, build=L.buildPDF, results=[];
+          const props=book.wb.props, source='Quarterly Ledger - Quire and Lectern.xlsx';
+          try {
+            book.wb.props={...props,title:'',creator:'Source author'};
+            L.buildPDF=(pages,metadata)=>{results.push([metadata.title,metadata.author]);return build(pages,metadata)};
+            L.saveFile=async(name,blob)=>{results.push([name,await blob.slice(0,5).text()]);return 'saved'};
+            for(const rename of [false,true]) {
+              book.name=source;
+              const last=L.print.allPages(L.app.selectedSheets(),null).length;
+              const exporting=L.print.exportPDF(rename ? {from:last,to:last+1} : {from:1,to:1});
+              if(rename) {book.name='Renamed while printing.xlsx';book.wb.props.creator='Changed author';}
+              const ok=await exporting;
+              await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+              results.push([ok,document.querySelector('.vibeoffice-toast > span')?.innerText]);
+            }
+            return results;
+          } finally {book.name=original;book.wb.props=props; L.saveFile=save;L.buildPDF=build;}
+        })()`);
+        const printedName='Quarterly Ledger - Quire and Lectern.pdf';
+        const expectedPrint=[['Quarterly Ledger - Quire and Lectern.xlsx','Source author'],[printedName,'%PDF-'],[true,'1 page saved as '+printedName+'. Open it to print.']];
+        assert.deepEqual(printed,[...expectedPrint,...expectedPrint],'Excelx export and notice retain the original workbook name throughout rendering');
+        const copied=await page.evaluate(`(async()=>{
+          const old=L.buildPDF,save=L.saveFile,scope=L.print.pagesForScope,seen=[];
+          try {
+            L.buildPDF=(pages,meta)=>{seen.push(pages.map(p=>pages.indexOf(p)));return old(pages,meta)};
+            L.saveFile=async()=> 'saved';
+            await L.print.exportPDF({from:1,to:1,copies:3,quiet:true});
+            const [first]=scope('sheets');
+            L.print.pagesForScope=()=>[first,first];
+            await L.print.exportPDF({copies:2,quiet:true});
+            return seen;
+          } finally {L.buildPDF=old;L.saveFile=save;L.print.pagesForScope=scope;}
+        })()`);
+        assert.deepEqual(copied,[[0,0,0],[0,1,0,1]],'Excelx repeats the full page sequence per copy without re-rendering');
         await page.evaluate("(()=>{window.__cancelPrintDone=L.dlg.print().then(()=>{window.__printCancelled=true})})()");
         await page.evaluate("new Promise((resolve)=>{const end=Date.now()+1000;const poll=()=>document.querySelector('.excelx-print-dialog')?.open?resolve(true):Date.now()>end?resolve(false):setTimeout(poll,20);poll()})");
         await page.evaluate("document.querySelector('.excelx-print-dialog__actions button:last-child').click();window.__cancelPrintDone");
@@ -5307,6 +5745,9 @@ test('React suite starts at Create File and mounts each full editor package', { 
       })()`);
       assert.deepEqual(notices,[[-2],['Follow-up',1],null],`${brand} identical notices restart expiry and an action can publish its own notice`);
       const progressName = `Quarterly Ledger - Quire and Lectern.${['docx','xlsx','pptx'][index]}`;
+      await page.evaluate(`L.ui.toast(L.t('Opening {0}...',${JSON.stringify(progressName)}),1500,undefined,{translated:true}); true`);
+      await paintTheme();
+      assert.equal(await page.evaluate("document.querySelector('.vibeoffice-toast > span')?.innerText"),`Opening ${progressName}...`,`${brand} formatted notices preserve user text`);
       await page.evaluate(`L.ui.busy(true,L.t('Opening {0}...',${JSON.stringify(progressName)}),{translated:true}); true`);
       await paintTheme();
       assert.equal(await page.evaluate("document.querySelector('.vibeoffice-busy .busy-t')?.innerText"),`Opening ${progressName}...`,`${brand} file progress preserves user text`);
@@ -5482,11 +5923,65 @@ test('React suite starts at Create File and mounts each full editor package', { 
         await closeEditor();
         assert.deepEqual(await page.evaluate("window.__pendingSpellCheck.busyEvents"), [true, false], 'editor unmount immediately clears the spelling-check busy overlay');
         assert.deepEqual(await page.evaluate("(async()=>{const race=window.__pendingSpellCheck;race.unmounted=true;race.resolvers.forEach((resolve)=>resolve('dictionary'));await race.check;const result={messages:race.messages,afterUnmountBusy:race.afterUnmountBusy};L.lex.load=race.load;L.lex.ready=race.ready;L.lex.failed=race.failed;L.ui.msg=race.msg;L.ui.busy=race.busy;delete window.__pendingSpellCheck;return result})()"), { messages: 0, afterUnmountBusy: 0 }, 'a late spelling-check dictionary result shows no stale dialog/toast and performs no UI work after editor unmount');
-        await page.evaluate("document.querySelectorAll('.app')[0].querySelector('button').click()");
-        const recoverable = await page.evaluate("new Promise((resolve) => { const end=Date.now()+8000; const poll=()=>{ const panel=document.querySelector('.draft-recovery'); panel ? resolve(panel.innerText) : Date.now()>end ? resolve(false) : setTimeout(poll,50); }; poll(); })");
-        assert.match(recoverable, /Recovered\.docx/);
-        const hasRecover = await page.evaluate("document.querySelector('.draft-recovery button')?.textContent");
-        assert.equal(hasRecover, 'Recover');
+        // The suite can show a previous draft before the new Wordx engine is
+        // installed. Do not register timer audits on the detached runtime.
+        const recovery = await page.evaluate(`(async()=>{
+          const previous=window.L?.D?.doc;
+          document.querySelectorAll('.app')[0].querySelector('button').click();
+          const end=Date.now()+8000;
+          for (;;) {
+            const row=[...document.querySelectorAll('.draft-recovery > div')].find(item=>item.innerText.includes('Recovered.docx'));
+            const engine=window.L, firstPage=engine?.layout?.pages?.[0]?.el;
+            const ready=!!engine?.D?.doc && engine.D.doc!==previous && !!firstPage?.closest('.suite-editor') && firstPage.isConnected && typeof engine.ui?.dragCancel==='function';
+            if ((row && ready) || Date.now()>end) return {ready,name:row?.innerText,action:row?.querySelector('button')?.textContent};
+            await new Promise(resolve=>requestAnimationFrame(resolve));
+          }
+        })()`);
+        assert.equal(recovery.ready,true,'the reopened Wordx document owns a mounted page before timer audits');
+        assert.match(recovery.name, /Recovered\.docx/);
+        assert.equal(recovery.action, 'Recover');
+        const dismissal=await page.evaluate(`(async()=>{
+          const id='wordx:dismiss-test',name='DismissMe.docx';
+          const rows=()=>[...document.querySelectorAll('.draft-recovery > div')];
+          const target=()=>rows().find(row=>row.textContent.includes(name));
+          const draft={id,editor:'wordx',name,updatedAt:Date.now(),snapshot:new Blob(['old'])};
+          await VO.reactDirectHost.saveDraft(draft);
+          const previous=window.__vibeofficeDraftRecoveries.wordx;
+          await VO.reactDirectHost.saveDraft({...draft,updatedAt:draft.updatedAt+1,snapshot:new Blob(['new'])});
+          await previous.discard(id);
+          const stored=await new Promise((resolve,reject)=>{
+            const request=indexedDB.open('vibeoffice-react-drafts');
+            request.onerror=()=>reject(request.error);
+            request.onsuccess=()=>{
+              const db=request.result, get=db.transaction('documents').objectStore('documents').get(id);
+              get.onsuccess=()=>resolve(get.result?.snapshot.text()??null);
+              get.onerror=()=>reject(get.error);db.close();
+            };
+          });
+          if(stored!=='new') return {stored};
+          // Simulate a legacy writer on a separate IndexedDB connection with
+          // the same timestamp but no storage revision.
+          await new Promise((resolve,reject)=>{
+            const request=indexedDB.open('vibeoffice-react-drafts');
+            request.onerror=()=>reject(request.error);
+            request.onsuccess=()=>{
+              const db=request.result,tx=db.transaction('documents','readwrite');
+              tx.objectStore('documents').put({...draft,updatedAt:draft.updatedAt+1,snapshot:new Blob(['external'])});
+              tx.oncomplete=()=>{db.close();resolve()}; tx.onabort=()=>reject(tx.error);
+            };
+          });
+          await window.__vibeofficeDraftRecoveries.wordx.discard(id);
+          const refreshed=window.__vibeofficeDraftRecoveries.wordx.drafts.find(d=>d.id===id);
+          if(await refreshed?.snapshot.text()!=='external') return {externalUpdateLost:true};
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const end=Date.now()+2000;
+          while(!target()&&Date.now()<end) await new Promise(r=>requestAnimationFrame(r));
+          target().querySelectorAll('button')[1].click();
+          while(target()&&Date.now()<end) await new Promise(r=>requestAnimationFrame(r));
+          const drafts=window.__vibeofficeDraftRecoveries.wordx.drafts;
+          return {dismissed:!target(),published:drafts.some(d=>d.id===id),kept:drafts.some(d=>d.id==='wordx:recovery-test')};
+        })()`);
+        assert.deepEqual(dismissal,{dismissed:true,published:false,kept:true},'Suite Dismiss removes only that draft from the editor recovery list too');
       }
       if (index === 2) {
         await page.evaluate('L.show.start({preview:0})');

@@ -1,6 +1,6 @@
 /* Wordx — application controller: window chrome, views, document lifecycle, keyboard, wiring. */
 // @ts-nocheck -- the application controller preserves the existing Wordx engine and host contracts.
-import { captureEngineMount, standardColorName } from '@vibeoffice/core';
+import { captureEngineMount, collatePrintPages, standardColorName } from '@vibeoffice/core';
 const installedWordxApplication = new WeakSet<object>();
 export function installWordxApplication(runtime: Window): void {
   const window = runtime as Window & { L?: any; VO?: any };
@@ -1195,29 +1195,71 @@ export function installWordxApplication(runtime: Window): void {
     g.drawImage(img, 0, 0, w, hh);
     return c;
   };
-  A.buildPDF = async function (range) {
+  // Compose one physical sheet at a time, retaining no previous source canvases.
+  function printSheet(first, sect, count) {
+    const canvas = document.createElement('canvas');
+    let columns = Math.ceil(Math.sqrt(count));
+    if (count === 8) columns = 4;
+    let rows = count / columns;
+    const rotate = columns !== rows;
+    if (first.width > first.height) [columns, rows] = [rows, columns];
+    canvas.width = rotate ? first.height : first.width;
+    canvas.height = rotate ? first.width : first.height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const width = canvas.width / columns, height = canvas.height / rows;
+    return {
+      canvas, pw: rotate ? sect.pgH : sect.pgW, ph: rotate ? sect.pgW : sect.pgH,
+      place(source, slot) {
+        const scale = Math.min(width / source.width, height / source.height);
+        const w = source.width * scale, h = source.height * scale;
+        const x = (slot % columns) * width + (width - w) / 2;
+        const y = Math.floor(slot / columns) * height + (height - h) / 2;
+        ctx.drawImage(source, x, y, w, h);
+      },
+    };
+  }
+  A.buildPDF = async function (range, copies = 1, perSheet = 1) {
     const current = captureEngineMount(window, L);
     if (!current()) return;
-    const prevView = A.view;
-    if (LY.view !== 'print') { LY.view = 'print'; LY.render(); }
-    const map = await mediaDataMap();
-    if (!current()) return;
-    const css = docCSS();
-    const pages = [];
-    const list = LY.pages.filter((p, i) => !range || range.includes(i + 1));
-    const sel = window.getSelection(); sel.removeAllRanges();
-    let n = 0;
-    for (const p of list) {
-      ui.busy(true, L.t('Creating PDF... (page {0} of {1})', ++n, list.length));
-      const c = await A.rasterizePage(p.el, 2.2, css, map);
+    const owner = doc();
+    const metadata = { title: owner.props.title || A.fileName, author: owner.props.creator || '' };
+    try {
+      if (LY.view !== 'print') { LY.view = 'print'; LY.render(); }
+      const map = await mediaDataMap();
       if (!current()) return;
-      const jpeg = new Uint8Array(await (await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error(L.t('This browser blocked the page image.')))), 'image/jpeg', 0.92))).arrayBuffer());
-      if (!current()) return;
-      pages.push({ jpeg, iw: c.width, ih: c.height, pw: p.sect.pgW, ph: p.sect.pgH });
+      const css = docCSS();
+      const pages = [];
+      const list = LY.pages.filter((p, i) => !range || range.includes(i + 1));
+      window.getSelection().removeAllRanges();
+      const count = [2, 4, 6, 8, 16].includes(Number(perSheet)) ? Number(perSheet) : 1;
+      let n = 0, sheet = null;
+      for (const p of list) {
+        ui.busy(true, L.t('Creating PDF... (page {0} of {1})', ++n, list.length), { translated: true });
+        const source = await A.rasterizePage(p.el, 2.2, css, map);
+        if (!current()) return;
+        if (count > 1) {
+          sheet ??= printSheet(source, p.sect, count);
+          sheet.place(source, (n - 1) % count);
+          if (n % count && n < list.length) continue;
+        }
+        const c = sheet?.canvas ?? source;
+        const jpeg = new Uint8Array(await (await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error(L.t('This browser blocked the page image.')))), 'image/jpeg', 0.92))).arrayBuffer());
+        if (!current()) return;
+        pages.push({ jpeg, iw: c.width, ih: c.height, pw: sheet?.pw ?? p.sect.pgW, ph: sheet?.ph ?? p.sect.pgH });
+        sheet = null;
+      }
+      return L.buildPDF(collatePrintPages(pages, copies), metadata);
+    } finally {
+      // A failed page image must not strand the editor in print layout. A
+      // later view change wins, and a replacement document owns its selection.
+      if (current() && doc() === owner) {
+        const view = A.view === 'reading' || A.view === 'preview' ? 'print' : A.view;
+        if (LY.view !== view) { LY.view = view; LY.render(); }
+        E.restoreDom(true);
+      }
     }
-    if (prevView !== A.view || LY.view !== (prevView === 'reading' || prevView === 'preview' ? 'print' : prevView)) { LY.view = prevView === 'reading' || prevView === 'preview' ? 'print' : prevView; LY.render(); }
-    E.restoreDom(true);
-    return L.buildPDF(pages, { title: doc().props.title || A.fileName, author: doc().props.creator || '' });
   };
   A.printPDF = async function () {
     const current = captureEngineMount(window, L);

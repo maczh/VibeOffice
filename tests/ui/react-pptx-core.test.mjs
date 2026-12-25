@@ -37,6 +37,27 @@ async function exercise(react) {
       await document.fonts.ready;
       await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
     })()`);
+    if (react) {
+      const numbering=await page.evaluate(`(async()=>{
+        const write=async pres=>(await L.pptx.write(pres,{format:'pptx'})).arrayBuffer();
+        const check=async bytes=>{
+          const zip=await L.zip.read(bytes);
+          const xml=async name=>new DOMParser().parseFromString(await zip.get(name).text(),'application/xml');
+          const root=(await xml('ppt/presentation.xml')).documentElement;
+          return [root.getAttribute('firstSlideNum'),(await L.pptx.read(bytes)).firstNum];
+        };
+        const pres=L.clone(L.pres);
+        pres.hf={...pres.hf,num:true,notOnTitle:false};
+        pres.firstNum=1;
+        const base=await write(pres), imported=await L.pptx.read(base);
+        imported.firstNum=0; pres.firstNum=0;
+        const fresh=await write(pres), zip=await L.zip.read(fresh);
+        const slide=new DOMParser().parseFromString(await zip.get('ppt/slides/slide1.xml').text(),'application/xml');
+        const field=Array.from(slide.getElementsByTagNameNS('*','fld')).find(f=>f.getAttribute('type')==='slidenum');
+        return {base:await check(base),fresh:await check(fresh),cached:field?.textContent,preserved:await check(await write(imported))};
+      })()`);
+      assert.deepEqual(numbering,{base:[null,1],fresh:['0',0],cached:'0',preserved:['0',0]},'zero firstSlideNum survives fresh and same-format PPTX writes');
+    }
     const state = () => page.evaluate(`(async () => {
       await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
       const {ed,pres,txt,te}=L, slide=pres.slides[ed.idx];

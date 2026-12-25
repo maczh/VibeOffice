@@ -1281,6 +1281,7 @@ export function installWordxAppDialogs(runtime: Window): void {
 
   /* ================= Print (to PDF) ================= */
   G.print = function () {
+    const owner = doc();
     const direct = !!(window.VO && VO.reactDirectHost);
     const n = LY.pages.length || 1;
     let printDraft = { range: 'all', pages: '', what: 'doc', which: 'all', copies: 1, perSheet: '1' };
@@ -1298,7 +1299,7 @@ export function installWordxAppDialogs(runtime: Window): void {
       const which = ui.select([['all', 'All pages in range'], ['odd', 'Odd pages'], ['even', 'Even pages']], 'all', null, { id: 'pr-which' });
       const perSheet = ui.select([[1, '1 page'], [2, '2 pages'], [4, '4 pages'], [6, '6 pages'], [8, '8 pages'], [16, '16 pages']], 1, null, { id: 'pr-pps' });
       const copies = G.num(1, { min: 1, max: 99, id: 'pr-copies' });
-      readDraft = () => ({ range: range.get(), pages: pagesIn.value, what: what.value, which: which.value });
+      readDraft = () => ({ range: range.get(), pages: pagesIn.value, what: what.value, which: which.value, copies: copies.get(), perSheet: perSheet.value });
       body = h('div', { class: 'col' }, ui.group('Printer', G.f('&Name:', ui.select([['pdf', 'Save as PDF (Wordx)']], 'pdf', null, { id: 'pr-printer' }), 'wide'), h('div', { class: 'tp-note', text: 'Status: Ready — the pages are saved as a PDF that you can print from any viewer.' })), G.row(ui.group('Page range', range, pagesIn, h('div', { class: 'tp-note', text: 'Enter page numbers and/or page ranges separated by commas. For example, 1,3,5–12' })), ui.group('Copies', G.f('Number of &copies:', copies))), G.row(G.f('Print &what:', what, 'wide'), G.f('P&rint:', which)), ui.group('Zoom', G.f('Pages per s&heet:', perSheet, 'wide')));
     }
     ui.dialog({
@@ -1309,9 +1310,10 @@ export function installWordxAppDialogs(runtime: Window): void {
     });
     const current = captureEngineMount(window, L);
     async function doPrint() {
-      if (!current()) return;
-      const { what: w, range: rv, pages: pageText, which: whichValue } = readDraft();
-      if (w !== 'doc' && w !== 'markup') { printList(w); return; }
+      if (!current() || doc() !== owner) return;
+      const filename = `${A().fileName}.pdf`;
+      const { what: w, range: rv, pages: pageText, which: whichValue, copies, perSheet } = readDraft();
+      if (w !== 'doc' && w !== 'markup') { printList(w, copies, perSheet); return; }
       let pages = null;
       if (rv === 'current') pages = [Math.max(0, LY.pageOf(E.sel.f)) + 1];
       else if (rv === 'selection' && E.sel && !E.collapsed()) { const [a, b] = E.range(); const p0 = LY.pageOf(a), p1 = LY.pageOf(b); pages = []; for (let i = p0; i <= p1; i++) pages.push(i + 1); }
@@ -1328,22 +1330,28 @@ export function installWordxAppDialogs(runtime: Window): void {
       }
       if (whichValue !== 'all') pages = (pages || Array.from({ length: n }, (_, i) => i + 1)).filter((i) => (whichValue === 'odd' ? i % 2 === 1 : i % 2 === 0));
       const prevMarkup = LY.opts.markup;
-      if (w === 'doc' && prevMarkup !== 'final') { LY.opts.markup = 'final'; LY.render(); }
+      const hideMarkup = w === 'doc' && prevMarkup !== 'final';
+      if (hideMarkup) { LY.opts.markup = 'final'; LY.render(); }
       try {
-        const blob = await A().buildPDF(pages);
+        const blob = await A().buildPDF(pages, copies, perSheet);
         if (!current()) return;
         L.ui.busy(false);
-        doc().props.printed = new Date().toISOString();
-        await L.saveFile(`${A().fileName}.pdf`, blob);
+        if (!blob || doc() !== owner) return;
+        const result = await L.saveFile(filename, blob);
+        if (result === 'saved' && current() && doc() === owner) owner.props.printed = new Date().toISOString();
       } catch (e) {
         if (!current()) return;
         L.ui.busy(false);
-        ui.msg(L.t('The PDF could not be created: {0}', e.message || e), { icon: 'error' });
-      } finally { if (current() && LY.opts.markup !== prevMarkup) { LY.opts.markup = prevMarkup; LY.render(); E.restoreDom(true); } }
+        if (doc() === owner) ui.msg(L.t('The PDF could not be created: {0}', e.message || e), { icon: 'error' });
+      } finally {
+        if (current() && doc() === owner && hideMarkup && LY.opts.markup === 'final') {
+          LY.opts.markup = prevMarkup; LY.render(); E.restoreDom(true);
+        }
+      }
     }
     /* the printed lists in the UI's language: style kinds and revision kinds as shown */
     const KINDS = { paragraph: L.N('Paragraph'), character: L.N('Character'), table: L.N('Table'), numbering: L.N('List'), ins: L.N('Inserted'), del: L.N('Deleted'), chg: L.N('Formatted'), pchg: L.N('Formatted'), mins: L.N('Inserted'), mdel: L.N('Deleted') };
-    function printList(kind) {
+    function printList(kind, copies, perSheet) {
       const d = doc();
       const lines = [];
       if (kind === 'props') { for (const [k, v] of Object.entries(d.props)) if (v) lines.push(`${k}: ${v}`); }
@@ -1365,7 +1373,7 @@ export function installWordxAppDialogs(runtime: Window): void {
         L.ui.busy(false);
         return true;
       };
-      A().buildPDF().then(async (blob) => {
+      A().buildPDF(undefined, copies, perSheet).then(async (blob) => {
         if (restore()) await L.saveFile(`${A().fileName} (${kind}).pdf`, blob);
       }).catch(() => { restore(); });
     }

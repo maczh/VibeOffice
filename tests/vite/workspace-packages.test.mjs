@@ -7,7 +7,7 @@ import { WordxEditor } from '@vibeoffice/wordx';
 import { ExcelxEditor } from '@vibeoffice/excelx';
 import { PptxEditor } from '@vibeoffice/pptx';
 import { AppearanceControls, OfficeDialog, VibeOfficeProvider, installClipArtService, installColorPickerService, installCommandMatcher, installCommandSearchService, installReactCommandService, installReactDialogService, installReactToolbarService, installReactTooltipService, installReactUiMountService, installReactUiRefreshService, installReactUiTextService, standardColorName } from '@vibeoffice/core';
-import { readClipboardText, writeClipboardText, createLocalFonts, createDirectEngineBridge, createIndexedDbDraftStore, openLocalDocument, resolveUnsavedChanges, saveLocalDocument } from '@vibeoffice/core';
+import { collatePrintPages, readClipboardText, writeClipboardText, createLocalFonts, createDirectEngineBridge, createIndexedDbDraftStore, openLocalDocument, resolveUnsavedChanges, saveLocalDocument } from '@vibeoffice/core';
 import { IDBFactory } from 'fake-indexeddb';
 import { fontWindow, unsupportedFontWindow } from './font-window.mjs';
 import { createRemoteFileCallbacks, createUrlReadProvider, createWebDavProvider, remoteConflict } from '@vibeoffice/core';
@@ -816,14 +816,57 @@ test('React template metadata uses only Wordx, Excelx and PPTX routes and preser
   });
 });
 
+test('print copies reuse rendered pages, preserve order and stay within the dialog limits', () => {
+  const pages = Object.freeze([{ page: 1 }, { page: 3 }]);
+  for (const count of [undefined, 0, -1, NaN]) assert.equal(collatePrintPages(pages, count), pages);
+  const copies = collatePrintPages(pages, 2.9);
+  assert.deepEqual(copies.map(p => p.page), [1, 3, 1, 3]);
+  assert.equal(copies[2], pages[0]);
+  assert.equal(collatePrintPages(pages, 100).length, 198);
+});
+
 test('local drafts use their own database and support recovery without touching Recent Files', async () => {
   const store = createIndexedDbDraftStore(new IDBFactory());
   const draft = { id: 'wordx:local-1', editor: 'wordx', name: 'Plan.docx', updatedAt: 100, snapshot: { text: 'unsaved' } };
   await store.put(draft);
-  assert.deepEqual(await store.list('wordx'), [draft]);
+  const [{storageRevision, ...listed}] = await store.list('wordx');
+  assert.ok(storageRevision);
+  assert.deepEqual(listed, draft);
+  assert.equal('storageRevision' in draft, false, 'put leaves the caller’s draft unchanged');
   assert.deepEqual(await store.list('excelx'), []);
   await store.remove(draft.id);
   assert.deepEqual(await store.list(), []);
+});
+
+test('draft dismissal distinguishes writes with identical names, timestamps and sizes', async () => {
+  const factory = new IDBFactory();
+  const reader = createIndexedDbDraftStore(factory), writer = createIndexedDbDraftStore(factory);
+  const draft = { id:'pptx:shared', editor:'pptx', name:'Plan.pptx', updatedAt:100, snapshot:'old' };
+  await reader.put(draft);
+  const [seen] = await reader.list('pptx');
+  await writer.put({ ...seen, snapshot:'new' });
+  await reader.remove(seen.id, undefined, seen);
+  const [latest] = await reader.list('pptx');
+  assert.equal(latest?.snapshot, 'new', 'the earlier list cannot remove the second write');
+  assert.notEqual(latest.storageRevision, seen.storageRevision);
+  await reader.remove(draft.id, undefined, draft);
+  assert.deepEqual(await reader.list('pptx'), [latest], 'a legacy snapshot cannot remove a versioned replacement');
+  await reader.remove(latest.id, undefined, latest);
+  assert.deepEqual(await writer.list(), []);
+});
+
+test('two draft writers sharing one revision keep both edits in the same database', async () => {
+  const factory = new IDBFactory();
+  const first = createIndexedDbDraftStore(factory), second = createIndexedDbDraftStore(factory);
+  await first.put({id:'excelx:shared', editor:'excelx', name:'Book.xlsx', updatedAt:100, snapshot:'base'});
+  const [base] = await first.list('excelx');
+  const results = await Promise.all([first,second].map((store,i)=>store.put({...base,snapshot:`edit ${i}`}, undefined, base)));
+  const drafts = await second.list('excelx');
+  assert.deepEqual(drafts.map(d=>d.snapshot).sort(), ['edit 0','edit 1']);
+  const copies = results.filter(result=>typeof result==='object');
+  assert.equal(copies.length, 1);
+  assert.notEqual(copies[0].id,base.id);
+  assert.ok(drafts.some(d=>d.id===copies[0].id && d.storageRevision===copies[0].storageRevision));
 });
 
 test('local open/save honors a writable file handle and returns the updated file', async () => {

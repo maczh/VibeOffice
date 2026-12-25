@@ -297,6 +297,41 @@ test('each editor production package runs independently from its standalone dire
             while (window.__vibeofficeDraftRecoveries.wordx.drafts.length && performance.now() < end) await new Promise(resolve => setTimeout(resolve,20));
             return [L.D.doc.dirty, window.__vibeofficeDraftRecoveries.wordx.drafts.length];
           })()`), [false,0], 'undo to the saved version removes the obsolete draft');
+          assert.equal((await page.evaluate(`(${autosave})(' competing tab')`)).length,1);
+          const concurrentSave=await page.evaluate(`(async()=>{
+            const previous=window.__vibeofficeDraftRecoveries.wordx;
+            const [draft]=previous.drafts;
+            await new Promise((resolve,reject)=>{
+              const request=indexedDB.open('vibeoffice-react-drafts');
+              request.onerror=()=>reject(request.error);
+              request.onsuccess=()=>{
+                const db=request.result,tx=db.transaction('documents','readwrite');
+                tx.objectStore('documents').put({...draft,storageRevision:'another-tab',name:'Other tab.docx'});
+                tx.oncomplete=()=>{db.close(); resolve()}; tx.onabort=()=>reject(tx.error);
+              };
+            });
+            const write=async text=>{
+              await VO.reactDirectHost.saveDraft({...draft,snapshot:new Blob([text])},L.D.doc);
+              return window.__vibeofficeDraftRecoveries.wordx.drafts;
+            };
+            const first=await write('local change');
+            const second=await write('next change');
+            const local=second.find(d=>d.id!==draft.id);
+            const conflict=[first.length,second.length,!!local && first.some(d=>d.id===local.id),await local?.snapshot.text()];
+            const refreshed=window.__vibeofficeDraftRecoveries.wordx;
+            const {saveFile,saveFileAs}=L;
+            try {
+              L.saveFile=L.saveFileAs=async()=> 'saved';
+              await L.app.save();
+              const end=performance.now()+2000;
+              while(window.__vibeofficeDraftRecoveries.wordx===refreshed && performance.now()<end) await new Promise(r=>requestAnimationFrame(r));
+              const updated=window.__vibeofficeDraftRecoveries.wordx;
+              const result=[L.D.doc.dirty,updated.drafts.map(d=>d.storageRevision),conflict];
+              if(updated.drafts.length) await updated.discard(draft.id);
+              return result;
+            } finally { L.saveFile=saveFile; L.saveFileAs=saveFileAs; }
+          })()`);
+          assert.deepEqual(concurrentSave,[false,['another-tab'],[2,2,true,'next change']],'conflicting autosaves keep one local copy and saving only clears that copy');
         }
         assert.equal(await page.evaluate(`(() => {
           const container = document.querySelector('.vibe-editor');

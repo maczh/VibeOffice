@@ -758,7 +758,8 @@ export function installPptxApp(runtime: Window): void {
         if (!current()) return;
       }
     } else {
-      const slides = L.pres.slides.filter((s) => !s.hidden);
+      const options = L.app.printOpts;
+      const slides = L.pres.slides.filter((s, index) => (options.hidden || !s.hidden) && (!options.range || options.range.includes(index)));
       let n = 0;
       for (const s of slides) {
         ui.busy(true, L.t('Creating PDF... (slide {0} of {1})', ++n, slides.length));

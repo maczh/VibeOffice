@@ -1064,10 +1064,10 @@
 
   /* ---------- status bar & misc ---------- */
   /** a short notice at the bottom; action: { label, run } adds a button to it (e.g. Browse) */
-  ui.toast = (text, ms, action) => {
+  ui.toast = (text, ms, action, options) => {
     let t = L.$('.toast');
     if (!t) { t = trackLayer(h('div', { class: 'toast', role: 'status' })); domHost().appendChild(t); }
-    t.textContent = L.t ? L.t(text) : text;
+    t.textContent = !options?.translated && L.t ? L.t(text) : text;
     if (action) t.append(' ', h('button', { class: 'toast-act', type: 'button', text: action.label, onclick: () => { t.hidden = true; action.run(); } }));
     t.hidden = false;
     clearTimeout(t._t);

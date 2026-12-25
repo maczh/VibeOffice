@@ -444,7 +444,7 @@ test('an external React host wires its remote provider into direct editor Open a
       try {
         await VO.attach('pptx', {
           snapshot() { return new Promise(resolve => { window.finishDraft = resolve; }); },
-          docInfo() { calls.push('info'); return { name: 'discarded.pptx' }; },
+          docInfo() { calls.push('info'); return { name: 'Quarterly Ledger - Quire and Lectern.pptx' }; },
           templates() { return ['old deck']; }
         });
       } finally { host.ready = ready; }
@@ -465,6 +465,45 @@ test('an external React host wires its remote provider into direct editor Open a
           finishDraft(new Blob(['current']));
           await active;
           if (calls.join() !== 'info,pptx') throw Error('active draft was not saved by PPTX');
+          calls.length = 0;
+          const doc={}, saved=[], now=Date.now;
+          host.saveDraft = draft => saved.push(draft.snapshot);
+          try {
+            VO.changed(doc);
+            const earlier=timers.get(-1)(), finishEarlier=window.finishDraft;
+            timers.delete(-1);
+            // Advance past the per-document autosave gap without waiting two minutes.
+            Date.now=()=>now()+130000;
+            VO.changed(doc);
+            const later=timers.get(-1)();
+            timers.delete(-1);
+            window.finishDraft(new Blob(['latest'])); await later;
+            finishEarlier(new Blob(['obsolete'])); await earlier;
+            const writes=await Promise.all(saved.map(blob=>blob.text()));
+            if (writes.join()!=='latest') throw Error('out-of-order draft writes: '+writes.join());
+            const other={};
+            VO.changed(other);
+            const valid=timers.get(-1)(), finishValid=window.finishDraft;
+            timers.delete(-1);
+            Date.now=()=>now()+260000;
+            VO.changed(other);
+            const skipped=timers.get(-1)();
+            timers.delete(-1);
+            window.finishDraft(null); await skipped;
+            finishValid(new Blob(['fallback'])); await valid;
+            if (saved.length!==2 || await saved[1].text()!=='fallback') throw Error('a skipped snapshot suppressed a usable draft');
+          } finally { Date.now=now; }
+          VO.changed({});
+          const oversized=timers.get(-1)();
+          timers.delete(-1);
+          const translate=L.t, repeated=[];
+          L.t=(text,...args)=>{ if(text?.includes('Quarterly Ledger')) repeated.push(text); return translate(text,...args); };
+          try { window.finishDraft({size: 51*1024*1024}); await oversized; }
+          finally { L.t=translate; }
+          if (repeated.length) throw Error('translated the formatted size warning again: '+repeated);
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          const warning=document.querySelector('.vibeoffice-toast > span')?.textContent;
+          if (!warning?.includes('Quarterly Ledger - Quire and Lectern.pptx') || saved.length!==2) throw Error('unexpected size warning: '+warning);
           calls.length = 0;
         } finally { host.saveDraft = originalSave; }
         VO.changed({}); VO.changed({});

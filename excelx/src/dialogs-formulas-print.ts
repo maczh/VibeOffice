@@ -18,16 +18,35 @@ export function installExcelxFormulaPrintDialogs(runtime: Window): void {
     removeCleanup = typeof L.addMountCleanup === 'function' ? L.addMountCleanup(() => clearTimeout(timer)) : () => {};
   }
   let reactPrint = null, reactPrintAction = null, reactPrintResolve = null;
+  let printGeneration = 0;
+  function retirePrint() {
+    ++printGeneration;
+    const resolve = reactPrintResolve;
+    reactPrint = reactPrintAction = reactPrintResolve = null;
+    resolve?.();
+  }
+  const offPrintBook = L.bus?.on?.('book', () => {
+    const visible = !!reactPrint;
+    retirePrint();
+    if (visible) L.bus.emit('excelx-print-dialog');
+  });
+  L.addMountCleanup?.(() => { offPrintBook?.(); retirePrint(); });
   D.reactPrintCatalog = () => reactPrint;
-  D.reactPrintAction = (action, options) => {
-    if (!reactPrint || !reactPrintAction) return false;
-    if (action === 'preview') { onMountTimeout(() => L.print.preview()); return true; }
-    if (action !== 'print' && action !== 'cancel') return false;
+  D.reactPrintAction = (action, options, generation = printGeneration) => {
+    if (!reactPrint || !reactPrintAction || generation !== printGeneration) return false;
+    if (action !== 'preview' && action !== 'print' && action !== 'cancel') return false;
     const run = reactPrintAction, resolve = reactPrintResolve;
     reactPrint = reactPrintAction = reactPrintResolve = null;
     L.bus.emit('excelx-print-dialog');
     if (action === 'print') Promise.resolve(L.print.exportPDF(run(options))).then(resolve, (error) => { A().error(error); resolve(); });
-    else if (resolve) resolve();
+    else {
+      if (action === 'preview') {
+        // The native modal must release the top layer before the preview opens.
+        const wb = L.grid.wb;
+        onMountTimeout(() => { if (generation === printGeneration && L.grid.wb === wb && !reactPrint) L.print.preview({ printOptions: options }); });
+      }
+      resolve?.();
+    }
     return true;
   };
   let reactFunction = null, reactFunctionAction = null, reactFunctionArgs = null, reactFunctionArgsAction = null;
@@ -777,31 +796,37 @@ export function installExcelxFormulaPrintDialogs(runtime: Window): void {
   };
 
   /* ================================================================ Print */
-  D.print = function () {
-    const st = { what: 'sheets', range: 'all', from: 1, to: 1, copies: 1 };
-    const items = L.print.allPages(A().selectedSheets(), null);
-    st.to = Math.max(1, items.length);
+  D.print = function (previous) {
+    const st = previous?.what ? { ...previous } : { what: 'sheets', range: 'all', from: 1, to: 1, copies: 1 };
+    const items = L.print.pagesForScope(st.what);
+    if (!previous?.what) st.to = Math.max(1, items.length);
     const direct = root.VO && root.VO.reactDirectHost && root.VO.reactDirectHost.root && root.VO.reactDirectHost.root.isConnected;
     if (direct) return new Promise((resolve) => {
-      reactPrint = { pageCount: Math.max(1, items.length), options: { ...st } };
+      retirePrint();
+      reactPrint = { generation: printGeneration, pageCount: Math.max(1, items.length), options: { ...st } };
       reactPrintAction = (options) => {
-        const result = { what: options.what };
+        const result = { what: options.what, range: options.range, copies: Math.max(1, Math.min(99, Math.trunc(Number(options.copies) || 1))) };
         if (options.range === 'pages') { result.from = parseInt(options.from, 10) || 1; result.to = parseInt(options.to, 10) || result.from; }
         return result;
       };
       reactPrintResolve = resolve;
       L.bus.emit('excelx-print-dialog');
     });
-    const from = h('input', { type: 'text', value: '1', style: 'width:40px' }), to = h('input', { type: 'text', value: '1', style: 'width:40px' });
-    to.value = String(Math.max(1, items.length));
+    const from = h('input', { type: 'text', value: String(st.from), style: 'width:40px' }), to = h('input', { type: 'text', value: String(st.to), style: 'width:40px' });
+    const copies = ui.spin({ value: st.copies, min: 1, max: 99, step: 1, dec: 0 });
+    const printOptions = () => {
+      const options = { what: st.what, range: st.range, copies: copies.get() };
+      if (st.range === 'pages') { options.from = parseInt(from.value, 10) || 1; options.to = parseInt(to.value, 10) || options.from; }
+      return options;
+    };
     return new Promise((res) => {
       ui.dialog({ title: 'Print', width: 440, body: h('div', { class: 'col' },
         ui.group('Printer', ui.field('&Name:', ui.select([['pdf', 'Excelx PDF Writer']], 'pdf')), h('div', { class: 'hint', text: 'Excelx prints by creating a PDF that you can open and print on any printer.' })),
         h('div', { class: 'row', style: 'gap:10px;align-items:stretch' },
           ui.group('Print range', ui.radio('pr-r', '&All', true, () => { st.range = 'all'; }), h('div', { class: 'row', style: 'gap:6px' }, ui.radio('pr-r', 'Pa&ge(s)', false, () => { st.range = 'pages'; }), h('span', { text: 'From:' }), from, h('span', { text: 'To:' }), to)),
           ui.group('Print what', ui.radio('pr-w', 'Selectio&n', false, () => { st.what = 'selection'; }), ui.radio('pr-w', 'Active s&heet(s)', true, () => { st.what = 'sheets'; }), ui.radio('pr-w', '&Entire workbook', false, () => { st.what = 'workbook'; }))),
-        ui.field('Number of &copies:', ui.spin({ value: 1, min: 1, max: 99, step: 1, dec: 0 }))),
-      buttons: [{ label: 'Pre&view', onClick: () => { onMountTimeout(() => L.print.preview()); } }, { label: 'OK', primary: true, onClick: () => { const o = { what: st.what }; if (st.range === 'pages') { o.from = parseInt(from.value, 10) || 1; o.to = parseInt(to.value, 10) || o.from; } L.print.exportPDF(o); } }, { label: 'Cancel' }] }).done.then(res);
+        ui.field('Number of &copies:', copies)),
+      buttons: [{ label: 'Pre&view', onClick: () => { onMountTimeout(() => L.print.preview({ printOptions: { ...st, ...printOptions() } })); } }, { label: 'OK', primary: true, onClick: () => L.print.exportPDF(printOptions()) }, { label: 'Cancel' }] }).done.then(res);
     });
   };
 

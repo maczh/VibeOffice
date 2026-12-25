@@ -77,6 +77,7 @@ export { createIndexedDbDraftStore, openLocalDocument, saveLocalDocument } from 
 export { DraftRecoveryPane } from './draft-recovery.js';
 export type { DraftRecoveryUpdate } from './draft-recovery.js';
 export { resolveUnsavedChanges } from './local-files.js';
+export { collatePrintPages } from './print-pages.js';
 export type { DraftStore, FilePickerWindow, LocalDocument, LocalDraft, UnsavedChangeActions, UnsavedChoice } from './local-files.js';
 export { createRemoteFileCallbacks, createUrlReadProvider, createWebDavProvider, remoteConflict } from './storage.js';
 export type { RemoteConflictError, RemoteFile, RemoteRevision, RemoteSaveOptions, RemoteStorageProvider, WebDavOptions } from './storage.js';

@@ -139,6 +139,16 @@ searchable topics, the keyboard-shortcut reference and a function reference for 
 
 ### Printing
 
+Preview and PDF rendering support header and footer superscript (`&X`), subscript (`&Y`), single underline (`&U`), double underline (`&E`), strikethrough (`&S`) and direct RGB colors (`&K` followed by six hex digits). Script text uses a reduced size and shifted baseline. Multiline headers grow downward and footers upward from their margin positions. Each line uses the largest font size on that line to set its spacing, with a 12-point minimum for small text and blank lines. Exact spacing may differ from desktop Excel. Theme references such as `&K04+000` use the workbook palette. A signed percentage lightens or darkens the color (`&K05+050`, `&K05-025`). Unknown slots fall back to black, and black-and-white printing overrides both direct and theme colors.
+
+Excelx uses the worksheet’s First page number for `&P` in headers and footers, including zero. Auto uses the page position across the print job. Different first page applies to each worksheet’s first page, and odd/even headers follow the printed number. Printing only part of a range does not restart the numbering.
+
+The React print renderer and preview margin guides preserve explicit zero-inch header and footer offsets. An omitted offset defaults to half an inch.
+
+Opening Print again replaces the previous request. Only one preview can be open at a time. Switching workbooks dismisses pending Print options and closes or cancels the preview, even if you switch back immediately. Closed previews no longer intercept navigation keys. In Page Setup, arrow keys operate the focused controls. Escape cancels Page Setup and returns to the preview; a second Escape closes the preview. Changing Print what recalculates the page limits. The default To value follows the last printable page; a manually entered end page stays fixed while it remains in range. Preview closes the modal Print dialog before showing the page toolbar. It uses the same selection, selected sheets or visible workbook sheets as PDF export. Choosing Print from the preview reopens the dialog with the previous scope, range and copy settings. Number of copies (1–99) repeats the selected pages in the generated PDF as complete sets: printing two copies of pages 1 and 2 produces 1, 2, 1, 2. Leave the printer’s own copy count at one to avoid duplicating those sets again.
+
+The React editor captures the source workbook name, title and author when PDF export starts. Renaming the workbook during rendering does not change the output filename or the metadata passed to the PDF writer. The completion notice displays the filename literally. A page range extending past the final page prints only the available pages. A reversed range or one entirely outside the printable pages shows an informational message without generating or saving an empty PDF.
+
 Page Setup (orientation, scaling or fit to pages, paper size, margins, centring, headers and footers
 with the `&P`, `&N`, `&D`, `&T`, `&F`, `&A` codes and fonts, print titles, print area, gridlines,
 headings, page order), automatic and manual page breaks (drag them in Page Break Preview), Print

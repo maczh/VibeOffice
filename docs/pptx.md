@@ -1,4 +1,6 @@
-# PPTX — Web Edition
+# PPTX
+
+PDF export honors the Print dialog's hidden-slide and slide-range choices. Hidden slides are omitted unless `Print hidden slides` is enabled, and a selected range is applied before rasterization. — Web Edition
 
 PPTX is a presentation editor modeled on PowerPoint 2003. The [React package](react-packages.md) is built with Vite and TypeScript and mounts the presentation engine directly in the page. It opens and saves real `.pptx` files. In the suite's Paper 2016 look (Themes on the Start Center, or Tools ▸ Options ▸ General ▸ Theme) a ribbon with PowerPoint 2016's tabs (Home, Insert, Design, Transitions, Animations, Slide Show, Review, View and the tool tabs) takes the place of the menus and toolbars.
 
@@ -6,7 +8,7 @@ Open https://vibeoffice.work/pptx/ (to run it locally, see [testing.md](testing.
 
 When a browser does not deliver a clipboard event for a keyboard shortcut, the React editor briefly waits before using its internal clipboard. It skips that fallback if the slide, selection, focused control, editing context or clipboard item has changed, so a delayed Cut cannot delete a newly selected object. Leaving a slide cancels the pending shortcut even if you return and select the same shape again. In Slide Sorter, changing the selected slides with the keyboard or mouse also cancels the fallback, even if you restore the original selection before it runs.
 
-The Page Setup first-slide-number field accepts zero. Thumbnails, Outline, automatic slide-number fields, rendering and same-format preservation retain zero instead of silently converting it to one.
+The Page Setup first-slide-number field accepts zero. The slide rail, Slide Sorter, Notes Page, Outline and automatic slide-number fields retain zero instead of silently converting it to one. New presentations and edits to reopened presentations write `firstSlideNum="0"`; the default value of one can remain implicit.
 
 React renders the master and layout decorations and automatic footer fields behind the editable slide. Hiding master graphics does not hide the footer. Automatic dates and slide numbers render even when the field has no cached text. A master shape and a slide shape can share an ID: selecting or redrawing the slide shape leaves the master artwork intact. Editable slide shapes still use the engine’s synchronous rendering path.
 
