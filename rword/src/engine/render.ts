@@ -153,6 +153,7 @@ export function renderBlock(b: Block, doc: Doc): string {
     'break-inside:avoid', 'page-break-inside:avoid',
     t.align === 'center' ? 'margin-left:auto;margin-right:auto' : t.align === 'right' ? 'margin-left:auto' : '',
   ].filter(Boolean).join(';')
+  const gap = (count: number) => count ? `<td class="gb" contenteditable="false" aria-hidden="true" colspan="${count}"></td>` : ''
   const rows = tableGrid(t).map((row, ri) => {
     const cells = row.map(({ cell: c, rowSpan, start }, ci) => {
       if (!rowSpan) return ''
@@ -171,7 +172,9 @@ export function renderBlock(b: Block, doc: Doc): string {
     }).join('')
     const height = t.rowHeights?.[ri]
     const size = height && height.rule !== 'auto' ? ` style="height:${height.px}px"` : ''
-    return `<tr${size}>${cells}</tr>`
+    const before = t.rowGridBefore?.[ri] || 0
+    const after = t.rowGridAfter?.[ri] || 0
+    return `<tr${size}>${gap(before)}${cells}${gap(after)}</tr>`
   }).join('')
   return `<table class="tbl" data-id="${t.id}" style="${tableStyle}"><colgroup>${cols}</colgroup>${rows}</table>`
 }
@@ -379,8 +382,9 @@ export function syncBlock(el: HTMLElement, doc: Doc, prev?: Block): Block {
     const prevParas = new Map<string, Para>()
     for (const row of prevT?.rows || []) for (const cell of row) for (const para of cell.paras) prevParas.set(para.id, para)
     const widths: number[] = Array.from(el.querySelectorAll('col')).map((c) => parseFloat((c as HTMLElement).style.width) || 100)
-    const rows: Cell[][] = Array.from(el.querySelectorAll(':scope > tbody > tr, :scope > tr')).map((tr) =>
-      Array.from((tr as HTMLElement).querySelectorAll(':scope > td, :scope > th')).map((td) => {
+    const trs = Array.from(el.querySelectorAll(':scope > tbody > tr, :scope > tr'))
+    const rows: Cell[][] = trs.map((tr) =>
+      Array.from((tr as HTMLElement).querySelectorAll(':scope > td:not(.gb), :scope > th')).map((td) => {
         const cellEl = td as HTMLElement
         const paras: Para[] = Array.from(cellEl.querySelectorAll(':scope > .p')).map((p) => {
           const element = p as HTMLElement
@@ -414,9 +418,13 @@ export function syncBlock(el: HTMLElement, doc: Doc, prev?: Block): Block {
         }
         return cell
       }))
+    const rowGridBefore = trs.map(tr => tr.querySelector<HTMLTableCellElement>(':scope > td.gb:first-child')?.colSpan ?? 0)
+    const rowGridAfter = trs.map(tr => tr.querySelector<HTMLTableCellElement>(':scope > td.gb:last-child')?.colSpan ?? 0)
     const t: Table = {
       kind: 'tbl', id: id || uid('t'), rows,
       widths: widths.length ? widths : (prevT?.widths || [100]),
+      ...(rowGridBefore.some(Boolean) ? { rowGridBefore } : {}),
+      ...(rowGridAfter.some(Boolean) ? { rowGridAfter } : {}),
       ...(prevT?.align ? { align: prevT.align } : {}),
       ...(prevT?.autoFit ? { autoFit: prevT.autoFit } : {}),
       ...(prevT?.headerRows ? { headerRows: prevT.headerRows } : {}),

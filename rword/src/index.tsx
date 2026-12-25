@@ -3,7 +3,7 @@ import { ErrorBoundary, FileSession, downloadBlob, fetchOnline, saveOnline, useD
 import type { Package } from '@voffice/react-shared'
 import {
   createTable, docText, emptyPara, htmlToText, imageRun, insertTable, newDoc, readMarkdown, renderBlock, resolveMarkers,
-  textToHtml, writeMarkdown, wordCount, type Doc,
+  textToHtml, writeMarkdown, wordCount, tableGrid, type Doc,
 } from './engine'
 import { syncEditorBlocks } from './engine/render'
 import { mergeTableRange, mergeRowCells, resizeTableColumn, resizeTableRow, splitCellAcross, splitCellDown, splitTableCells } from './services/tables'
@@ -75,6 +75,15 @@ const COMMAND_LABELS: Record<string, string> = {
 export type ActionFn = (arg?: string) => void
 
 /* Commands whose Quire implementation asks for a value before touching the document. */
+function cellAtBoundary(node: Node, offset: number, last: boolean) {
+  const el = node instanceof Element ? node : node.parentElement
+  if (!el?.matches('tr,tbody,table')) return el?.closest<HTMLTableCellElement>('td[data-cell]')
+  const child = el.childNodes[offset - Number(last)]
+  if (child instanceof HTMLTableCellElement && child.hasAttribute('data-cell')) return child
+  const cells = (child instanceof Element ? child : el).querySelectorAll<HTMLTableCellElement>('td[data-cell]')
+  return cells[last ? cells.length - 1 : 0]
+}
+
 const COMMAND_DIALOGS: Record<string, Dialog> = {
   changeCase: 'changeCase', insertCells: 'insertCells', deleteCells: 'deleteCells', insertSymbol: 'insertSymbol',
   hyperlink: 'hyperlink', bookmark: 'bookmark', insertField: 'field',
@@ -146,6 +155,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   }>()
   const splitCaret = useRef<string | undefined>(undefined)
   const tableSelection = useRef<TableRange | undefined>(undefined)
+  const cellTarget = useRef<{ loc: NonNullable<CommandEnv['loc']>; range: TableRange; selection: Range } | undefined>(undefined)
   const [cellCount, setCellCount] = useState('1')
   const [cellMode, setCellMode] = useState('down')
   const [tableRows, setTableRows] = useState(3)
@@ -203,7 +213,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   }, [])
   const tableResizeHit = (event: PointerEvent<HTMLDivElement>) => {
     if (tableTool || !canEdit || busy) return undefined
-    const cell = (event.target as Element).closest<HTMLTableCellElement>('td')
+    const cell = (event.target as Element).closest<HTMLTableCellElement>('td[data-cell]')
     const tableEl = cell?.closest<HTMLTableElement>('table.tbl')
     if (!cell || !tableEl) return undefined
     const rect = cell.getBoundingClientRect()
@@ -467,7 +477,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   const eraseTableCell = useCallback((event: { target: EventTarget | null; clientX: number; clientY: number }) => {
     if (tableTool !== 'erase') return false
     const target = event.target instanceof Element ? event.target : null
-    const cell = target?.closest<HTMLTableCellElement>('td')
+    const cell = target?.closest<HTMLTableCellElement>('td[data-cell]')
     const tableElement = cell?.closest<HTMLTableElement>('table')
     if (!cell || !tableElement) return false
     const rect = cell.getBoundingClientRect()
@@ -680,6 +690,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
   useEffect(() => {
     const surfaces = surfaceRefs.current.filter(Boolean)
     if (!surfaces.length) return
+    tableSelection.current = undefined
     const groups = pageGroups.length ? pageGroups : [docRef.current.blocks.map((_, index) => index)]
     surfaces.forEach((surface, pageIndex) => {
       surface.innerHTML = (groups[pageIndex] || []).map((index) => renderBlock(docRef.current.blocks[index], docRef.current)).join('')
@@ -693,6 +704,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
       para?.closest<HTMLElement>('.pg-col')?.focus()
       if (para) window.getSelection()?.collapse(para, 0)
       splitCaret.current = undefined
+      caret.current = null
     }
     if (caret.current) {
       try {
@@ -750,6 +762,31 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     }
   }, [])
 
+  const clearTableSelection = useCallback(() => {
+    tableSelection.current = undefined
+    for (const surface of surfaceRefs.current) {
+      surface?.querySelectorAll('td.csel').forEach(cell => cell.classList.remove('csel'))
+    }
+  }, [])
+
+  const captureTableRange = useCallback(() => {
+    clearTableSelection()
+    const selection = window.getSelection()
+    if (!selection?.rangeCount || selection.isCollapsed) return
+    const range = selection.getRangeAt(0)
+    const first = cellAtBoundary(range.startContainer, range.startOffset, false)
+    const last = cellAtBoundary(range.endContainer, range.endOffset, true)
+    const tableEl = first?.closest('table')
+    if (!first || !last || first === last || !tableEl || last.closest('table') !== tableEl) return
+    const table = docRef.current.blocks.find(block => block.id === tableEl.dataset.id)
+    if (table?.kind !== 'tbl') return
+    const start = Number(first.dataset.grid), end = Number(last.dataset.grid)
+    tableSelection.current = {
+      table, r0: first.closest('tr')!.rowIndex, r1: last.closest('tr')!.rowIndex,
+      c0: Math.min(start, end), c1: Math.max(start + first.colSpan, end + last.colSpan) - 1,
+    }
+  }, [clearTableSelection])
+
   const activeLocation = useCallback(() => {
     const sel = window.getSelection()
     let node: Node | null = sel?.anchorNode ?? null
@@ -767,30 +804,32 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     if (id === 'hfClose') { setHfEdit(null); setToolbars(current => ({ ...current, headerFooter: false })) }
     if (id === 'hfSwitch') setHfEdit(current => current === 'header' ? 'footer' : 'header')
     if (arg === undefined && COMMAND_DIALOGS[id]) {
-      if (id === 'insertCells') { setCellMode('down'); setCellCount('1') }
-      if (id === 'deleteCells') setCellMode('left')
+      if (id === 'insertCells' || id === 'deleteCells') {
+        const loc = activeLocation(), selection = window.getSelection()
+        if (!loc.table || !selection?.rangeCount) return true
+        const { table, row, col } = loc.table
+        const entry = tableGrid(table)[row][col]
+        const range = tableSelection.current?.table === table ? tableSelection.current : {
+          table, r0: row, r1: row + entry.rowSpan - 1, c0: entry.start, c1: entry.start + entry.span - 1,
+        }
+        cellTarget.current = { loc, range, selection: selection.getRangeAt(0).cloneRange() }
+        setCellMode(id === 'insertCells' ? 'down' : 'left')
+        setCellCount('1')
+      }
       setCommandArg('')
       setPendingCommand(id)
       setDialog(COMMAND_DIALOGS[id]!)
       return true
     }
-    const env: CommandEnv = { doc: docRef.current, loc: activeLocation(), selection: selectionText(), range: tableSelection.current, selectedImageKey, headerFooterMode: hfEdit || undefined, arg }
-    if (!['deleteRows', 'deleteCols', 'deleteCells', 'insertCells', 'rowAbove', 'rowBelow', 'colLeft', 'colRight'].includes(id)) tableSelection.current = undefined
+    const target = id === 'insertCells' || id === 'deleteCells' ? cellTarget.current : undefined
+    const env: CommandEnv = { doc: docRef.current, loc: target?.loc ?? activeLocation(), selection: selectionText(), range: target ? target.range : tableSelection.current, selectedImageKey, headerFooterMode: hfEdit || undefined, arg }
+    clearTableSelection()
     if ((id === 'mergeCells' || id === 'splitCells') && arg === undefined) {
       const selection = window.getSelection()
       if (!selection?.rangeCount || (selection.isCollapsed && id === 'mergeCells')) return true
       const range = selection.getRangeAt(0)
       const endpoint = (node: Node, offset: number, last: boolean) => {
-        const el = node instanceof Element ? node : node.parentElement
-        let cell = el?.closest('td')
-        if (el?.matches('tr,tbody,table')) {
-          const child = el.childNodes[offset - Number(last)]
-          if (child instanceof HTMLTableCellElement) cell = child
-          else {
-            const cells = el.querySelectorAll('td')
-            cell = cells[last ? cells.length - 1 : 0]
-          }
-        }
+        const cell = cellAtBoundary(node, offset, last)
         return locate(docRef.current, cell?.querySelector<HTMLElement>('.p')?.dataset.id)
       }
       const start = endpoint(range.startContainer, range.startOffset, false)
@@ -816,9 +855,9 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     if (locateTarget) splitCaret.current = locateTarget
     commit({ label: plainAmp(t(COMMAND_LABELS[id] || labelFor(id))) })
     if (locateTarget) surfaceRef.current?.querySelector<HTMLElement>(`[data-id="${locateTarget}"]`)?.scrollIntoView({ block: 'center' })
-    if (result) flash(t(result))
+    if (result && !locateTarget) flash(t(result))
     return true
-  }, [activeLocation, selectionText, selectedImageKey, hfEdit, commit, flash])
+  }, [clearTableSelection, activeLocation, selectionText, selectedImageKey, hfEdit, commit, flash])
 
   const cancelSplit = () => {
     setDialog(null)
@@ -857,60 +896,65 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
     runCommand(id, value || undefined)
   }, [pendingCommand, commandArg, runCommand])
 
-  const acceptCellDialog = useCallback(() => {
-    const id = dialog === 'insertCells' ? 'insertCells' : 'deleteCells'
-    setDialog(null)
-    runCommand(id, id === 'insertCells' ? `${cellMode}:${cellCount}` : cellMode)
-  }, [dialog, cellMode, cellCount, runCommand])
+  const chooseInsertMode = (mode: string) => {
+    const range = cellTarget.current?.range
+    setCellMode(mode)
+    setCellCount(String(range && mode === 'row' ? range.r1 - range.r0 + 1 : range && mode === 'col' ? range.c1 - range.c0 + 1 : 1))
+  }
 
-  const selectInSurface = useCallback((scope: 'para' | 'cell' | 'row' | 'col' | 'table') => {
-    const surface = surfaceRef.current
-    const id = activeLocation()?.para?.id
-    if (!surface || !id) return
-    const paraEl = surface.querySelector<HTMLElement>(`[data-id="${id}"]`)
-    let target: HTMLElement | null = null
-    if (scope === 'para' || scope === 'cell') target = paraEl
-    else {
-      const cell = paraEl?.closest('td')
-      const tableEl = cell?.closest('table')
-      const block = docRef.current.blocks.find(item => item.kind === 'tbl' && item.id === tableEl?.dataset.id)
-      if (block?.kind === 'tbl' && cell && tableEl) {
-        const row = Number(cell.closest('tr')?.dataset.ri ?? 0)
-        const start = Number(cell.dataset.grid ?? 0)
-        const span = cell.colSpan || 1
-        tableSelection.current = scope === 'row'
-          ? { table: block, r0: row, r1: row, c0: 0, c1: block.widths.length - 1 }
-          : scope === 'col'
-            ? { table: block, r0: 0, r1: block.rows.length - 1, c0: start, c1: start + span - 1 }
-            : scope === 'table'
-              ? { table: block, r0: 0, r1: block.rows.length - 1, c0: 0, c1: block.widths.length - 1 }
-              : undefined
-      }
-      if (scope === 'row') target = cell?.closest('tr') ?? null
-      else if (scope === 'table') target = cell?.closest('table') ?? null
-      else if (scope === 'col') {
-        const table = cell?.closest('table')
-        const index = Number(cell?.dataset.grid)
-        const cells = table ? Array.from(table.rows).flatMap(row => Array.from(row.cells).filter(td => {
-          const start = Number(td.dataset.grid)
-          return start <= index && index < start + td.colSpan
-        })) : []
-        if (cells.length) {
-          const range = document.createRange()
-          range.setStart(cells[0], 0)
-          range.setEndAfter(cells.at(-1)!)
-          const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(range)
-          cells.at(-1)!.scrollIntoView({ block: 'center' })
-          return
-        }
+  const closeCellDialog = (accept: boolean) => {
+    const target = cellTarget.current
+    setDialog(null)
+    if (target?.loc.table && docRef.current.blocks.includes(target.loc.table.table)) {
+      if (accept && canEdit && !busy) {
+        if (dialog === 'insertCells') runCommand('insertCells', `${cellMode}:${cellCount}`)
+        else runCommand('deleteCells', cellMode)
+      } else {
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(target.selection)
       }
     }
-    if (!target) { flash(t('Place the cursor in a table cell first.')); return }
+    cellTarget.current = undefined
+  }
+
+  const selectInSurface = useCallback((scope: 'para' | 'cell' | 'row' | 'col' | 'table') => {
+    const id = activeLocation().para?.id
+    if (!id) return
+    const para = surfaceRefs.current.map(surface => surface?.querySelector<HTMLElement>(`.p[data-id="${CSS.escape(id)}"]`)).find(Boolean)
+    if (!para) return
+    const previous = tableSelection.current
+    clearTableSelection()
     const range = document.createRange()
-    range.selectNodeContents(target)
+    if (scope === 'para') range.selectNodeContents(para)
+    else {
+      const cell = para.closest('td'), el = cell?.closest('table')
+      const table = docRef.current.blocks.find(block => block.id === el?.dataset.id)
+      if (!cell || !el || table?.kind !== 'tbl') { flash(t('Place the cursor in a table cell first.')); return }
+      const row = cell.closest('tr')!.rowIndex, col = Number(cell.dataset.grid)
+      const base = previous?.table === table && scope !== 'cell' ? previous : {
+        r0: row, r1: row + cell.rowSpan - 1, c0: col, c1: col + cell.colSpan - 1,
+      }
+      const { r0, r1, c0, c1 } = {
+        ...base,
+        ...(scope === 'col' || scope === 'table' ? { r0: 0, r1: table.rows.length - 1 } : {}),
+        ...(scope === 'row' || scope === 'table' ? { c0: 0, c1: table.widths.length - 1 } : {}),
+      }
+      const cells = Array.from(el.querySelectorAll<HTMLTableCellElement>('td[data-cell]')).filter(td => {
+        const r = td.closest('tr')!.rowIndex, c = Number(td.dataset.grid)
+        return r <= r1 && r >= r0 && c <= c1 && c + td.colSpan > c0
+      })
+      if (!cells.length) return
+      tableSelection.current = { table, r0, r1, c0, c1 }
+      cells.forEach(td => td.classList.add('csel'))
+      const first = cells[0].querySelector('.p') ?? cells[0]
+      const last = cells.at(-1)!.querySelector('.p:last-child') ?? cells.at(-1)!
+      range.setStart(first, 0)
+      range.setEnd(last, last.childNodes.length)
+    }
     const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(range)
-    target.scrollIntoView({ block: 'center' })
-  }, [activeLocation, flash])
+    para.scrollIntoView({ block: 'nearest' })
+  }, [activeLocation, clearTableSelection, flash])
 
   const browse = useCallback((direction: number) => {
     const surface = surfaceRef.current
@@ -1468,6 +1512,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
                 if (!page) return
                 event.preventDefault()
                 if (tableTool === 'erase') { eraseTableCell(event); return }
+                if (target.closest('td.gb')) return
                 const cell = target.closest('td')
                 const candidates = Array.from(page.querySelectorAll<HTMLElement>('.pg-col > [data-id]'))
                 const anchor = cell?.closest('table') ?? candidates.find(el => el.getBoundingClientRect().bottom >= event.clientY) ?? candidates.at(-1)
@@ -1509,7 +1554,7 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
                       <div className="pg-reg" style={{ width: '100%' }}>
                         <div className="pg-col" style={{ width: '100%', fontSize: '16px' }}
                           ref={(element) => { surfaceRefs.current[pageIndex] = element as HTMLDivElement; if (pageIndex === 0) surfaceRef.current = element }} contentEditable={canEdit} suppressContentEditableWarning
-                          onInput={syncSurface} onPaste={pasteText} onClick={selectImage} onMouseUp={captureCaret} onKeyUp={captureCaret}
+                          onInput={syncSurface} onPaste={pasteText} onClick={selectImage} onMouseUp={() => { captureTableRange(); captureCaret() }} onKeyUp={event => { if (!event.ctrlKey && !event.metaKey && !['Control', 'Meta', 'Shift'].includes(event.key)) captureTableRange(); captureCaret() }}
                           aria-label="Document editor" spellCheck={spellOn} />
                       </div>
                     </div>
@@ -1665,24 +1710,24 @@ export const RWord = forwardRef<OfficeApi, RWordProps>(function RWord(
           </select></div>
         <div className="tp-btns"><button className="btn" onClick={acceptCommandDialog}>{t('OK')}</button><button className="btn" onClick={() => setDialog(null)}>{t('Cancel')}</button></div>
       </QDialog>}
-      {dialog === 'insertCells' && <QDialog title={t('Insert Cells')} onClose={() => setDialog(null)}>
+      {dialog === 'insertCells' && <QDialog title={t('Insert Cells')} onClose={() => closeCellDialog(false)}>
         <div className="col">
-          <label><input type="radio" name="cell-mode" checked={cellMode === 'right'} onChange={() => setCellMode('right')} />{t('Shift cells right')}</label>
-          <label><input type="radio" name="cell-mode" checked={cellMode === 'down'} onChange={() => setCellMode('down')} />{t('Shift cells down')}</label>
-          <label><input type="radio" name="cell-mode" checked={cellMode === 'row'} onChange={() => setCellMode('row')} />{t('Insert entire row')}</label>
-          <label><input type="radio" name="cell-mode" checked={cellMode === 'col'} onChange={() => setCellMode('col')} />{t('Insert entire column')}</label>
+          <label><input type="radio" name="cell-mode" value="right" checked={cellMode === 'right'} onChange={() => chooseInsertMode('right')} />{t('Shift cells right')}</label>
+          <label><input type="radio" name="cell-mode" value="down" checked={cellMode === 'down'} onChange={() => chooseInsertMode('down')} />{t('Shift cells down')}</label>
+          <label><input type="radio" name="cell-mode" value="row" checked={cellMode === 'row'} onChange={() => chooseInsertMode('row')} />{t('Insert entire row')}</label>
+          <label><input type="radio" name="cell-mode" value="col" checked={cellMode === 'col'} onChange={() => chooseInsertMode('col')} />{t('Insert entire column')}</label>
           <div className="row"><label>{t('Number of cells')}</label><input type="number" min="1" max="20" value={cellCount} onChange={(e) => setCellCount(e.target.value)} /></div>
         </div>
-        <div className="tp-btns"><button className="btn" onClick={acceptCellDialog}>{t('OK')}</button><button className="btn" onClick={() => setDialog(null)}>{t('Cancel')}</button></div>
+        <div className="tp-btns"><button className="btn" onClick={() => closeCellDialog(true)}>{t('OK')}</button><button className="btn" onClick={() => closeCellDialog(false)}>{t('Cancel')}</button></div>
       </QDialog>}
-      {dialog === 'deleteCells' && <QDialog title={t('Delete Cells')} onClose={() => setDialog(null)}>
+      {dialog === 'deleteCells' && <QDialog title={t('Delete Cells')} onClose={() => closeCellDialog(false)}>
         <div className="col">
-          <label><input type="radio" name="delete-mode" checked={cellMode === 'left'} onChange={() => setCellMode('left')} />{t('Shift cells left')}</label>
-          <label><input type="radio" name="delete-mode" checked={cellMode === 'up'} onChange={() => setCellMode('up')} />{t('Shift cells up')}</label>
-          <label><input type="radio" name="delete-mode" checked={cellMode === 'row'} onChange={() => setCellMode('row')} />{t('Delete entire row')}</label>
-          <label><input type="radio" name="delete-mode" checked={cellMode === 'col'} onChange={() => setCellMode('col')} />{t('Delete entire column')}</label>
+          <label><input type="radio" name="delete-mode" value="left" checked={cellMode === 'left'} onChange={() => setCellMode('left')} />{t('Shift cells left')}</label>
+          <label><input type="radio" name="delete-mode" value="up" checked={cellMode === 'up'} onChange={() => setCellMode('up')} />{t('Shift cells up')}</label>
+          <label><input type="radio" name="delete-mode" value="row" checked={cellMode === 'row'} onChange={() => setCellMode('row')} />{t('Delete entire row')}</label>
+          <label><input type="radio" name="delete-mode" value="col" checked={cellMode === 'col'} onChange={() => setCellMode('col')} />{t('Delete entire column')}</label>
         </div>
-        <div className="tp-btns"><button className="btn" onClick={acceptCellDialog}>{t('OK')}</button><button className="btn" onClick={() => setDialog(null)}>{t('Cancel')}</button></div>
+        <div className="tp-btns"><button className="btn" onClick={() => closeCellDialog(true)}>{t('OK')}</button><button className="btn" onClick={() => closeCellDialog(false)}>{t('Cancel')}</button></div>
       </QDialog>}
       {dialog === 'insertSymbol' && <QDialog title={t('Symbol')} onClose={() => setDialog(null)}>
         <div className="tp-row">

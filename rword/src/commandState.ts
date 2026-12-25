@@ -90,7 +90,7 @@ export function selectionState(surfaces: HTMLDivElement[], selectedImageKey?: st
   const imgSel = selected?.nodeName === 'IMG' || Boolean(selectedImageKey)
   return {
     id: para?.dataset.id, align, hasSel: inside && !selection?.isCollapsed,
-    inTable: !!el?.closest('td,th'), imgSel, objSel: imgSel, wordartSel: !!el?.closest('[data-wordart]'),
+    inTable: !!el?.closest('td:not(.gb),th'), imgSel, objSel: imgSel, wordartSel: !!el?.closest('[data-wordart]'),
     bold: inside && document.queryCommandState('bold'), italic: inside && document.queryCommandState('italic'),
     underline: inside && document.queryCommandState('underline'),
   }
@@ -209,6 +209,13 @@ export function commandEnabled(id: string, s: CommandState): boolean {
     case 'bulletsDlg':
     case 'insertSymbol':
       return s.canEdit
+    case 'selectRow':
+    case 'selectCol':
+    case 'selectCell':
+    case 'selectTable':
+      return s.inTable
+    case 'headingRows':
+    case 'splitTable':
     case 'insertCells':
     case 'deleteCells':
     case 'rowAbove':

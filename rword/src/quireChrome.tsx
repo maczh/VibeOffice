@@ -167,7 +167,7 @@ function QMenuPopup({ items, x, y, onClose, cls }: { items: QItem[]; x: number; 
   /* the original lets a menu carry a class (a grid or colour panel's menu) */
   const menuCls = cls || items.find((it) => it.cls)?.cls || ''
   return createPortal(<MenuCloseContext.Provider value={onClose}>
-    <div ref={ref} className={`menu${menuCls ? ' ' + menuCls : ''}`} role="menu" style={{ left: x, top: y }} tabIndex={-1} onKeyDown={keys}>
+    <div ref={ref} className={`menu${menuCls ? ' ' + menuCls : ''}`} role="menu" onMouseDown={e => e.stopPropagation()} style={{ left: x, top: y }} tabIndex={-1} onKeyDown={keys}>
       {items.map((it, i) => it.sep
         ? <div className="m-sep" key={`s${i}`} />
         : it.panel !== undefined
@@ -203,7 +203,7 @@ export function QMenuBar({ menus, onSearch }: { menus: QMenu[]; onSearch?: (quer
   return <div className="menurow">
     <div className="menubar" role="menubar">
       {menus.map((m, i) => <div key={m.label} className={`mb-item${open === i ? ' open' : ''}`} role="menuitem" tabIndex={-1}
-        onMouseDown={(e) => { e.stopPropagation(); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPos({ x: r.left, y: r.bottom }); setOpen(open === i ? null : i) }}
+        onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPos({ x: r.left, y: r.bottom }); setOpen(open === i ? null : i) }}
         onMouseEnter={(e) => { if (open !== null && open !== i) { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPos({ x: r.left, y: r.bottom }); setOpen(i) } }}
         dangerouslySetInnerHTML={amp(m.label)} />)}
     </div>

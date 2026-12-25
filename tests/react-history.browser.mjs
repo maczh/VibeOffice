@@ -21,7 +21,7 @@ function savedContent() {
     const table = doc.blocks.find(b => b.kind === 'tbl')
     const cell = table.rows[0][0]
     window.resetDownload()
-    return { rows: table.rows.map(row => row.map(c => [c.vMerge ?? '', c.gridSpan ?? 1, c.paras.map(text).join('')])), grid: table.widths, widths: table.rows.map(row => row.map(c => c.width)), heights: table.rowHeights, span: cell.gridSpan ?? 1, heading: doc.blocks[0].pPr?.style, first: doc.blocks.slice(0, 2).map(text), cell: cell.paras.map(text), fill: cell.fill, neighbor: doc.blocks.find(b => b.kind === 'p' && text(b).startsWith('A word processor'))?.runs }
+    return { headerRows: table.headerRows ?? 0, rows: table.rows.map(row => row.map(c => [c.vMerge ?? '', c.gridSpan ?? 1, c.paras.map(text).join('')])), grid: table.widths, widths: table.rows.map(row => row.map(c => c.width)), heights: table.rowHeights, span: cell.gridSpan ?? 1, heading: doc.blocks[0].pPr?.style, first: doc.blocks.slice(0, 2).map(text), cell: cell.paras.map(text), fill: cell.fill, neighbor: doc.blocks.find(b => b.kind === 'p' && text(b).startsWith('A word processor'))?.runs }
   })()`)
 }
 
@@ -120,8 +120,10 @@ function openTable(t, tool) {
   t.after(() => browser('close'))
   browser('open', 'http://127.0.0.1:5194/')
   browser('wait', '.pg-col td')
-  browser('click', 'button[data-cmd=tb_tables]')
-  browser('click', `#tb-tables button[data-cmd=${tool}]`)
+  if (tool) {
+    browser('click', 'button[data-cmd=tb_tables]')
+    browser('click', `#tb-tables button[data-cmd=${tool}]`)
+  }
   browser('eval', `window.table = () => document.querySelector('.pg-col table');
     window.resetDownload = () => {
       window.download = new Promise(resolve => { URL.createObjectURL = blob => { resolve(blob); return 'blob:captured' } })
@@ -497,10 +499,173 @@ test('Quire Insert and Delete Cells expose classic directions and preserve row o
   assert.deepEqual(result.down.rows.map(row => row[1]), ['2','','5','8'])
   assert.equal(result.row.rows.length, 4)
   assert.equal(result.col.grid, 4)
-  assert.deepEqual(result.left.rows[1], ['4','','6'])
+  assert.deepEqual(result.left.rows[1], ['4','6'])
   assert.deepEqual(result.up.rows.map(row => row[1]), ['2','8',''])
   assert.equal(result.delrow.rows.length, 2)
   assert.equal(result.delcol.grid, 2)
+  assert.equal(browser('errors'), '')
+})
+
+test('Quire edits row grid gaps and vertical merges through two DOCX saves', t => {
+  openTable(t)
+  browser('eval', `(async () => {
+    const {newDoc, writeDocx, readDocx} = await import('/src/engine.ts')
+    const {pkg, part} = await readDocx(new Uint8Array(await (await writeDocx(newDoc())).arrayBuffer()))
+    const grid = [60,70,80,90,100].map(w => '<w:gridCol w:w="'+w*15+'"/>').join('')
+    const cell = (text, props='') => '<w:tc><w:tcPr>'+props+'</w:tcPr><w:p><w:r><w:t>'+text+'</w:t></w:r></w:p></w:tc>'
+    const full = '<w:tr>'+['A','B','C','D','E'].map(s => cell(s)).join('')+'</w:tr>'
+    const partial = (text, vm) => '<w:tr><w:trPr><w:gridBefore w:val="2"/><w:gridAfter w:val="1"/></w:trPr>'+cell(text,'<w:gridSpan w:val="2"/>'+vm)+'</w:tr>'
+    const xml = '<w:tbl><w:tblGrid>'+grid+'</w:tblGrid>'+full+partial('Middle','<w:vMerge w:val="restart"/>')+partial('','<w:vMerge/>')+'</w:tbl>'
+    pkg.setPart(part,pkg.text(part).replace('<w:body>', '<w:body>'+xml))
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([await pkg.save('application/octet-stream')], 'gaps.docx'))
+    const input = document.querySelector('#rword-file')
+    input.files = transfer.files
+    input.dispatchEvent(new Event('change', {bubbles:true}))
+  })()`)
+  browser('wait', '.pg-col td[rowspan="2"]')
+  const position = () => evaluate(`(() => {
+    const cell = table().querySelector('td[rowspan="2"]')
+    const ref = table().rows[0].cells[Number(cell.dataset.grid)]
+    return [Number(cell.dataset.grid), cell.colSpan, Math.abs(cell.getBoundingClientRect().left-ref.getBoundingClientRect().left)<1]
+  })()`)
+  assert.deepEqual(position(), [2,2,true])
+  browser('click', '.pg-col td[rowspan="2"] .p')
+  browser('press', 'End')
+  browser('keyboard', 'type', '!')
+  const check = (before, after, span, width) => {
+    browser('press', 'Control+s')
+    const actual = evaluate(`(async () => {
+      const {readDocx, writeDocx, tableGrid} = await import('/src/engine.ts')
+      const snapshot = async blob => {
+        const {doc,pkg,part} = await readDocx(new Uint8Array(await blob.arrayBuffer()))
+        const table = doc.blocks.find(b => b.kind === 'tbl')
+        const xml = new DOMParser().parseFromString(pkg.text(part),'application/xml')
+        const rows = Array.from(xml.getElementsByTagNameNS('*','tr')).slice(1)
+        const gaps = rows.map(r => ['gridBefore','gridAfter'].map(k => Number(r.getElementsByTagNameNS('*',k)[0]?.getAttribute('w:val') || 0)))
+        const cells = tableGrid(table).slice(1).map(row => row.map(e => [e.start,e.span,e.rowSpan,e.cell.width,e.cell.paras[0].runs.map(r=>r.text).join('')]))
+        return {doc,pkg,part, result:[gaps,cells]}
+      }
+      const first = await snapshot(await window.download)
+      window.resetDownload()
+      const second = await snapshot(await writeDocx(first.doc,{pkg:first.pkg,part:first.part}))
+      return [first.result,second.result]
+    })()`)
+    const expected = [[[before,after],[before,after]], [[[before,span,2,width,'Middle!']],[[before,span,0,width,'']]]]
+    assert.deepEqual(actual, [expected,expected])
+  }
+  check(2,1,2,170)
+  browser('click', '.pg-col tr:first-child td:first-child .p')
+  tableMenu('Insert','colLeft')
+  assert.deepEqual(position(), [3,2,true])
+  check(3,1,2,170)
+  tableMenu('Delete','deleteCols')
+  check(2,1,2,170)
+  browser('click', '.pg-col tr:first-child td:last-child .p')
+  tableMenu('Delete','deleteCols')
+  check(2,0,2,170)
+  browser('press','Control+z')
+  browser('click', '.pg-col tr:first-child td:nth-child(3) .p')
+  tableMenu('Delete','deleteCols')
+  check(2,1,1,90)
+  browser('press','Control+z')
+  browser('click', '.pg-col tr:first-child td:first-child .p')
+  tableMenu('Insert','rowAbove')
+  assert.equal(evaluate(`table().rows.length`),4)
+  assert.deepEqual(position(), [2,2,true])
+  tableMenu('Delete','deleteRows')
+  check(2,1,2,170)
+  assert.equal(browser('errors'), '')
+})
+
+test('Quire splits columns inside row gaps and keeps offsets with the split table', t => {
+  openTable(t)
+  const result = evaluate(`(async () => {
+    const {newDoc,createTable,tableGrid,removeTableColumn,writeDocx,readDocx} = await import('/src/engine.ts')
+    const {splitCellDown} = await import('/src/services/tables.ts')
+    const {documentCommands,locate} = await import('/src/services/documentCommands.ts')
+    const doc = newDoc(), table = createTable(3,5)
+    table.widths = [60,70,80,90,100]
+    table.rowGridBefore = [0,2,2]
+    table.rowGridAfter = [0,1,1]
+    for (const r of [1,2]) {
+      table.rows[r] = [{paras:table.rows[r][0].paras,gridSpan:2,vMerge:r===1?'restart':'continue'}]
+    }
+    doc.blocks.unshift(table)
+    const snapshot = t => [t.rowGridBefore?.slice(),t.rowGridAfter?.slice(),tableGrid(t).map(row => row.map(e => [e.start,e.span,e.rowSpan]))]
+    const split = [splitCellDown(table,0,0,0.5),splitCellDown(table,0,5,0.5)]
+    const expanded = snapshot(table)
+    removeTableColumn(table,6)
+    removeTableColumn(table,0)
+    const restored = snapshot(table)
+    const loc = locate(doc, table.rows[1][0].paras[0].id)
+    documentCommands.splitTable({doc,loc,selection:''})
+    const saved = await readDocx(new Uint8Array(await (await writeDocx(doc)).arrayBuffer()))
+    return [split,expanded,restored,saved.doc.blocks.filter(b=>b.kind==='tbl').map(snapshot)]
+  })()`)
+  const [split,expanded,restored,tables] = result
+  assert.deepEqual(split,[true,true])
+  assert.deepEqual(expanded.slice(0,2),[[0,3,3],[0,2,2]])
+  assert.deepEqual(restored.slice(0,2),[[0,2,2],[0,1,1]])
+  assert.deepEqual(restored[2].slice(1),[[[2,2,2]],[[2,2,0]]])
+  assert.equal(tables[0][2].length,1)
+  assert.deepEqual(tables[1],[[2,2],[1,1],[[[2,2,2]],[[2,2,0]]]])
+  assert.equal(browser('errors'), '')
+})
+
+test('Quire shift cells uses rectangular ranges through merged-cell DOCX round trips', t => {
+  t.after(() => browser('close'))
+  browser('open', 'http://127.0.0.1:5194/')
+  browser('wait', '.pg-col table')
+  const result = evaluate(`(async () => {
+    const {newDoc, createTable, tableGrid} = await import('/src/engine.ts')
+    const {documentCommands, locate} = await import('/src/services/documentCommands.ts')
+    const {mergeTableRange} = await import('/src/services/tables.ts')
+    const {writeDocx, readDocx} = await import('/src/engine.ts')
+    const text = cell => cell.paras.flatMap(p => p.runs).map(r => r.text || '').join('')
+    const make = () => {
+      const doc = newDoc()
+      const table = createTable(4, 4)
+      table.widths = [65, 80, 90, 110]
+      table.rows.forEach((row, r) => row.forEach((cell, c) => cell.paras[0].runs.push({text: String(r * 4 + c + 1)})))
+      mergeTableRange(table, 0, 0, 1, 1)
+      doc.blocks.unshift(table)
+      return {doc, table}
+    }
+    const run = async (command, mode, range, repeats = 1) => {
+      const {doc, table} = make()
+      const loc = locate(doc, table.rows[range.r0][0].paras[0].id)
+      for (let i = 0; i < repeats; i++) documentCommands[command]({doc, loc, range: {table, ...range}, selection: '', arg: mode})
+      const saved = await readDocx(new Uint8Array(await (await writeDocx(doc)).arrayBuffer()))
+      const reopened = saved.doc.blocks.find(block => block.kind === 'tbl')
+      return {
+        rows: reopened.rows.length,
+        grid: reopened.widths.length,
+        widths: reopened.widths,
+        text: reopened.rows.map(row => row.map(text)),
+        spans: tableGrid(reopened).map(row => row.map(entry => [entry.start, entry.span, entry.rowSpan, entry.cell.vMerge || ''])),
+      }
+    }
+    return {
+      right: await run('insertCells', 'right:1', {r0: 0, r1: 1, c0: 0, c1: 1}),
+      twice: await run('insertCells', 'right:1', {r0: 0, r1: 1, c0: 0, c1: 1}, 2),
+      down: await run('insertCells', 'down:1', {r0: 1, r1: 2, c0: 1, c1: 2}),
+      left: await run('deleteCells', 'left', {r0: 0, r1: 1, c0: 0, c1: 1}),
+      up: await run('deleteCells', 'up', {r0: 1, r1: 2, c0: 1, c1: 2}),
+    }
+  })()`)
+  assert.deepEqual(result.twice.widths, [65, 80, 90, 110, 110, 110, 110, 110])
+  assert.deepEqual(result.twice.spans[0][4], [4, 2, 2, 'restart'])
+  assert.deepEqual(result.right.widths, [65, 80, 90, 110, 110, 110])
+  assert.deepEqual(result.right.spans[0].slice(0, 2), [[0, 1, 1, ''], [1, 1, 1, '']])
+  assert.deepEqual(result.left.text[0], ['3', '4'])
+  assert.deepEqual(result.down.text.slice(2).map(row => row[2]), ['', '7', '11', '15'])
+  assert.deepEqual(result.up.text.slice(2).map(row => row[2]), ['', ''])
+  assert.deepEqual(result.right.spans[0].slice(2, 4), [[2, 2, 2, 'restart'], [4, 1, 1, '']])
+  assert.equal(result.down.rows, 6)
+  assert.equal(result.left.rows, 4)
+  assert.equal(result.left.grid, 4)
+  assert.equal(result.up.rows, 4)
   assert.equal(browser('errors'), '')
 })
 
@@ -766,5 +931,138 @@ test('Quire pastes plain text into the model and undo restores the prior content
   assert.equal(evaluate(`document.querySelector('.pg-col .p').textContent`), 'WelPASTEcome to Quire')
   browser('press', 'Control+z')
   assert.equal(evaluate(`document.querySelector('.pg-col .p').textContent`), 'Welcome to Quire')
+  assert.equal(browser('errors'), '')
+})
+
+function tableMenu(group, command) {
+  browser('click', '.menubar .mb-item:nth-child(7)')
+  const index = {Insert: 2, Delete: 3, Select: 4}[group]
+  browser('hover', `.menu > .m-item:nth-child(${index})`)
+  const selector = `.menu [data-cmd=${command}]`
+  assert.equal(evaluate(`!!document.querySelector('${selector}:not([aria-disabled=true])')`), true, command)
+  browser('click', selector)
+  if (command.endsWith('Cells')) assert.equal(evaluate(`document.querySelectorAll('[role=dialog] input[type=radio]').length`), 4, command)
+}
+
+function dragCells(r, c) {
+  const points = evaluate(`(() => {
+    table().scrollIntoView({block:'center'})
+    return [table().rows[0].cells[0], table().rows[${r}].cells[${c}]].map(cell => {
+      const rect = cell.querySelector('.p').getBoundingClientRect()
+      const x = Math.round(rect.left + 8), y = Math.round(rect.top + rect.height / 2)
+      return [x, y, document.elementFromPoint(x,y)?.closest('td') === cell]
+    })
+  })()`)
+  assert.ok(points.every(p => p[2]))
+  browser('mouse','move', ...points[0].slice(0,2).map(String))
+  browser('mouse','down')
+  browser('mouse','move', ...points[1].slice(0,2).map(String))
+  browser('mouse','up')
+  assert.equal(evaluate('getSelection().isCollapsed'), false)
+}
+
+test('Quire Table menu shifts a dragged range, cancels, undoes and redoes', t => {
+  openTable(t)
+  dragCells(0, 1)
+  const selected = evaluate('getSelection().toString()')
+  tableMenu('Insert', 'insertCells')
+  browser('click', '[role=dialog] .tp-btns button:last-child')
+  assert.equal(evaluate('getSelection().toString()'), selected)
+  tableMenu('Insert', 'insertCells')
+  browser('click', '[role=dialog] input[value=right]')
+  browser('click', '[role=dialog] .tp-btns button:first-child')
+  const row = () => savedContent().rows[0].map(cell => cell[2])
+  const original = ['Feature', 'Menu', 'Shortcut']
+  assert.deepEqual(row(), ['', '', ...original])
+  browser('press', 'Control+z')
+  assert.deepEqual(row(), original)
+  browser('press', 'Control+y')
+  assert.deepEqual(row(), ['', '', ...original])
+  dragCells(0, 1)
+  tableMenu('Delete', 'deleteCells')
+  browser('click', '[role=dialog] .tp-btns button:first-child')
+  assert.deepEqual(row(), original)
+  browser('click', '.pg-col tr:first-child td:first-child .p')
+  tableMenu('Insert', 'colRight')
+  assert.deepEqual(row(), ['Feature', '', 'Menu', 'Shortcut'])
+  tableMenu('Delete', 'deleteCols')
+  assert.deepEqual(row(), original)
+  assert.equal(browser('errors'), '')
+})
+
+test('Quire repeats selected heading rows through insertion, deletion and undo', t => {
+  openTable(t)
+  const toggle = () => {
+    browser('click', '.menubar .mb-item:nth-child(7)')
+    browser('click', '.menu [data-cmd=headingRows]')
+  }
+  dragCells(1, 1)
+  toggle()
+  assert.equal(savedContent().headerRows, 2)
+  browser('click', '.pg-col tr:nth-child(2) td:first-child .p')
+  tableMenu('Insert', 'rowAbove')
+  assert.equal(savedContent().headerRows, 3)
+  tableMenu('Delete', 'deleteRows')
+  assert.equal(savedContent().headerRows, 2)
+  toggle()
+  assert.equal(savedContent().headerRows, 0)
+  browser('press','Control+z')
+  assert.equal(savedContent().headerRows, 2)
+  assert.equal(browser('errors'), '')
+})
+
+test('Quire Table menu preserves multiple rows and columns and deletes the whole table', t => {
+  openTable(t)
+  const original = savedContent()
+  dragCells(1, 1)
+  tableMenu('Select', 'selectRow')
+  assert.equal(evaluate(`table().querySelectorAll('td.csel').length`), 6)
+  tableMenu('Insert', 'rowBelow')
+  const added = savedContent().rows
+  assert.equal(added.length, original.rows.length + 2)
+  assert.deepEqual(added.slice(2,4).flat().map(c => c[2]), Array(6).fill(''))
+  browser('press', 'Control+z')
+  dragCells(0, 1)
+  tableMenu('Select', 'selectCol')
+  assert.deepEqual(evaluate(`Array.from(table().rows, r => Array.from(r.querySelectorAll('td.csel'), c => c.cellIndex))`), original.rows.map(() => [0,1]))
+  tableMenu('Insert', 'insertCells')
+  browser('click', '[role=dialog] input[value=col]')
+  assert.equal(evaluate(`document.querySelector('[role=dialog] input[type=number]').valueAsNumber`), 2)
+  browser('press', 'Escape')
+  assert.equal(evaluate(`!!document.querySelector('[role=dialog]')`), false)
+  tableMenu('Delete', 'deleteCols')
+  assert.deepEqual(savedContent().rows, original.rows.map(row => row.slice(2)))
+  browser('click', '.pg-col tr:first-child td:first-child .p')
+  tableMenu('Select', 'selectTable')
+  tableMenu('Delete', 'deleteRows')
+  assert.equal(evaluate('!!table()'), false)
+  browser('press', 'Control+z')
+  assert.equal(savedContent().grid.length, 1)
+  assert.equal(browser('errors'), '')
+})
+
+test('Quire Table menu edits one physical column and row crossing a 2x2 merge', t => {
+  openTable(t, 'eraser')
+  stroke(0, 'right')
+  stroke(1, 'right')
+  stroke(0, 'bottom')
+  browser('press', 'Escape')
+  const original = savedContent()
+  browser('click', '.pg-col tr:nth-child(3) td:nth-child(2) .p')
+  tableMenu('Select', 'selectCol')
+  tableMenu('Insert', 'colLeft')
+  assert.equal(savedContent().span, 3)
+  browser('press', 'Control+z')
+  browser('click', '.pg-col tr:nth-child(3) td:nth-child(2) .p')
+  tableMenu('Select', 'selectCol')
+  tableMenu('Delete', 'deleteCols')
+  assert.deepEqual(savedContent().rows[0][0], ['restart', 1, original.rows[0][0][2]])
+  browser('press', 'Control+z')
+  browser('click', '.pg-col tr:first-child td:last-child .p')
+  tableMenu('Select', 'selectRow')
+  tableMenu('Delete', 'deleteCells')
+  browser('click', '[role=dialog] input[value=row]')
+  browser('click', '[role=dialog] .tp-btns button:first-child')
+  assert.deepEqual(savedContent().rows[0][0], ['', 2, original.rows[0][0][2]])
   assert.equal(browser('errors'), '')
 })

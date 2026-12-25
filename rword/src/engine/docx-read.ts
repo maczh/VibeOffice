@@ -197,7 +197,19 @@ function readTable(el: El, pkg: Package, part: string): Table {
   const grid = kid(el, 'tblGrid')
   const widths = grid ? kids(grid, 'gridCol').map((c) => +(attr(c, 'w') || 1000) / TWIP_PER_PX) : []
   const rows: Cell[][] = []
+  let headerRows = 0
+  const rowGridBefore: number[] = []
+  const rowGridAfter: number[] = []
+  const gap = (props: El | undefined, name: string) => {
+    const count = Number(attr(props && kid(props, name), 'val'))
+    return Number.isSafeInteger(count) && count > 0 ? count : 0
+  }
   for (const tr of kids(el, 'tr')) {
+    const trPr = kid(tr, 'trPr')
+    const header = trPr && kid(trPr, 'tblHeader')
+    if (rows.length === headerRows && header && on(attr(header, 'val') ?? '1')) headerRows++
+    rowGridBefore.push(gap(trPr, 'gridBefore'))
+    rowGridAfter.push(gap(trPr, 'gridAfter'))
     const row: Cell[] = []
     for (const tc of kids(tr, 'tc')) {
       const tcPr = kid(tc, 'tcPr')
@@ -238,6 +250,9 @@ function readTable(el: El, pkg: Package, part: string): Table {
     rows.push(row)
   }
   const table: Table = { kind: 'tbl', id: uid('t'), rows, widths }
+  if (headerRows) table.headerRows = headerRows
+  if (rowGridBefore.some(Boolean)) table.rowGridBefore = rowGridBefore
+  if (rowGridAfter.some(Boolean)) table.rowGridAfter = rowGridAfter
   const heights: NonNullable<Table['rowHeights']> = kids(el, 'tr').map(tr => {
     const props = kid(tr, 'trPr')
     const height = props && kid(props, 'trHeight')
@@ -254,9 +269,6 @@ function readTable(el: El, pkg: Package, part: string): Table {
     const layout = kid(tblPr, 'tblLayout')
     if (layout && attr(layout, 'type') === 'autofit') table.autoFit = 'content'
     if (layout && attr(layout, 'type') === 'fixed') table.autoFit = 'fixed'
-    const firstRow = kids(el, 'tr')[0]
-    const firstTrPr = firstRow ? kid(firstRow, 'trPr') : undefined
-    if (firstTrPr && kid(firstTrPr, 'tblHeader')) table.headerRows = 1
   }
   return table
 }

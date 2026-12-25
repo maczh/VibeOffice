@@ -135,6 +135,8 @@ export interface Table {
   kind: 'tbl'
   id: string
   rows: Cell[][]
+  rowGridBefore?: number[]
+  rowGridAfter?: number[]
   rowHeights?: ({ px: number; rule: 'atLeast' | 'exact' | 'auto' } | null)[]
   /** column widths in px */
   widths: number[]
@@ -147,9 +149,9 @@ export interface Table {
 export function tableGrid(table: Table) {
   type Entry = { cell: Cell; start: number; span: number; rowSpan: number }
   let active = new Map<number, Entry>()
-  return table.rows.map(row => {
+  return table.rows.map((row, ri) => {
     const next = new Map<number, Entry>()
-    let start = 0
+    let start = table.rowGridBefore?.[ri] ?? 0
     const entries = row.map(cell => {
       const span = cell.gridSpan || 1
       const entry = { cell, start, span, rowSpan: 1 }

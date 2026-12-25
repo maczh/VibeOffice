@@ -156,7 +156,8 @@ async function tableXml(ctx: WriteCtx, t: Table): Promise<string> {
   for (let ri = 0; ri < t.rows.length; ri++) {
     const row = t.rows[ri]
     const cells: string[] = []
-    let gridIndex = 0
+    const before = t.rowGridBefore?.[ri] || 0
+    let gridIndex = before
     for (const c of row) {
       const span = c.gridSpan || 1
       const computedWidth = t.widths.slice(gridIndex, gridIndex + span).reduce((sum, width) => sum + width, 0)
@@ -184,9 +185,11 @@ async function tableXml(ctx: WriteCtx, t: Table): Promise<string> {
       cells.push(`<w:tc><w:tcPr>${tcPr}</w:tcPr>${paras.join('')}</w:tc>`)
     }
     const height = t.rowHeights?.[ri]
+    const after = t.rowGridAfter?.[ri] || 0
+    const gaps = `${before ? `<w:gridBefore w:val="${before}"/>` : ''}${after ? `<w:gridAfter w:val="${after}"/>` : ''}`
     const size = height ? `<w:trHeight w:val="${tw(height.px)}" w:hRule="${height.rule}"/>` : ''
-    const header = ri === 0 && t.headerRows ? '<w:tblHeader/>' : ''
-    const trPr = size || header ? `<w:trPr>${size}${header}</w:trPr>` : ''
+    const header = ri < (t.headerRows ?? 0) ? '<w:tblHeader/>' : ''
+    const trPr = size || header || gaps ? `<w:trPr>${gaps}${size}${header}</w:trPr>` : ''
     rows.push(`<w:tr>${trPr}${cells.join('')}</w:tr>`)
   }
   return `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/>${borders}${jc}${layout}</w:tblPr><w:tblGrid>${grid}</w:tblGrid>${rows.join('')}</w:tbl>`

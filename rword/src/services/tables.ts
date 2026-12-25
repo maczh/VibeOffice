@@ -119,7 +119,7 @@ export function splitCellAcross(table: Table, row: number, col: number, count = 
         return { ...cell, paras: [emptyPara()], vMerge: cell === target.cell ? undefined : 'continue' as const }
       })
       table.rows.splice(row + i, 0, added)
-      table.rowHeights?.splice(row + i, 0, height ? { ...height } : null)
+      insertRowProperties(table, row + i, 1, row)
       covered.splice(i, 0, added[col])
     }
   }
@@ -171,8 +171,12 @@ export function splitCellDown(table: Table, row: number, col: number, fraction: 
   const remainingTwips = leftTwips - boundaryTwips
   if (remainingTwips > 0) {
     const crossing = grid.map(entries => entries.find(e => e.start <= cut && cut < e.start + e.span))
-    if (crossing.some(e => !e || e.cell.raw)) return false
-    for (const entry of crossing) if (entry) entry.cell.gridSpan = entry.span + 1
+    if (crossing.some((e, r) => e ? e.cell.raw : cut >= (table.rowGridBefore?.[r] ?? 0) && cut < widths.length - (table.rowGridAfter?.[r] ?? 0))) return false
+    crossing.forEach((entry, r) => {
+      if (entry) entry.cell.gridSpan = entry.span + 1
+      else if (table.rowGridBefore && cut < table.rowGridBefore[r]) table.rowGridBefore[r]++
+      else if (table.rowGridAfter) table.rowGridAfter[r]++
+    })
     const columnTwips = Math.round(widths[cut] * 15)
     widths.splice(cut, 1, remainingTwips / 15, (columnTwips - remainingTwips) / 15)
     cut++
@@ -241,8 +245,37 @@ export function splitTableCells(source: Table, row: number, col: number, options
 }
 
 export function tableCell(table: Table, row: number, column: number) { return table.rows[row]?.[column] }
-export function addTableRow(table: Table): Table { const columns = table.widths.length || table.rows[0]?.length || 1; table.rows.push(Array.from({ length: columns }, () => ({ paras: [emptyPara()] }))); return table }
-export function addTableColumn(table: Table): Table { table.widths.push(96); for (const row of table.rows) row.push({ paras: [emptyPara()] }); return table }
+export function insertRowProperties(table: Table, index: number, count: number, ref?: number) {
+  const height = ref == null ? null : table.rowHeights?.[ref]
+  table.rowHeights?.splice(index, 0, ...Array.from({ length: count }, () => height ? { ...height } : null))
+  for (const gaps of [table.rowGridBefore, table.rowGridAfter]) {
+    if (gaps) gaps.splice(index, 0, ...Array(count).fill(ref == null ? 0 : gaps[ref] ?? 0))
+  }
+  if (table.headerRows && index < table.headerRows) table.headerRows += count
+}
+
+function dropTableRow(table: Table, row: number) {
+  table.rows.splice(row, 1)
+  table.rowHeights?.splice(row, 1)
+  table.rowGridBefore?.splice(row, 1)
+  table.rowGridAfter?.splice(row, 1)
+  if (table.headerRows && row < table.headerRows) table.headerRows--
+}
+
+export function addTableRow(table: Table): Table {
+  const columns = table.widths.length || table.rows[0]?.length || 1
+  insertRowProperties(table, table.rows.length, 1)
+  table.rows.push(Array.from({ length: columns }, () => ({ paras: [emptyPara()] })))
+  return table
+}
+export function addTableColumn(table: Table): Table {
+  table.widths.push(96)
+  table.rows.forEach((row, ri) => {
+    if (table.rowGridAfter?.[ri]) table.rowGridAfter[ri]++
+    else row.push({ paras: [emptyPara()] })
+  })
+  return table
+}
 export function removeTableRow(table: Table, row: number): Table {
   if (table.rows.length <= 1 || !table.rows[row]) return table
   const grid = tableGrid(table)
@@ -256,9 +289,66 @@ export function removeTableRow(table: Table, row: number): Table {
   for (const entry of grid[row - 1] ?? []) {
     if (entry.rowSpan === 2) delete entry.cell.vMerge
   }
-  table.rows.splice(row, 1)
-  table.rowHeights?.splice(row, 1)
+  dropTableRow(table, row)
   return table
 }
-export function removeTableColumn(table: Table, column: number): Table { if (table.widths.length > 1) { table.widths.splice(column, 1); for (const row of table.rows) row.splice(column, 1) } return table }
+export function cleanMerges(table: Table) {
+  let grid = tableGrid(table)
+  for (let row = 0; row < grid.length; row++) {
+    for (const entry of grid[row]) {
+      if (entry.cell.vMerge !== 'continue') continue
+      const above = row > 0 && grid[row - 1].find(
+        candidate => candidate.start === entry.start && candidate.span === entry.span,
+      )
+      if (!above || above.cell.vMerge === undefined)
+        entry.cell.vMerge = 'restart'
+    }
+  }
+  grid = tableGrid(table)
+  for (let row = 0; row < grid.length; row++) {
+    for (const entry of grid[row]) {
+      if (entry.cell.vMerge !== 'restart') continue
+      const below = grid[row + 1]?.find(
+        candidate => candidate.start === entry.start && candidate.span === entry.span,
+      )
+      if (!below || below.cell.vMerge !== 'continue')
+        delete entry.cell.vMerge
+    }
+  }
+}
+
+export function removeGridColumns(table: Table, first: number, last: number, grid = tableGrid(table)) {
+  const end = last + 1
+  grid.forEach((entries, ri) => {
+    if (table.rowGridBefore) {
+      const before = table.rowGridBefore[ri]
+      table.rowGridBefore[ri] -= Math.max(0, Math.min(before, end) - first)
+    }
+    if (table.rowGridAfter) {
+      const start = table.widths.length - table.rowGridAfter[ri]
+      table.rowGridAfter[ri] -= Math.max(0, end - Math.max(first, start))
+    }
+    table.rows[ri] = entries.flatMap(({ cell, start, span }) => {
+      const overlap = Math.min(start + span, end) - Math.max(start, first)
+      if (overlap <= 0) return [cell]
+      if (overlap === span) return []
+      cell.gridSpan = span - overlap > 1 ? span - overlap : undefined
+      return [cell]
+    })
+  })
+  for (let r = table.rows.length - 1; r >= 0; r--) {
+    if (table.rows[r].length) continue
+    dropTableRow(table, r)
+  }
+  table.widths.splice(first, last - first + 1)
+  cleanMerges(table)
+  updateCellWidths(table)
+}
+
+export function removeTableColumn(table: Table, column: number): Table {
+  if (table.widths.length > 1 && column >= 0 && column < table.widths.length) {
+    removeGridColumns(table, column, column)
+  }
+  return table
+}
 export function insertTable(doc: Doc, rows: number, columns: number): Table { const table = createTable(rows, columns); const index = doc.blocks.length && doc.blocks[doc.blocks.length - 1].kind === 'p' ? doc.blocks.length - 1 : doc.blocks.length; doc.blocks.splice(index, 0, table); return table }
